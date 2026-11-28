@@ -697,3 +697,24 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
     font-size: 11px;
   }
 }
+
+/* Keep the sample-image explanation readable beside registration results. */
+.registration .registration-note {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid #7dd3fc;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, .28);
+  color: #b6c2d4;
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.registration-note > strong {
+  display: block;
+  margin-bottom: 5px;
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 600;
+}
