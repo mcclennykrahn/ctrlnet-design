@@ -521,3 +521,16 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .scenario-provenance { display: flex; flex-wrap: wrap; gap: 4px 12px; border-top: 1px solid var(--line); padding-top: 8px; color: #94a3b8; font-size: 11px; }
 .scenario-provenance b { color: #cbd5e1; font-weight: 400; }
 .scenario-measures > div:nth-child(-n+3) { grid-column: span 2; }
+
+/* A distinct editor destination above the dashboard scenario controls. */
+.editor-entry {
+  display: flex; flex-direction: column; gap: 4px;
+  min-height: 44px; padding: 12px; border: 1px solid #386381;
+  border-radius: 8px; background: #122c42; color: #bae6fd;
+  text-decoration: none; overflow-wrap: anywhere;
+}
+.editor-entry strong { font-size: 13px; line-height: 1.5; }
+.editor-entry strong span { float: right; margin-left: 8px; }
+.editor-entry > span { font-size: 12px; line-height: 1.6; color: #b5c7da; }
+.editor-entry:hover { background: #1b3b54; border-color: var(--accent); }
+.scenario-guidance { margin: 12px 0 16px; font-size: 12px; line-height: 1.7; color: #a8b8ce; }
