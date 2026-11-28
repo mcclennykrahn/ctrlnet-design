@@ -82,10 +82,12 @@
     node.innerHTML = html;
   }
 
-  function setInspectorMuted(text) {
+  const inspectorGuidance = document.getElementById("inspector").innerHTML;
+
+  function resetInspector() {
     const node = document.getElementById("inspector");
     node.classList.add("muted");
-    node.textContent = text;
+    node.innerHTML = inspectorGuidance;
   }
 
   function renderTopStats(summary, scenario) {
@@ -824,7 +826,7 @@
       updateReportLinks();
       document.getElementById("status-mode").textContent =
         "方案：" + payload.scenario.name + " · v" + payload.scenario.version;
-      setInspectorMuted("已切换方案，点击点/观测/椭圆查看精度、可靠性与通视信息。");
+      resetInspector();
       window.ctrlnetScenarioReady = scenarioId;
       return payload;
     } catch (error) {

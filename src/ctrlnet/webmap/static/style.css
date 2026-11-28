@@ -640,3 +640,15 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 }
 .map-stage a.leaflet-popup-close-button:hover { background: #1e293b; color: #f8fafc; }
 .map-stage a.leaflet-popup-close-button:focus-visible { outline-offset: -4px; }
+
+/* Inspector guidance remains distinct from selected-object measurement rows. */
+.inspector-guide {
+  padding: 14px; border: 1px solid var(--line); border-radius: 10px;
+  background: rgba(2, 6, 23, .28); font-size: 12px; line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.inspector-guide > strong { display: block; color: #e2e8f0; font-size: 14px; }
+.inspector-guide p { margin: 6px 0 12px; color: #a8b8ce; }
+.inspector-guide ul { display: grid; gap: 8px; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.inspector-guide li { display: flex; align-items: baseline; gap: 8px; color: #cbd5e1; }
+.inspector-guide li::before { content: ""; flex: 0 0 5px; height: 5px; border-radius: 50%; background: #7dd3fc; }
