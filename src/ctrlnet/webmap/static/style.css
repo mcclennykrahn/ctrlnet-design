@@ -571,3 +571,50 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   #topbar { gap: 10px; }
   .brand { min-width: 260px; }
 }
+
+/* Map popups: readable measurement rows and a clear close target. */
+.map-stage .leaflet-popup-content {
+  margin: 14px 16px;
+  /* Leaflet measures auto width before layout; keep the grid from collapsing. */
+  width: min(300px, calc(100vw - 80px)) !important;
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.map-stage .leaflet-popup-content h3 {
+  margin: 0 28px 10px 0;
+  min-height: 24px;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.map-stage .leaflet-popup-content .tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  vertical-align: 1px;
+}
+.map-stage .leaflet-popup-content .kv {
+  grid-template-columns: minmax(72px, .85fr) minmax(0, 1.6fr);
+  gap: 0 12px;
+}
+.map-stage .leaflet-popup-content .kv > span {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.map-stage .leaflet-popup-content .kv > span:nth-child(odd) { color: #a8b8ce; }
+.map-stage .leaflet-popup-content .kv > span:nth-child(even) { color: #f1f5f9; }
+.map-stage a.leaflet-popup-close-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 0 12px 0 8px;
+  color: #cbd5e1;
+  font-size: 22px;
+}
+.map-stage a.leaflet-popup-close-button:hover { background: #1e293b; color: #f8fafc; }
+.map-stage a.leaflet-popup-close-button:focus-visible { outline-offset: -4px; }
