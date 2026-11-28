@@ -261,10 +261,23 @@ html, body {
 #status-coord { color: #e2e8f0; }
 
 .loading {
-  position: absolute; z-index: 2000; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px;
+  position: fixed; z-index: 2000; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px;
   background: rgba(2, 6, 23, 0.84); font-size: 13px; color: #cbd5e1; transition: opacity .3s ease;
 }
-.loading.hidden { opacity: 0; pointer-events: none; }
+.loading.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+.loading-card {
+  display: flex; align-items: center; gap: 18px; width: 320px; max-width: 100%;
+  padding: 24px; border: 1px solid #334155; border-radius: 16px;
+  background: #0f172a; box-shadow: 0 16px 48px #02061780;
+}
+.loading-copy { min-width: 0; display: grid; gap: 6px; line-height: 1.5; overflow-wrap: anywhere; }
+.loading-copy strong { font-size: 16px; color: #f1f5f9; }
+.loading-copy span { font-size: 13px; color: #b6c2d4; }
+.loading-card .spinner { flex: none; width: 28px; height: 28px; border-width: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .loading { transition: none; }
+  .loading .spinner { animation: none; }
+}
 .spinner { width: 18px; height: 18px; border: 2px solid #334155; border-top-color: #38bdf8; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
