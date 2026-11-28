@@ -652,3 +652,34 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .inspector-guide ul { display: grid; gap: 8px; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--line); list-style: none; }
 .inspector-guide li { display: flex; align-items: baseline; gap: 8px; color: #cbd5e1; }
 .inspector-guide li::before { content: ""; flex: 0 0 5px; height: 5px; border-radius: 50%; background: #7dd3fc; }
+
+/* Give responsive map status values a readable hierarchy outside the canvas. */
+@media (max-width: 1024px) {
+  #statusbar { gap: 8px; padding: 12px; }
+  #statusbar > span {
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    line-height: 1.6;
+  }
+  #statusbar > span::before {
+    display: block;
+    margin-bottom: 3px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .04em;
+  }
+  #status-mode::before { content: "当前状态"; }
+  #status-coord::before { content: "地图坐标 · m"; }
+  #status-scale::before { content: "坐标参考"; }
+  #statusbar > .status-attrib {
+    grid-column: 1 / -1;
+    padding: 4px 2px;
+    border: 0;
+    background: transparent;
+    font-size: 11px;
+  }
+}
