@@ -392,7 +392,21 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   outline: 2px solid var(--accent); outline-offset: 3px;
 }
 #offline-tiles { min-width: 0; max-width: 100%; flex: 1; background: #0b1728; color: var(--text); border: 1px solid #334155; border-radius: 6px; padding: 6px; }
-#terrain-status { border-radius: 6px; }
+/* Terrain diagnostics remain readable for long viewport/error messages. */
+#terrain-status {
+  position: absolute; bottom: 48px; left: 12px; z-index: 1000;
+  max-width: min(70%, 640px); padding: 10px 14px;
+  border: 1px solid #3b526b; border-left: 3px solid #7dd3fc;
+  border-radius: 8px; background: #0f172a; color: #dbeafe;
+  font-size: 12px; line-height: 1.6; font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere; box-shadow: 0 4px 16px #02061740;
+}
+@media (min-width: 1025px) {
+  #terrain-status { left: 332px; right: 482px; bottom: 54px; max-width: none; }
+}
+@media (min-width: 1025px) and (max-width: 1120px) {
+  #terrain-status { left: 304px; right: 434px; }
+}
 #terrain-status:empty { display: none; }
 
 /* On tablets and phones, read controls and results below a dedicated map. */
