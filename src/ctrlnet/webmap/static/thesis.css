@@ -927,6 +927,17 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   scrollbar-width: thin;
 }
 #engineering-panel summary { cursor: pointer; font-weight: 600; color: #285d49; padding: 3px 0; }
+#engineering-panel > summary {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 10px 12px;
+  line-height: 1.6;
+  border: 1px solid #c8d6ce;
+  border-radius: 5px;
+  background: var(--button);
+}
+#engineering-panel[open] > summary { background: #edf4f0; }
+#engineering-panel > summary:hover { border-color: #77968a; }
 #engineering-panel p { color: #51675e; line-height: 1.7; margin: 12px 0 8px; }
 #engineering-panel button, #engineering-panel input, #engineering-panel select { margin: 3px 2px; }
 #engineering-panel button:disabled { opacity: .5; cursor: not-allowed; }
