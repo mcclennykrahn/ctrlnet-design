@@ -923,6 +923,20 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 #point-table { font-size: 12px; }
 #point-table th,
 #point-table td { padding: 8px; white-space: nowrap; }
+#point-table th:first-child,
+#point-table td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  box-shadow: inset -1px 0 #b7cbbf;
+}
+#point-table td:first-child {
+  max-width: 6rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: inherit;
+}
+#point-table tbody tr { background: #fff; }
 #point-table tbody tr:nth-child(even) { background: #f7faf8; }
 #point-table tbody tr:hover,
 #point-table tbody tr:focus-within { background: #edf5f1; }
