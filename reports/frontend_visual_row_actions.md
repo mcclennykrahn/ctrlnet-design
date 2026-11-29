@@ -1,0 +1,5 @@
+The thesis point, line and angle tables now use consistent 44×44px minimum delete buttons, with a pale red background and border that distinguish the action from table values. Point buttons previously measured 44×36px; line and angle buttons measured 39×32px. The larger controls increase row height and reduce the number of rows visible at once.
+
+Chromium before/after captures cover 1440, 768, 390 and 320px viewports. Focused checks measure each control, check page overflow and delete one angle, line and point at every width in isolated databases. The baseline was recaptured with the original stylesheet after overlapping capture processes; final checks use the final source.
+
+Independent review passed, including keyboard focus and Enter activation. Thesis calculation and five-width dashboard regressions passed. Full pytest results are recorded with the [stage evidence](/workspace/ctrlnet-v08/cn_frontend_visual_row_actions_1795973599002062646). This change does not alter acceptance status or close product gaps.
