@@ -112,10 +112,11 @@ body[data-stage="full"] #map { height: clamp(360px, 53vh, 620px); }
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   flex-wrap: wrap;
-  font-size: 11px;
-  color: #697166;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #47594c;
   background: #fbfcfa;
   border-top: 1px solid #e3e7df;
 }
@@ -125,9 +126,19 @@ body[data-stage="full"] #map { height: clamp(360px, 53vh, 620px); }
   gap: 12px;
   white-space: nowrap;
 }
-.map-caption-right a { color: #4b6b52; text-decoration: none; }
+.map-caption-right a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid #cbd9ce;
+  border-radius: 5px;
+  color: #315c40;
+  background: #fff;
+  text-decoration: none;
+}
 .map-caption-right a:hover { text-decoration: underline; }
-#map-coord { white-space: nowrap; color: #44604b; font-variant-numeric: tabular-nums; }
+#map-coord { white-space: normal; overflow-wrap: anywhere; color: #44604b; font-variant-numeric: tabular-nums; }
 
 /* 论文第 4 章的分步视图：只显示当前阶段已有的库。 */
 body[data-stage="map"] { display: flex; overflow-y: auto; }
