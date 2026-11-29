@@ -759,3 +759,24 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+
+/* Keep parent-scenario and snapshot identifiers distinct and legible. */
+.scenario-provenance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(2, 6, 23, .28);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.scenario-provenance > span { min-width: 0; }
+.scenario-provenance b {
+  display: block;
+  margin-top: 2px;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
