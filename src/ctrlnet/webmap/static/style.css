@@ -201,7 +201,18 @@ html, body {
   transition: .15s ease;
 }
 .btn:hover { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.6); }
-.mini-status { margin-top: 8px; font-size: 10px; color: #7dd3fc; line-height: 1.45; }
+.mini-status {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(2, 6, 23, .28);
+  color: #bae6fd;
+  font-size: 12px;
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 
 .profile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mode-pill {
