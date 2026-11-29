@@ -1223,6 +1223,10 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   scrollbar-width: thin;
   font-variant-numeric: tabular-nums;
 }
+#export-modal .export-text:focus-visible {
+  outline: 2px solid #227c67;
+  outline-offset: -2px;
+}
 #export-modal .modal-actions {
   flex: none;
   flex-wrap: wrap;
