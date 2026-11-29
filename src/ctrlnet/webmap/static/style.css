@@ -214,10 +214,16 @@ html, body {
   overflow-wrap: anywhere;
 }
 
-.profile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.mode-pill {
-  font-size: 9.5px; letter-spacing: .09em; text-transform: uppercase;
-  color: #082f49; background: #7dd3fc; border-radius: 999px; padding: 3px 8px; font-weight: 700;
+.profile-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px 8px; margin-bottom: 10px;
+}
+.panel .profile-head h2 { margin: 0; }
+.profile-head .mode-pill {
+  min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+  padding: 4px 8px; border: 1px solid rgba(125, 211, 252, .28); border-radius: 8px;
+  background: #0c263a; color: #bae6fd;
+  font-size: 12px; font-weight: 600; line-height: 1.5;
 }
 .profile-summary { min-height: 34px; margin-bottom: 8px; }
 .profile-summary strong { color: #f8fafc; }
@@ -452,7 +458,6 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   .offline-badge { margin-left: 0; }
   .inspector .kv { grid-template-columns: 76px minmax(0, 1fr); }
   .inspector dd, .detail-list { overflow-wrap: anywhere; }
-  .profile-head { flex-wrap: wrap; }
   #statusbar { grid-template-columns: minmax(0, 1fr); }
 }
 @media (min-width: 1025px) and (max-width: 1120px) {
