@@ -13,7 +13,7 @@ def isolated_environment():
     folder = Path(temp.name)
     shutil.copy2(root/'data/sample/demo_project.sqlite', folder/'demo_project.sqlite')
     for resource in (root/'data/sample').iterdir():
-        if resource.suffix not in ('.sqlite', '.db'):
+        if resource.suffix not in ('.sqlite', '.db') and not resource.name.endswith(('-wal', '-shm')):
             (folder/resource.name).symlink_to(resource)
     return dict(os.environ, CTRLNET_DB=str(folder/'demo_project.sqlite'),
                 CTRLNET_THESIS_DB=str(folder/'engineering.sqlite'))
