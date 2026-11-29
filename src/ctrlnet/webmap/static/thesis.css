@@ -1297,14 +1297,14 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
+  min-height: 56px;
   padding: 5px;
   border-radius: 5px;
   font: inherit;
   font-weight: 400;
 }
 .coordinate-import input::file-selector-button {
-  min-height: 32px;
+  min-height: 44px;
   margin-right: 8px;
   padding: 4px 10px;
   border: 1px solid #bacdc0;
