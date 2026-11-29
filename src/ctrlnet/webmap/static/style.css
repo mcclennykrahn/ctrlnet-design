@@ -745,3 +745,17 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   font-size: 13px;
   font-weight: 600;
 }
+
+/* Keep the active coordinate system readable beside the basemap selector. */
+#dashboard-basemap-status {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(56, 189, 248, .28);
+  border-left: 3px solid #38bdf8;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, .07);
+  color: #bae6fd;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
