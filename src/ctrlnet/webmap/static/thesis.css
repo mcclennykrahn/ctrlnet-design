@@ -1151,6 +1151,20 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 #line-table, #angle-table { font-size: 12px; }
 #line-table th, #line-table td,
 #angle-table th, #angle-table td { padding: 8px; white-space: nowrap; }
+/* Keep geometry IDs beside measurements and actions during horizontal scroll. */
+:is(#line-table, #angle-table) :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  box-shadow: inset -1px 0 #b7cbbf;
+}
+:is(#line-table, #angle-table) td:first-child {
+  max-width: 6rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: inherit;
+}
+#line-table tbody tr, #angle-table tbody tr { background: #fff; }
 #line-table tbody tr:nth-child(even),
 #angle-table tbody tr:nth-child(even) { background: #f7faf8; }
 #line-table tbody tr:hover, #line-table tbody tr:focus-within,
