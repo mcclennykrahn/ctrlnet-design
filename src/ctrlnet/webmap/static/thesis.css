@@ -379,7 +379,17 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   line-height: 16px;
 }
 .panel-body { padding: 10px 12px 12px; }
-.panel-hint { color: var(--muted); font-size: 11px; margin-bottom: 5px; }
+.panel-hint {
+  color: #36584a;
+  font-size: 13px;
+  line-height: 1.6;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-left: 3px solid #8db5a0;
+  border-radius: 0 4px 4px 0;
+  background: #f0f6f2;
+  overflow-wrap: anywhere;
+}
 .panel-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 .empty-project .panel-hint,
 .empty-project .panel-actions { display: none; }
