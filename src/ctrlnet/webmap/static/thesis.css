@@ -1083,8 +1083,8 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   padding: 5px 8px;
   font-size: 14px;
 }
-.topology-tools input::file-selector-button {
-  min-height: 34px;
+.topology-transfer input::file-selector-button {
+  min-height: 44px;
   margin-inline-end: 8px;
   padding: 4px 8px;
   border: 0;
@@ -1095,6 +1095,8 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   cursor: pointer;
 }
 .topology-tools .btn { min-height: 36px; white-space: normal; }
+.topology-transfer input[type="file"],
+.topology-transfer .btn { min-height: 46px; }
 .topology-transfer p {
   grid-column: 1 / -1;
   margin: 0;
