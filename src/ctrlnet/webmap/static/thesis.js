@@ -473,9 +473,10 @@
       .join("");
     $("point-count").textContent = String(points.length);
     setEmpty("point-empty", points.length === 0);
-    $("point-summary").textContent = points.length
-      ? `共 ${points.length} 点，已知 ${points.filter((p) => p.fixed).length}，未知 ${points.filter((p) => !p.fixed).length}`
-      : "";
+    const knownCount = points.filter((point) => point.fixed).length;
+    $("point-known-count").textContent = String(knownCount);
+    $("point-unknown-count").textContent = String(points.length - knownCount);
+    $("point-summary").hidden = points.length === 0;
   }
 
   function renderLines() {

@@ -112,15 +112,16 @@
         <header class="panel-title"><span>点库</span><span class="panel-count" id="point-count">0</span></header>
         <div class="panel-body">
           <div class="panel-hint">在地图上单击选点，点号自动递增；点可切换“未知/已知”。</div>
+          <dl class="point-summary" id="point-summary" hidden>
+            <div><dt>已知点</dt><dd id="point-known-count">0</dd></div>
+            <div><dt>未知点</dt><dd id="point-unknown-count">0</dd></div>
+          </dl>
           <div class="table-wrap">
             <table class="data-table" id="point-table">
               <thead><tr><th>点号</th><th>经度</th><th>纬度</th><th>x 北 m</th><th>y 东 m</th><th>类型</th><th>操作</th></tr></thead>
               <tbody id="point-body"></tbody>
             </table>
             <div class="empty-row" id="point-empty"><strong>暂无点</strong><span>在地图上单击添加控制点，点号自动递增。</span></div>
-          </div>
-          <div class="panel-actions">
-            <span class="muted" id="point-summary"></span>
           </div>
         </div>
       </section>
