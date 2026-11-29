@@ -681,11 +681,12 @@
     if (data.obstruction) {
       html += '<div class="profile-obstruction"><dt>遮挡点距起点</dt><dd>' + fmt(data.obstruction.distance_m, 1) + ' <span>m</span></dd></div>';
     }
-    html += '</dl>';
-    html += '<div class="chart-note">k=' + fmt(data.analysis.k, 2) +
-      "，R=" + fmtInt(data.analysis.R_m) + " m，仪器高/目标高 " +
-      fmt(data.analysis.instrument_height_m, 1) + " / " + fmt(data.analysis.target_height_m, 1) +
-      " m，采样 " + fmtInt(data.samples) + " 点</div>";
+    html += '</dl><dl class="profile-parameters" aria-label="通视计算参数">' +
+      '<div><dt>折光系数 k</dt><dd>' + fmt(data.analysis.k, 2) + '</dd></div>' +
+      '<div><dt>地球半径 R</dt><dd>' + fmtInt(data.analysis.R_m) + ' m</dd></div>' +
+      '<div><dt>仪器高 / 目标高</dt><dd>' + fmt(data.analysis.instrument_height_m, 1) +
+      ' / ' + fmt(data.analysis.target_height_m, 1) + ' m</dd></div>' +
+      '<div><dt>采样点数</dt><dd>' + fmtInt(data.samples) + '</dd></div></dl>';
     document.getElementById("profile-summary").innerHTML = html;
   }
 

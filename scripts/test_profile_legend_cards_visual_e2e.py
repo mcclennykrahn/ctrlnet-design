@@ -63,6 +63,20 @@ try:
                     assert summary.locator(".profile-metrics dd").all_text_contents() == expected
                     assert summary.locator(".profile-obstruction").count() == (state == "blocked")
                     assert summary.evaluate("e => e.scrollWidth <= e.clientWidth")
+                    parameters = summary.locator(".profile-parameters")
+                    analysis = result["analysis"]
+                    assert parameters.locator("dt").all_text_contents() == [
+                        "折光系数 k", "地球半径 R", "仪器高 / 目标高", "采样点数",
+                    ]
+                    assert parameters.locator("dd").all_text_contents() == [
+                        f'{analysis["k"]:,.2f}',
+                        f'{analysis["R_m"]:,.0f} m',
+                        f'{analysis["instrument_height_m"]:,.1f} / {analysis["target_height_m"]:,.1f} m',
+                        f'{result["samples"]:,.0f}',
+                    ]
+                    assert parameters.evaluate("e => getComputedStyle(e).fontSize") == "12px"
+                    assert parameters.evaluate("e => e.scrollWidth <= e.clientWidth")
+                    assert parameters.bounding_box()["y"] + parameters.bounding_box()["height"] <= plot.bounding_box()["y"]
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     legend = chart.locator(".profile-chart-legend")
                     assert legend.evaluate("e => getComputedStyle(e).fontSize") == "12px"

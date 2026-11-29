@@ -241,7 +241,6 @@ html, body {
 }
 .profile-chart-legend span { flex: 0 0 18px; border-top: 2px solid; }
 .profile-chart-legend .profile-los-key { border-top-style: dashed; }
-.chart-note { font-size: 9.5px; color: #7c8da6; margin-top: 4px; }
 
 .inspector { font-size: 11.5px; line-height: 1.55; }
 .inspector h3 { margin: 0 0 7px; font-size: 14px; color: #f8fafc; }
@@ -397,7 +396,7 @@ html, body {
 }
 .brand > div:last-child { min-width: 0; }
 .panel-section { line-height: 1.55; }
-.section-kicker, .scenario-label, .chart-note, .stat-label { color: var(--muted); }
+.section-kicker, .scenario-label, .stat-label { color: var(--muted); }
 button, select, a { -webkit-tap-highlight-color: transparent; }
 button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 3px;
@@ -560,7 +559,24 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .profile-metrics dd { margin: 4px 0 0; color: #e0f2fe; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .profile-metrics dd span { font-size: 12px; font-weight: 400; color: #a8b8ce; }
 .profile-metrics .profile-obstruction { grid-column: 1 / -1; border-color: rgba(239, 68, 68, .4); }
-.profile-summary .chart-note { margin: 10px 0; font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.profile-parameters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0 0 12px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.profile-parameters dt { color: var(--muted); }
+.profile-parameters dd {
+  margin: 2px 0 0;
+  color: #dbeafe;
+  font-variant-numeric: tabular-nums;
+}
 
 /* Empty profile guidance; replaced by the existing result renderer. */
 .profile-steps { display: grid; gap: 8px; margin: 10px 0 12px; padding: 0; list-style: none; }
