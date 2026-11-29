@@ -1040,8 +1040,8 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 .projection-controls .btn { grid-column: 1 / -1; min-height: 44px; }
 .projection-help {
   grid-column: 1 / -1;
-  color: var(--muted);
-  font-size: 11px;
+  color: #40594d;
+  font-size: 13px;
   line-height: 1.6;
 }
 

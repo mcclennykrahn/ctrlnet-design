@@ -1,0 +1,3 @@
+The thesis projection guidance now uses 13px text instead of 11px and a darker green-gray color. This makes the coordinate axis order and out-of-zone rejection explanation easier to read beside the projection controls. Text and projection behavior are unchanged. Larger text can add a wrapped line and vertical space.
+
+Chromium before/after evidence covers 1440, 768, 390 and 320px viewports, checking text size and local/document overflow. Independent review, full pytest and thesis/dashboard regression results are retained in [stage evidence](/workspace/ctrlnet-v08/cn_frontend_visual_projection_help_1795979631561746624). Acceptance status and remaining product gaps are unchanged.
