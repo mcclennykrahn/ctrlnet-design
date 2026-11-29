@@ -175,6 +175,21 @@ body[data-stage="lines"] #map,
 body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 
 .leaflet-container { font-family: inherit; }
+#map .leaflet-bottom.leaflet-left {
+  right: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: 8px;
+}
+#map .leaflet-control-scale { flex: none; }
+#map .leaflet-control-attribution {
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
 .leaflet-control-scale-line {
   background: #fbfcfa;
   border-color: #465b4a;

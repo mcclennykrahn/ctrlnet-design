@@ -102,11 +102,11 @@
 
     L.control.zoom({ position: "topleft" }).addTo(map);
     L.control
-      .scale({ position: "bottomleft", metric: true, imperial: false, maxWidth: 170 })
+      .attribution({ position: "bottomleft", prefix: false })
+      .addAttribution("Copernicus DEM · 本地离线渲染")
       .addTo(map);
     L.control
-      .attribution({ position: "bottomright", prefix: false })
-      .addAttribution("Copernicus DEM · 本地离线渲染")
+      .scale({ position: "bottomleft", metric: true, imperial: false, maxWidth: 170 })
       .addTo(map);
 
     const south = state.baseBounds[1];
