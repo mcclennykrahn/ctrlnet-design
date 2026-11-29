@@ -283,7 +283,7 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   background: #f5f8fb;
   border-left: 2px solid #b9cbe2;
   padding: 8px 10px;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
