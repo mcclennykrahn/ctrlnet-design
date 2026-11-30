@@ -234,7 +234,13 @@ html, body {
   border: 1px dashed rgba(148, 163, 184, 0.3);
   border-radius: 10px; color: #64748b; font-size: 11px; background: rgba(2, 6, 23, 0.28);
 }
+.profile-chart { container-type: inline-size; }
 .profile-chart svg { display: block; width: 100%; height: auto; }
+.profile-axis-label { fill: #c9d7e8; font-size: 16px; font-variant-numeric: tabular-nums; }
+@container (min-width: 400px) {
+  /* Counteract viewBox scaling as the chart widens in the stacked layout. */
+  .profile-axis-label { font-size: clamp(9px, 24px - 2cqw, 16px); }
+}
 .profile-chart-legend {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 8px;
   margin: 12px 0 0; padding: 0; list-style: none;

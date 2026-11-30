@@ -589,8 +589,8 @@
   }
 
   function chartSVG(data) {
-    const W = 340, H = 178;
-    const pad = { left: 42, right: 9, top: 9, bottom: 24 };
+    const W = 340, H = 188;
+    const pad = { left: 54, right: 9, top: 14, bottom: 29 };
     const profile = data.profile;
     const xs = profile.distance_m;
     const zs = profile.elevation_m;
@@ -629,8 +629,8 @@
       const py = sy(y);
       grid += '<line x1="' + pad.left + '" y1="' + py.toFixed(1) + '" x2="' + (W - pad.right) +
         '" y2="' + py.toFixed(1) + '" stroke="#334155" stroke-width="0.6" opacity="0.75"/>';
-      grid += '<text x="' + (pad.left - 5) + '" y="' + (py + 3).toFixed(1) +
-        '" text-anchor="end" fill="#a5b4c8" font-size="10">' + Math.round(y) + "</text>";
+      grid += '<text class="profile-axis-label" x="' + (pad.left - 6) + '" y="' + py.toFixed(1) +
+        '" dy=".35em" text-anchor="end">' + Math.round(y) + "</text>";
     }
     const xTicks = [0, 0.5, 1];
     let xLabels = "";
@@ -638,8 +638,8 @@
       const x = xMax * fraction;
       const px = sx(x);
       const anchor = fraction === 0 ? "start" : (fraction === 1 ? "end" : "middle");
-      xLabels += '<text x="' + px.toFixed(1) + '" y="' + (H - 7) +
-        '" text-anchor="' + anchor + '" fill="#a5b4c8" font-size="10">' +
+      xLabels += '<text class="profile-axis-label" x="' + px.toFixed(1) + '" y="' + (H - 8) +
+        '" text-anchor="' + anchor + '">' +
         (x / 1000).toFixed(1) + " km</text>";
       xLabels += '<line x1="' + px.toFixed(1) + '" y1="' + pad.top + '" x2="' + px.toFixed(1) +
         '" y2="' + (H - pad.bottom) + '" stroke="#334155" stroke-width="0.6" opacity="0.55"/>';
