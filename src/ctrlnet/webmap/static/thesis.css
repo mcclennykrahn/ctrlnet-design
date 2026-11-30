@@ -702,15 +702,32 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 .result-box.hidden, .calc-error.hidden, .modal.hidden, .toast.hidden { display: none; }
 .result-head { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .result-badge {
-  display: inline-block;
-  font-size: 12px;
-  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid #b9d5b4;
   background: #eaf4e6;
   color: #2f6a38;
   font-weight: 600;
 }
+/* Decorative symbols supplement the existing status text without repeating it to AT. */
+.result-badge::before {
+  content: "✓" / "";
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 1;
+}
+.result-badge.fail::before { content: "!" / ""; }
 .result-badge.fail { background: #fbebea; border-color: #e2b9b4; color: #9b2f26; }
 .result-weakest { font-size: 14px; font-weight: 600; color: #2e3d30; overflow-wrap: anywhere; }
 .result-grid {
