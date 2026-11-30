@@ -1431,3 +1431,9 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   border-color: #227c67;
   box-shadow: inset 3px 0 #226851;
 }
+
+/* Keep out-of-tolerance denominators visible across striped and hovered rows. */
+#denom-table td.denom-fail {
+  background: #fbebea;
+  box-shadow: inset 3px 0 #a32d25;
+}

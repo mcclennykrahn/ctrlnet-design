@@ -1,0 +1,77 @@
+"""Chromium evidence for failing denominator cell emphasis; real sample calculations."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from playwright.sync_api import sync_playwright
+from e2e_database import isolated_environment
+from test_thesis_e2e import _free_port, _wait_server
+
+
+def main():
+    phase = os.environ.get('VISUAL_PHASE', 'after')
+    out = Path(os.environ['VISUAL_ARTIFACTS']) / phase
+    out.mkdir(parents=True, exist_ok=True)
+    base = f'http://127.0.0.1:{_free_port()}'
+    proc = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:app', '--port', base.rsplit(':', 1)[1], '--log-level', 'error'], env=isolated_environment())
+    evidence = []
+    try:
+        _wait_server(base + '/api/health')
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path='/opt/ungoogled-chromium/chrome', args=['--no-sandbox'])
+            for width, height in ((1440, 900), (390, 844), (740, 360)):
+                page = browser.new_page(viewport={'width': width, 'height': height})
+                errors = []
+                page.on('pageerror', lambda e: errors.append(str(e)))
+                if phase == 'before':
+                    css = subprocess.check_output(['git', 'show', '6180876b6706e935dbaf8ee170ffb840c14a835c:src/ctrlnet/webmap/static/thesis.css'], text=True)
+                    page.route('**/thesis.css*', lambda route: route.fulfill(body=css, content_type='text/css'))
+                page.goto(base + '/thesis', wait_until='networkidle')
+                page.locator('[data-example="1"]').click()
+                page.wait_for_function("document.querySelectorAll('#point-body tr').length === 9")
+                page.wait_for_timeout(1000)
+                page.locator('#calculate').click()
+                page.wait_for_selector('#result-box:not(.hidden)')
+                assert page.locator('#result-qxx').inner_text().startswith('0.6502')
+                assert page.locator('#denom-body tr').count() == 17
+                assert page.locator('.denom-pass').count() == 17
+                assert page.locator('.denom-pass').first.evaluate('el => getComputedStyle(el).boxShadow') == 'none'
+                with page.expect_response(lambda r: '/api/thesis/network' in r.url and r.request.method == 'POST'):
+                    page.select_option('#grade-select', '三等')
+                page.locator('#calculate').click()
+                page.wait_for_selector('#result-box:not(.hidden)')
+                table = page.locator('.result-table-wrap')
+                counts = {kind: page.locator('.denom-' + kind).count() for kind in ('pass', 'fail')}
+                assert counts['fail'] > 0, counts
+                first = page.locator('.denom-fail').first
+                page.locator('#toast').wait_for(state='hidden')
+                first.scroll_into_view_if_needed()
+                page.mouse.move(0, 0)
+                table.screenshot(path=str(out / f'{width}-table.png'))
+                page.screenshot(path=str(out / f'{width}-context.png'))
+                metrics = first.evaluate("el => ({background: getComputedStyle(el).backgroundColor, shadow: getComputedStyle(el).boxShadow, value: el.textContent, comparison: el.nextElementSibling.textContent})")
+                if phase == 'after':
+                    assert metrics['background'] == 'rgb(251, 235, 234)', metrics
+                    assert metrics['shadow'] != 'none', metrics
+                    first.hover()
+                    assert first.evaluate('el => getComputedStyle(el).backgroundColor') == metrics['background']
+                    page.mouse.move(0, 0)
+                    assert '<' in metrics['comparison']
+                    table.focus()
+                    page.keyboard.press('End')
+                    page.wait_for_function("document.querySelector('.result-table-wrap').scrollTop > 0")
+                    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                evidence.append(dict(width=width, height=height, counts=counts, **metrics))
+                assert not errors, errors
+                page.close()
+            browser.close()
+        (out / 'evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
+        print(f'PASS {phase}: real sample denominator failures, three Chromium viewports, unchanged Qxx and 17 rows')
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+if __name__ == '__main__':
+    main()
