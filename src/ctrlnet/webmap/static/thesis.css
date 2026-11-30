@@ -787,11 +787,16 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   border-top: 1px solid #d5e1d9;
 }
 .ellipse-controls label {
-  display: flex; align-items: center; gap: 8px; min-height: 36px;
-  padding: 4px 8px; border-radius: 6px; background: #f2f8f5;
+  display: flex; align-items: center; gap: 8px; min-height: 44px;
+  padding: 4px 10px; border: 1px solid #c5d8cc;
+  border-radius: 6px; background: #fff;
   color: #38584a;
 }
 .ellipse-controls label:focus-within { background: #e4f1e9; }
+.ellipse-controls input:focus-visible {
+  outline: 2px solid #227c67;
+  outline-offset: 2px;
+}
 .ellipse-controls input[type="checkbox"] {
   width: 16px; height: 16px; margin: 0; accent-color: #227c67;
   flex-shrink: 0;
