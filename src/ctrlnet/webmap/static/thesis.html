@@ -134,7 +134,7 @@
             <label>终点 <input id="line-end" type="number" min="1" step="1" inputmode="numeric" /></label>
             <button class="btn btn-gray" id="add-line" type="button">构线</button>
           </div>
-          <div class="table-wrap">
+          <div class="table-wrap line-library-scroll" role="region" aria-label="线库观测表，可滚动" tabindex="0">
             <table class="data-table" id="line-table">
               <thead><tr><th>编号</th><th>起点</th><th>终点</th><th>距离 m</th><th>方位 °</th><th>操作</th></tr></thead>
               <tbody id="line-body"></tbody>
