@@ -524,8 +524,11 @@
           html: '<div class="gcp-marker"></div>',
           iconSize: [18, 18], iconAnchor: [9, 9],
         });
-        const marker = L.marker([point.N, point.E], { icon: icon, pane: "gcpPane" });
-        marker.bindTooltip(point.label + " · Δ " + fmt(point.residual_m, 2) + " m", {
+        const marker = L.marker([point.N, point.E], {
+          icon: icon, pane: "gcpPane",
+          title: point.label + " · Δ " + fmt(point.residual_m, 2) + " m",
+        });
+        marker.bindTooltip(esc(point.label) + '<span class="gcp-residual">Δ ' + fmt(point.residual_m, 2) + " m</span>", {
           permanent: true, direction: "top", offset: [0, -10], className: "gcp-tooltip",
         });
         marker.bindPopup("<h3>" + esc(point.label) + " · 配准控制点</h3>" +
