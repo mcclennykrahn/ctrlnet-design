@@ -595,7 +595,8 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   font-size: 12px;
 }
 .check-list {
-  max-height: 148px;
+  /* Show more complete choices on tall screens; retain compact short views. */
+  max-height: clamp(148px, 32vh, 244px);
   overflow-y: auto;
   padding: 4px;
 }
