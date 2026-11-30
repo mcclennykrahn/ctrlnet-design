@@ -1295,11 +1295,15 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 #denom-table tbody tr:nth-child(even) td:first-child { background: #f7faf8; }
 #denom-table tbody tr:hover td:first-child { background: #eaf3ee; }
 #denom-table thead th:first-child { background: #edf5f1; z-index: 2; }
-@container result-summary (max-width: 280px) {
+@container result-summary (max-width: 440px) {
   .denom-scroll-hint {
     display: block;
     margin: 0 0 8px;
-    color: #495e53;
+    padding: 6px 9px;
+    border: 1px solid #d5e1d9;
+    border-radius: 5px;
+    background: #edf5f1;
+    color: #38584a;
     font-size: 12px;
     line-height: 1.6;
   }
