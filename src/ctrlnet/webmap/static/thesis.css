@@ -1444,3 +1444,10 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 /* Retain a header boundary when collapsed table borders scroll out of view. */
 #denom-table thead th { box-shadow: inset 0 -2px 0 #b7cdbf; }
 #denom-table thead th:first-child { box-shadow: 1px 0 #d5e1d9, inset 0 -2px 0 #b7cdbf; }
+
+/* Separate endpoint identities from aligned numerical comparisons. */
+#denom-table td:nth-child(n+3) {
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+#denom-table th:nth-child(3), #denom-table td:nth-child(3) { border-left: 1px solid #d5e1d9; }
