@@ -1,0 +1,91 @@
+"""Chromium evidence for denominator text readability; real sample calculations."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from playwright.sync_api import sync_playwright
+from e2e_database import isolated_environment
+from test_thesis_e2e import _free_port, _wait_server
+
+
+def main():
+    phase = os.environ.get('VISUAL_PHASE', 'after')
+    out = Path(os.environ['VISUAL_ARTIFACTS']) / phase
+    out.mkdir(parents=True, exist_ok=True)
+    base = f'http://127.0.0.1:{_free_port()}'
+    proc = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:app', '--port', base.rsplit(':', 1)[1], '--log-level', 'error'], env=isolated_environment())
+    evidence = []
+    try:
+        _wait_server(base + '/api/health')
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path='/opt/ungoogled-chromium/chrome', args=['--no-sandbox'])
+            for width, height in ((1440, 900), (390, 844), (740, 360)):
+                page = browser.new_page(viewport={'width': width, 'height': height})
+                errors = []
+                page.on('pageerror', lambda e: errors.append(str(e)))
+                if phase == 'before':
+                    css = subprocess.check_output(['git', 'show', '289246f0f7b56805e5003ad315c899bd419e6c46:src/ctrlnet/webmap/static/thesis.css'], text=True)
+                    page.route('**/thesis.css*', lambda route: route.fulfill(body=css, content_type='text/css'))
+                page.goto(base + '/thesis', wait_until='networkidle')
+                page.locator('[data-example="1"]').click()
+                page.wait_for_function("document.querySelectorAll('#point-body tr').length === 9")
+                page.wait_for_timeout(1000)
+                page.locator('#calculate').click()
+                page.wait_for_selector('#result-box:not(.hidden)')
+                assert page.locator('#result-qxx').inner_text().startswith('0.6502')
+                assert page.locator('#denom-body tr').count() == 17
+                assert page.locator('.denom-pass').count() == 17
+                assert page.locator('.denom-pass').first.evaluate('el => getComputedStyle(el).boxShadow') == 'none'
+                with page.expect_response(lambda r: '/api/thesis/network' in r.url and r.request.method == 'POST'):
+                    page.select_option('#grade-select', '三等')
+                page.locator('#calculate').click()
+                page.wait_for_selector('#result-box:not(.hidden)')
+                table = page.locator('.result-table-wrap')
+                counts = {kind: page.locator('.denom-' + kind).count() for kind in ('pass', 'fail')}
+                assert counts['fail'] > 0, counts
+                first = page.locator('.denom-fail').first
+                page.locator('#toast').wait_for(state='hidden')
+                first.scroll_into_view_if_needed()
+                page.mouse.move(0, 0)
+                table.evaluate('el => { el.scrollTop = 96; el.scrollLeft = 48; }')
+                page.wait_for_timeout(150)
+                header = page.locator('#denom-table thead th').nth(1)
+                font_size = first.evaluate('el => getComputedStyle(el).fontSize')
+                assert font_size == ('12px' if phase == 'before' else '13px'), font_size
+                header_shadow = header.evaluate('el => getComputedStyle(el).boxShadow')
+                if phase == 'after':
+                    assert 'inset' in header_shadow, header_shadow
+                    assert page.locator('#denom-table thead th').first.evaluate('el => getComputedStyle(el).boxShadow').count('rgb') == 2
+                table.screenshot(path=str(out / f'{width}-table.png'))
+                page.screenshot(path=str(out / f'{width}-context.png'))
+                metrics = {'font_size': font_size, 'header_shadow': header_shadow, 'scroller_height': table.evaluate('el => el.getBoundingClientRect().height')}
+                if phase == 'after':
+                    assert abs(metrics['scroller_height'] - max(180, min(height * .32, 300))) <= 1, metrics
+                metrics.update(first.evaluate("el => ({background: getComputedStyle(el).backgroundColor, shadow: getComputedStyle(el).boxShadow, value: el.textContent, comparison: el.nextElementSibling.textContent})"))
+                if phase == 'after':
+                    assert metrics['background'] == 'rgb(251, 235, 234)', metrics
+                    assert metrics['shadow'] != 'none', metrics
+                    first.hover()
+                    assert first.evaluate('el => getComputedStyle(el).backgroundColor') == metrics['background']
+                    page.mouse.move(0, 0)
+                    assert '<' in metrics['comparison']
+                    table.evaluate('el => { el.scrollTop = 0; }')
+                    table.focus()
+                    page.keyboard.press('End')
+                    page.wait_for_function("document.querySelector('.result-table-wrap').scrollTop > 0")
+                    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                evidence.append(dict(width=width, height=height, counts=counts, **metrics))
+                assert not errors, errors
+                page.close()
+            browser.close()
+        (out / 'evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
+        print(f'PASS {phase}: result type {evidence[0]["font_size"]}, real calculations, three Chromium viewports'
+              + (' and keyboard scrolling' if phase == 'after' else ''))
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+if __name__ == '__main__':
+    main()
