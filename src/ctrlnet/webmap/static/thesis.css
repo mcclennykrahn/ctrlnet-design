@@ -1387,27 +1387,28 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   background: #fff0ee;
 }
 
-/* Keep long line libraries compact without losing column or row context. */
-.line-library-scroll {
+/* Keep observation libraries compact without losing column or row context. */
+:is(.line-library-scroll, .angle-library-scroll) {
   max-height: 24rem;
   overflow: auto;
   scroll-padding-top: 40px;
   border: 1px solid #dfe4db;
   border-radius: 6px;
 }
-.line-library-scroll:focus-visible {
+:is(.line-library-scroll, .angle-library-scroll):focus-visible {
   outline: 2px solid #227c67;
   outline-offset: 2px;
 }
-#line-table thead th {
+:is(#line-table, #angle-table) thead th {
   position: sticky;
   top: 0;
   z-index: 2;
   box-shadow: inset 0 -1px #b7cbbf;
 }
-#line-table thead th:first-child {
+:is(#line-table, #angle-table) thead th:first-child {
   z-index: 3;
   box-shadow: inset -1px -1px #b7cbbf;
 }
 #line-table th:nth-child(4),
-#line-table th:nth-child(5) { text-align: right; }
+#line-table th:nth-child(5),
+#angle-table th:nth-child(5) { text-align: right; }
