@@ -1412,3 +1412,11 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 #line-table th:nth-child(4),
 #line-table th:nth-child(5),
 #angle-table th:nth-child(5) { text-align: right; }
+
+/* Distinguish the active editing row from pointer hover across all libraries. */
+:is(#point-table, #line-table, #angle-table) tbody tr:focus-within {
+  background: #e2f1e9;
+}
+:is(#point-table, #line-table, #angle-table) tbody tr:focus-within td:first-child {
+  box-shadow: inset 3px 0 #226851, inset -1px 0 #b7cbbf;
+}
