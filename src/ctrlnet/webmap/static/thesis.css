@@ -1420,3 +1420,6 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 :is(#point-table, #line-table, #angle-table) tbody tr:focus-within td:first-child {
   box-shadow: inset 3px 0 #226851, inset -1px 0 #b7cbbf;
 }
+
+/* Align coordinate labels with the right edge of their numeric values. */
+#point-table th:nth-child(n+2):nth-child(-n+5) { text-align: right; }
