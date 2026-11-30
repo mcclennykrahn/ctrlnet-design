@@ -754,6 +754,10 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+/* Match the result table's numeric face while retaining prose typography for M. */
+#result-qxx, #result-qyy {
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+}
 #result-m { text-wrap: balance; }
 .result-message {
   margin: 10px 0;
