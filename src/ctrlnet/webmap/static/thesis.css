@@ -1388,24 +1388,24 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 }
 
 /* Keep observation libraries compact without losing column or row context. */
-:is(.line-library-scroll, .angle-library-scroll) {
+:is(.point-library-scroll, .line-library-scroll, .angle-library-scroll) {
   max-height: 24rem;
   overflow: auto;
   scroll-padding-top: 40px;
   border: 1px solid #dfe4db;
   border-radius: 6px;
 }
-:is(.line-library-scroll, .angle-library-scroll):focus-visible {
+:is(.point-library-scroll, .line-library-scroll, .angle-library-scroll):focus-visible {
   outline: 2px solid #227c67;
   outline-offset: 2px;
 }
-:is(#line-table, #angle-table) thead th {
+:is(#point-table, #line-table, #angle-table) thead th {
   position: sticky;
   top: 0;
   z-index: 2;
   box-shadow: inset 0 -1px #b7cbbf;
 }
-:is(#line-table, #angle-table) thead th:first-child {
+:is(#point-table, #line-table, #angle-table) thead th:first-child {
   z-index: 3;
   box-shadow: inset -1px -1px #b7cbbf;
 }
