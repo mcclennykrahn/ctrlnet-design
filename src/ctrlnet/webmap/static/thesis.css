@@ -1246,7 +1246,14 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 }
 
 /* Keep denominator comparisons legible inside their bounded result scroller. */
-.result-subtitle { font-size: 12px; margin: 10px 0 6px; }
+.result-subtitle {
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 14px 0 8px;
+  padding-left: 8px;
+  border-left: 3px solid #8daa98;
+  color: #38584a;
+}
 .result-table-wrap { border-color: #d5e1d9; border-radius: 6px; background: #fff; }
 #denom-table { font-size: 13px; }
 #denom-table th, #denom-table td { padding: 8px; white-space: nowrap; }
