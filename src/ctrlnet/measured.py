@@ -358,11 +358,11 @@ def run_measured_adjustment(
     if model == "hybrid":  # separate keeps the historical option set, so its cache keys do not move
         if robust not in (None, "none"):
             raise MeasuredDataError("联合平差暂不提供稳健估计（robust 请选 none）")
-        options.update(model="hybrid", zeta=zeta)
+        options.update(model="hybrid", zeta=zeta, ellipses=2)
         return get_or_compute_result(path, scenario_id, options=options, force=force,
                                      compute=lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
                                                                                    alpha=alpha))
-    options["ellipses"] = 1  # results without error ellipses (older cache entries) are recomputed
+    options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
     return get_or_compute_result(
         path, scenario_id, options=options, force=force,
         compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust),
@@ -427,6 +427,28 @@ def _fmt(value: Any, digits: int = 2) -> str:
 
 
 def measured_report_markdown(result: Mapping[str, Any], title: str = "实测平差报告") -> str:
+    """Markdown report; appends the relative-ellipse tolerance verdict when one was applied
+    (:func:`ctrlnet.ellipses.apply_result_tolerance`)."""
+    text = _measured_report_markdown(result, title)
+    sets = [("", result.get("ellipses"))] + [(str(c.get("network_type")), c.get("ellipses"))
+                                             for c in result.get("components") or []]
+    lines, seen = [], set()
+    for net, ell in sets:
+        tol = (ell or {}).get("tolerance")
+        if not tol or id(ell) in seen:
+            continue
+        seen.add(id(ell))
+        n = int(tol.get("n_checked", len(ell.get("relative") or [])))
+        failed = tol.get("failed") or []
+        lines.append(f"- {net + '：' if net else ''}{tol['c_mm']:g} mm + {tol['ppm']:g} ppm，"
+                     f"{int(round(ell['confidence'] * 100))}% 相对椭圆长半轴检核 {n} 条，"
+                     + ("全部通过" if not failed else f"超限 {len(failed)} 条：{'、'.join(failed)}"))
+    if lines:
+        text = text.rstrip() + "\n\n## 相对精度限差检核\n\n" + "\n".join(lines) + "\n"
+    return text
+
+
+def _measured_report_markdown(result: Mapping[str, Any], title: str = "实测平差报告") -> str:
     """Plain Markdown report of a measured adjustment result (inputs, statistics, blunders, coordinates).
 
     Results with levelling / 3-D GNSS ``components`` get the planar part (if any) under its own heading

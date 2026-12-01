@@ -24,6 +24,7 @@ def adjust_main(argv=None):
                              "见 ctrlnet geoid）/ grid_offset（格网 + 待估常数）")
     parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "ellipse-csv", "geojson", "dxf"), default="json",
                         help="输出格式（md/csv/obs-csv/ellipse-csv/geojson/dxf 仅用于 --measured）")
+    parser.add_argument("--tolerance", help="相对误差椭圆限差检核，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D；仅 --measured）")
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
@@ -32,8 +33,13 @@ def adjust_main(argv=None):
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
+        from .ellipses import apply_result_tolerance, parse_tolerance
         if not 0.0 < args.alpha < 0.5:
             parser.error("--alpha 必须在 (0, 0.5) 内")
+        try:
+            parse_tolerance(args.tolerance)
+        except ValueError as exc:
+            parser.error(str(exc))
         try:
             result = run_measured_adjustment(args.project, args.scenario, test=args.test, alpha=args.alpha,
                                              robust=args.robust, force=args.force, model=args.model, zeta=args.zeta)
@@ -43,6 +49,7 @@ def adjust_main(argv=None):
         except AdjustmentError as exc:
             print(f"平差失败：{exc}", file=sys.stderr)
             return 2
+        result = apply_result_tolerance(result, args.tolerance)
         if args.format in ("csv", "obs-csv", "ellipse-csv", "geojson", "dxf"):
             from .fieldio import export_measured
             from .store import load_project, snapshot

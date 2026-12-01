@@ -481,6 +481,8 @@ def adjust_gnss3d_measured(
     scale = s0_final if sol["dof"] > 0 else 1.0
     idx = {n: i for i, n in enumerate(unknown)}
     pts_out = []
+    ell_items: List[Any] = []
+    geo: Dict[str, Any] = {}
     for n in names:
         xyz = ctrl[n] if n in ctrl else sol["x"][3 * idx[n]:3 * idx[n] + 3]
         lat, lon, h = ecef_to_geodetic(xyz)
@@ -494,7 +496,40 @@ def adjust_gnss3d_measured(
             row["sigma_XYZ_mm"] = [float(v) * scale for v in row["sigma_XYZ_mm_prior"]]
             enu = covariance_ecef_to_enu(Qp * scale ** 2, lat, lon)
             row["sigma_ENU_mm"] = [float(v) for v in np.sqrt(np.clip(np.diag(enu), 0.0, None)) * 1000.0]
+            ell_items.append((n, enu))
+        geo[n] = (lat, lon, xyz)
         pts_out.append(row)
+    # relative ENU ellipses per active baseline (covariance of the coordinate difference, rotated at its start)
+    from .ellipses import enu_ellipses
+    from .gnss import ecef_to_enu_matrix
+
+    def qblock(a: str, b: str) -> np.ndarray:
+        if a not in idx or b not in idx:
+            return np.zeros((3, 3))
+        return sol["Q"][3 * idx[a]:3 * idx[a] + 3, 3 * idx[b]:3 * idx[b] + 3]
+
+    rel, seen = [], set()
+    for k in sol["active"]:
+        a, b = base[k]["from"], base[k]["to"]
+        key = tuple(sorted((a, b)))
+        if a == b or key in seen or (a not in idx and b not in idx):
+            continue
+        seen.add(key)
+        p, q = key
+        Cd = (qblock(p, p) + qblock(q, q) - qblock(p, q) - qblock(q, p)) * scale ** 2
+        lat, lon, xyz_p = geo[p]
+        R = ecef_to_enu_matrix(lat, lon)
+        d_enu = R @ (geo[q][2] - xyz_p)
+        rel.append((p, q, R @ Cd @ R.T, float(np.hypot(d_enu[0], d_enu[1]))))
+    ellipses = enu_ellipses(ell_items, rel, dof=int(sol["dof"]), posterior=sol["dof"] > 0)
+    by_name = {e["name"]: e for e in ellipses["points"]}
+    for row in pts_out:
+        e = by_name.get(row["name"])
+        if e:
+            row.update(ellipse_a_mm=e["a_mm"], ellipse_b_mm=e["b_mm"], ellipse_t_deg=e["t_deg"],
+                       ellipse95_a_mm=e["a_conf_mm"], ellipse95_b_mm=e["b_conf_mm"], sigma_U_mm=e["sigma_U_mm"],
+                       U95_mm=e["U_conf_mm"], ellipsoid_axes_mm=e["axes3d_mm"],
+                       ellipsoid95_axes_mm=e["axes3d_conf_mm"])
     _ = approx  # approximations only validate connectivity (the model is linear)
 
     return _finite_or_none({
@@ -508,7 +543,7 @@ def adjust_gnss3d_measured(
         "snooping": {"test": test, "alpha": float(alpha), "critical_value": float(crit_final),
                      "removed": [base[k]["id"] for k in removed], "rounds": len(rounds),
                      "stopped_by_limit": bool(rounds[-1]["stopped_by_limit"]), "history": rounds},
-        "points": pts_out, "observations": obs_out,
+        "points": pts_out, "observations": obs_out, "ellipses": ellipses,
     })
 
 

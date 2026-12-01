@@ -494,10 +494,17 @@ def create_app(
         model: str = Query("separate", pattern="^(separate|hybrid)$",
                            description="separate（各网型分别平差）| hybrid（平面+水准+GNSS 三维联合）"),
         zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差的高程异常模型"),
+        tolerance: Optional[str] = Query(None, max_length=40,
+                                         description="相对误差椭圆限差，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D）"),
     ) -> Response:
         from ..measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
+        from ..ellipses import apply_result_tolerance, parse_tolerance
         from ..exceptions import AdjustmentError
         sid = _scenario_or_404(scenario)
+        try:
+            parse_tolerance(tolerance)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust,
                                              model=model, zeta=zeta)
@@ -505,6 +512,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:
             raise HTTPException(status_code=422, detail=f"平差失败：{exc}") from exc
+        result = apply_result_tolerance(result, tolerance)
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
         if format == "md":
             return Response(measured_report_markdown(result), media_type="text/markdown; charset=utf-8",

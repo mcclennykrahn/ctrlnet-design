@@ -969,13 +969,7 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
                                   p.get("ellipse_b_mm"), p.get("ellipse_t_deg"), p.get("ellipse95_a_mm"),
                                   p.get("ellipse95_b_mm")] for p in points]), "text/csv; charset=utf-8", "csv"
     if fmt == "ellipse-csv":
-        ell = result.get("ellipses") or {}
-        header = ["type", "name", "from", "to", "distance_m", "a_mm", "b_mm", "t_deg", "a95_mm", "b95_mm", "ppm95"]
-        rows = [["point", e["name"], "", "", "", e["a_mm"], e["b_mm"], e["t_deg"], e["a_conf_mm"], e["b_conf_mm"], ""]
-                for e in ell.get("points") or []]
-        rows += [["relative", "", r["from"], r["to"], r["distance_m"], r["a_mm"], r["b_mm"], r["t_deg"], r["a_conf_mm"],
-                  r["b_conf_mm"], r.get("ppm")] for r in ell.get("relative") or []]
-        return _csv([header] + rows), "text/csv; charset=utf-8", "csv"
+        return _ellipse_csv([("planar", result.get("ellipses"))]), "text/csv; charset=utf-8", "csv"
     if fmt == "obs-csv":
         header = ["id", "kind", "label", "value", "unit", "sigma", "residual", "statistic", "redundancy", "status"]
         data = []
@@ -999,13 +993,7 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
                              "properties": {"kind": o["kind"], **{k: o.get(k) for k in (
                                  "id", "label", "unit", "sigma", "residual", "statistic", "redundancy", "status")}}})
         ell = result.get("ellipses") or {}
-        for e in ell.get("points") or []:
-            E, N = coords[e["name"]]
-            for level, a, b in (("standard", e["a_mm"], e["b_mm"]), ("95", e["a_conf_mm"], e["b_conf_mm"])):
-                ring = outline(E, N, a / 1000.0, b / 1000.0, e["t_deg"])
-                features.append({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[list(c) for c in ring]]},
-                                 "properties": {"kind": "error_ellipse", "level": level, "name": e["name"], "a_mm": a,
-                                                "b_mm": b, "t_deg": e["t_deg"]}})
+        features += _ellipse_features(ell, coords)
         ell_meta = {k: ell.get(k) for k in ("confidence", "factor", "method")}
         ell_meta["size"] = "true size (not exaggerated)"
         doc: Dict[str, Any] = {"type": "FeatureCollection", "features": features,
@@ -1018,6 +1006,67 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
     if fmt == "dxf":
         return _dxf(points, observations, rows_by_id, coords, result.get("ellipses")), "application/dxf", "dxf"
     raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
+
+
+_ELL_EXTRA = ("sigma_U_mm", "U_conf_mm", "axes3d_mm", "axes3d_conf_mm", "allowable_mm", "passed")
+
+
+def _ellipse_csv(sets: Sequence[Tuple[str, Optional[Mapping[str, Any]]]]) -> str:
+    """Point + relative ellipses of one or more networks; vertical σ / 3-D ellipsoid axes when available,
+    tolerance verdict when a relative tolerance was applied."""
+    header = ["type", "name", "from", "to", "distance_m", "a_mm", "b_mm", "t_deg", "a95_mm", "b95_mm", "ppm95",
+              "network", "sigma_U_mm", "U95_mm", "axes3d_mm", "axes3d95_mm", "allowable_mm", "passed"]
+
+    def extra(e: Mapping[str, Any]) -> List[Any]:
+        out: List[Any] = []
+        for k in _ELL_EXTRA:
+            v = e.get(k)
+            out.append(";".join(f"{x:.4f}" for x in v) if isinstance(v, list) else (int(v) if isinstance(v, bool) else v))
+        return out
+
+    rows: List[List[Any]] = []
+    for net, ell in sets:
+        for e in (ell or {}).get("points") or []:
+            rows.append(["point", e["name"], "", "", "", e["a_mm"], e["b_mm"], e["t_deg"], e["a_conf_mm"],
+                         e["b_conf_mm"], "", net] + extra(e))
+        for r in (ell or {}).get("relative") or []:
+            rows.append(["relative", "", r["from"], r["to"], r["distance_m"], r["a_mm"], r["b_mm"], r["t_deg"],
+                         r["a_conf_mm"], r["b_conf_mm"], r.get("ppm"), net] + extra(r))
+    return _csv([header] + rows)
+
+
+def _ellipse_features(ell: Optional[Mapping[str, Any]], coords: Mapping[str, Tuple[float, float]],
+                      network: Optional[str] = None) -> List[Dict[str, Any]]:
+    """True-size standard and confidence ellipse polygons around the exported point positions."""
+    feats: List[Dict[str, Any]] = []
+    for e in (ell or {}).get("points") or []:
+        if e["name"] not in coords:
+            continue
+        E, N = coords[e["name"]]
+        for level, a, b in (("standard", e["a_mm"], e["b_mm"]), ("95", e["a_conf_mm"], e["b_conf_mm"])):
+            ring = outline(E, N, a / 1000.0, b / 1000.0, e["t_deg"])
+            props: Dict[str, Any] = {"kind": "error_ellipse", "level": level, "name": e["name"], "a_mm": a,
+                                     "b_mm": b, "t_deg": e["t_deg"]}
+            if network:
+                props["network"] = network
+            if "sigma_U_mm" in e:
+                props.update(sigma_U_mm=e["sigma_U_mm"] if level == "standard" else e["U_conf_mm"],
+                             axes3d_mm=e["axes3d_mm"] if level == "standard" else e["axes3d_conf_mm"])
+            feats.append({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[list(c) for c in ring]]},
+                          "properties": props})
+    return feats
+
+
+def _merge_ellipses(sets: Sequence[Tuple[str, Optional[Mapping[str, Any]]]]) -> Optional[Dict[str, Any]]:
+    """One ellipse set for drawing (DXF): points / relative of all networks; factor kept only if common."""
+    sets = [(n, e) for n, e in sets if e]
+    if not sets:
+        return None
+    factors = {round(float(e["factor"]), 9) for _n, e in sets}
+    first = sets[0][1]
+    return {"confidence": first["confidence"], "factor": first["factor"] if len(factors) == 1 else None,
+            "points": [p for _n, e in sets for p in e.get("points") or []],
+            "relative": [r for _n, e in sets for r in e.get("relative") or []]}
 
 
 def _component_obs_rows(comp: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -1096,6 +1145,10 @@ def _export_mixed(result: Mapping[str, Any], components: Sequence[Mapping[str, A
         return [a, b] if a and b else []
 
     lines = [o for o in obs_rows if not (o["kind"] == "gnss3d" and not o["id"].endswith(".X"))]  # one line per baseline
+    ell_sets = ([("planar", result.get("ellipses"))] if planar else []) + [
+        (str(c["network_type"]), c.get("ellipses")) for c in components if c.get("ellipses")]
+    if fmt == "ellipse-csv":
+        return _ellipse_csv(ell_sets), "text/csv; charset=utf-8", "csv"
     if fmt == "geojson":
         features = [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [r["E"], r["N"]]},
                      "properties": {"kind": "station", **{k: v for k, v in r.items() if k not in ("E", "N")}}}
@@ -1105,11 +1158,19 @@ def _export_mixed(result: Mapping[str, Any], components: Sequence[Mapping[str, A
             if len(g) >= 2:
                 features.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": [list(c) for c in g]},
                                  "properties": {k: v for k, v in o.items() if k != "_row"}})
+        for net, ell in ell_sets:
+            features += _ellipse_features(ell, coords, net)
         doc: Dict[str, Any] = {"type": "FeatureCollection", "features": features,
                                "ctrlnet": {"coordinates": "planar E/N of the project (not WGS84)",
                                            "network_types": result.get("network_types"),
                                            "components": [{"network_type": c["network_type"], "sigma0_hat": c.get("sigma0_hat"),
-                                                           "dof": c.get("dof")} for c in components]}}
+                                                           "dof": c.get("dof")} for c in components],
+                                           "error_ellipses": [dict({k: e.get(k) for k in (
+                                               "confidence", "factor", "method", "factor_1d", "factor_3d", "tolerance")},
+                                               network=n, axes="local ENU at each point" if n == "gnss3d" else "grid E/N",
+                                               size="true size (not exaggerated)") for n, e in ell_sets],
+                                           "relative_ellipses": [dict(r, network=n) for n, e in ell_sets
+                                                                 for r in e.get("relative") or []]}}
         if crs:
             doc["crs"] = {"type": "name", "properties": {"name": str(crs)}}
         return json.dumps(doc, ensure_ascii=False, indent=1) + "\n", "application/geo+json", "geojson"
@@ -1118,7 +1179,7 @@ def _export_mixed(result: Mapping[str, Any], components: Sequence[Mapping[str, A
                 "E": r["E"], "N": r["N"]} for r in table.values() if r.get("E") is not None]
         dxf_obs = [dict(o, id=o["id"]) for o in lines]
         by_id = {o["id"]: (o.get("_row") or {"from": o.get("from"), "to": o.get("to")}) for o in dxf_obs}
-        return _dxf(pts, dxf_obs, by_id, coords), "application/dxf", "dxf"
+        return _dxf(pts, dxf_obs, by_id, coords, _merge_ellipses(ell_sets)), "application/dxf", "dxf"
     raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
 
 
@@ -1129,9 +1190,13 @@ def _export_hybrid(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: s
     coords = {str(p["name"]): (float(p["E"]), float(p["N"])) for p in points}
     if fmt == "csv":
         cols = ["name", "fixed", "fixed_h", "fixed_3d", "E", "N", "sigma_E_mm", "sigma_N_mm", "H", "sigma_H_mm",
-                "h", "zeta_m", "X", "Y", "Z"]
+                "h", "zeta_m", "X", "Y", "Z", "ellipse_a_mm", "ellipse_b_mm", "ellipse_t_deg", "ellipse95_a_mm",
+                "ellipse95_b_mm", "sigma_h_mm", "h95_mm"]
         data = [[(int(bool(p.get(c))) if c.startswith("fixed") else p.get(c)) for c in cols] for p in points]
         return _csv([cols] + data), "text/csv; charset=utf-8", "csv"
+    ell = result.get("ellipses")
+    if fmt == "ellipse-csv":
+        return _ellipse_csv([("hybrid", ell)]), "text/csv; charset=utf-8", "csv"
     rows: List[Dict[str, Any]] = []
     for o in result.get("observations") or []:
         ends = [str(n) for n in (o.get("ends") or str(o["label"]).split("-"))]
@@ -1163,10 +1228,15 @@ def _export_hybrid(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: s
             if len(g) >= 2:
                 feats.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": [list(c) for c in g]},
                               "properties": {k: v for k, v in r.items() if k not in ("ends", "line")}})
+        feats += _ellipse_features(ell, coords)
         doc: Dict[str, Any] = {"type": "FeatureCollection", "features": feats,
                                "ctrlnet": {"coordinates": "grid E/N of the project CRS (not WGS84)", "model": "hybrid",
                                            "zeta_model": result.get("zeta_model"), "zeta": result.get("zeta"),
-                                           "sigma0_hat": result.get("sigma0_hat"), "dof": result.get("dof")}}
+                                           "sigma0_hat": result.get("sigma0_hat"), "dof": result.get("dof"),
+                                           "error_ellipses": {k: (ell or {}).get(k) for k in (
+                                               "confidence", "factor", "method", "factor_1d", "factor_3d", "axes",
+                                               "tolerance")},
+                                           "relative_ellipses": (ell or {}).get("relative") or []}}
         if crs:
             doc["crs"] = {"type": "name", "properties": {"name": str(crs)}}
         return json.dumps(doc, ensure_ascii=False, indent=1) + "\n", "application/geo+json", "geojson"
@@ -1180,7 +1250,7 @@ def _export_hybrid(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: s
             by_id[r["id"]] = ({"rear": ends[0], "station": ends[1], "front": ends[2]} if r["kind"] == "angle"
                               else {"station": ends[0], "target": ends[1]} if r["kind"] == "direction"
                               else {"from": ends[0], "to": ends[-1]})
-        return _dxf(pts, dxf_obs, by_id, coords), "application/dxf", "dxf"
+        return _dxf(pts, dxf_obs, by_id, coords, ell), "application/dxf", "dxf"
     raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
 
 
@@ -1260,16 +1330,21 @@ def _dxf(points, observations, rows_by_id, coords, ell=None) -> str:
             g(0, "SEQEND"); g(8, layer)
 
         for e in ell["points"]:
+            if e["name"] not in coords:
+                continue
             E, N = coords[e["name"]]
             ring("ELLIPSE_STD", outline(E, N, e["a_mm"] / 1000.0, e["b_mm"] / 1000.0, e["t_deg"], scale))
             ring("ELLIPSE_95", outline(E, N, e["a_conf_mm"] / 1000.0, e["b_conf_mm"] / 1000.0, e["t_deg"], scale))
         for r in ell.get("relative") or []:
+            if r["from"] not in coords or r["to"] not in coords:
+                continue
             (e1, n1), (e2, n2) = coords[r["from"]], coords[r["to"]]
             ring("ELLIPSE_REL95", outline((e1 + e2) / 2, (n1 + n2) / 2, r["a_conf_mm"] / 1000.0, r["b_conf_mm"] / 1000.0,
                                           r["t_deg"], scale))
         g(0, "TEXT"); g(8, "LABELS"); g(10, float(min(xs))); g(20, float(min(ys)) - 3 * height); g(30, 0.0)
         g(40, float(height)); g(1, _dxf_text(f"Error ellipses x{scale:g}: standard and {ell['confidence'] * 100:g}% "
-                                              f"(c={ell['factor']:.3f}, {ell['method']}); relative 95% at line midpoints"))
+                                              + (f"(c={ell['factor']:.3f}, {ell.get('method', '')})" if ell.get("factor") else
+                                               "(c per network)") + "; relative at line midpoints"))
     g(0, "ENDSEC"); g(0, "EOF")
     return "\n".join(out) + "\n"
 

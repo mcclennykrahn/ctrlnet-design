@@ -443,6 +443,7 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     s0 = sqrt(vtpv / dof) if dof > 0 else 1.0
     red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
     result = _assemble(model, rows, x, v, Qx, w, red, owner, comp, removed, removal_stat, first_stats, s0, crit)
+    result["ellipses"] = _hybrid_ellipses(model, rows, active, x, Qx * s0 ** 2, int(dof), dof > 0, result["points"])
     result.update({
         "engine": "ctrlnet.hybrid gauss-newton LS", "mode": "measured", "network_type": "hybrid",
         "network_types": sorted({r["kind"] for r in rows}, key=lambda k: (k not in PLANAR, k)),
@@ -464,6 +465,58 @@ def _global(vtpv: float, dof: int, alpha: float, chi2) -> Dict[str, Any]:
     crit = float(chi2.ppf(1.0 - alpha, dof))
     return {"statistic": vtpv, "dof": int(dof), "critical_value": crit, "p_value": float(chi2.sf(vtpv, dof)),
             "alpha": alpha, "passed": bool(vtpv <= crit)}
+
+
+def _hybrid_ellipses(model: _Model, rows, active, x, cov, dof: int, posterior: bool, pts_out) -> Dict[str, Any]:
+    """Grid (E, N) ellipses plus ellipsoidal-height σ / 3-D ellipsoid from the (E, N, h) covariance block; relative
+    ellipses for every active observation's end points. Grid E/N axes (no meridian-convergence rotation)."""
+    from .ellipses import enu_ellipses
+
+    def ids(name: str) -> List[Optional[int]]:
+        return [model.index.get((c, name)) for c in ("E", "N", "h")]
+
+    def block(a: str, b: str, dim: int) -> np.ndarray:
+        ia, ib = ids(a)[:dim], ids(b)[:dim]
+        out = np.zeros((dim, dim))
+        for r, i in enumerate(ia):
+            for c, j in enumerate(ib):
+                if i is not None and j is not None:
+                    out[r, c] = cov[i, j]
+        return out
+
+    def has_h(n: str) -> bool:  # adjusted height, or a known (fixed) one
+        p = model.pts.get(n) or {}
+        return ids(n)[2] is not None or bool(p.get("fixed_h") or p.get("fixed_3d"))
+
+    def dim_of(*names: str) -> int:
+        return 3 if all(has_h(n) for n in names) else 2
+
+    items = [(n, block(n, n, 3 if ids(n)[2] is not None else 2)) for n in model.pts if ids(n)[0] is not None]
+    rel, seen = [], set()
+    for k in active:
+        ends = model.endpoints(rows[k])
+        for a, b in zip(ends[:-1], ends[1:]):
+            key = tuple(sorted((a, b)))
+            if a == b or key in seen or (ids(a)[0] is None and ids(b)[0] is None):
+                continue
+            seen.add(key)
+            p, q = key
+            d = dim_of(p, q)
+            C = block(p, p, d) + block(q, q, d) - block(p, q, d) - block(q, p, d)
+            (e1, n1), (e2, n2) = model.coord(x, p), model.coord(x, q)
+            rel.append((p, q, C, float(np.hypot(e2 - e1, n2 - n1))))
+    ell = enu_ellipses(items, rel, dof=dof, posterior=posterior)
+    ell["axes"] = "grid E/N + ellipsoidal height h"
+    by_name = {e["name"]: e for e in ell["points"]}
+    for item in pts_out:
+        e = by_name.get(item["name"])
+        if e:
+            item.update(ellipse_a_mm=e["a_mm"], ellipse_b_mm=e["b_mm"], ellipse_t_deg=e["t_deg"],
+                        ellipse95_a_mm=e["a_conf_mm"], ellipse95_b_mm=e["b_conf_mm"])
+            if "sigma_U_mm" in e:
+                item.update(h95_mm=e["U_conf_mm"], ellipsoid_axes_mm=e["axes3d_mm"],
+                            ellipsoid95_axes_mm=e["axes3d_conf_mm"])
+    return ell
 
 
 def _assemble(model: _Model, rows, x, v, Qx, w, red, owner, comp, removed, removal_stat, first_stats, s0, crit):

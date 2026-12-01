@@ -210,3 +210,30 @@ Ghilani & Wolf §14.5 测边四边形（单位 ft，dof = 1）用 ctrlnet 平差
 
 **限制**：椭圆只在平面实测平差结果中给出；水准 / GNSS 分量与联合平差的导出暂不含椭圆
 （联合平差结果本身已有点位椭圆）。三维误差椭球未实现。
+
+
+### GNSS 与联合平差的椭圆、高程中误差与三维椭球；相对精度限差
+
+* **3-D GNSS**（`network_type=gnss3d`）：每个待定点的验后 ECEF 协方差旋转到该点的本地 ENU（`C_ENU = R C_XYZ Rᵀ`），
+  水平椭圆取 (E, N) 块，另给 σU 及其 95 % 区间（c₁ = √F(α; 1, dof)），以及 3×3 块特征值开方得到的三维标准
+  椭球半轴和 95 % 椭球半轴（c₃ = √(3F(α; 3, dof))）。相对椭圆：每条参与平差的基线一个，端点坐标差的 ECEF
+  协方差在起点处旋转到 ENU，距离取水平距离。
+* **联合平差**（`network_type=hybrid`）：参数本身是网格 E/N 和椭球高 h，直接取 (E, N, h) 3×3 块；方向是网格坐标轴
+  （与 ENU 差一个子午线收敛角），竖向为椭球高 h。相对椭圆：每个参与平差观测的相邻端点对。
+* 置信系数按维数取 k = 1 / 2 / 3：验后 √(k·F(α; k, dof))，验前 √χ²(α; k)。95 % 时验前为 1.96 / 2.448 / 2.796，
+  对应 Ghilani & Wolf 表 19.4 的 1.96 / 2.45 / 2.80。
+* 导出：`ellipse-csv` 增加 `network`、`sigma_U_mm`、`U95_mm`、`axes3d_mm`、`axes3d95_mm`（分号分隔）、
+  `allowable_mm`、`passed` 等列；`geojson` / `dxf` 给出 GNSS 和联合平差的椭圆，平面 + GNSS 的组合工程会合并输出；
+  联合平差的点表 `csv` 增加椭圆列和 `sigma_h_mm`、`h95_mm`。
+* **相对精度限差**：`ctrlnet adjust --measured --tolerance 20mm+50ppm`，或
+  `GET /api/adjust/measured?tolerance=20mm%2B50ppm`（URL 里的 `+` 要写成 `%2B`；也接受 `0.02m+50ppm`、`20+50`）。
+  每个相对椭圆检查“95 % 长半轴 ≤ c + ppm·D”，结果写进 `allowable_mm` / `passed` 和 `ellipses.tolerance.failed`，
+  Markdown 报告末尾加“相对精度限差检核”一节。检核在平差结果之后进行，不改缓存。
+
+**验证**（`tests/test_ellipses_3d.py`）：§17.8 GPS 网书中只公布 Sx/Sy/Sz，没有 ENU 椭圆，因此用以下方法检验：
+
+* 书中 Sx/Sy/Sz 由已有测试复现。
+* 4 个待定点的 σE² + σN² + σU² 与 Sx² + Sy² + Sz² 一致（相对 1e-12）；三维椭球半轴平方和也等于这个值。
+* 旋转所用纬度、经度与 PROJ 9.8.1（EPSG:4978→4979）相差 ≤ 1.6e-13°。
+* 同一网在 UTM 16 网格上做联合平差：σU 相同，三维轴相差 < 0.001 mm；水平半轴之比 1.000085–1.000215，
+  即网格比例 k × R/(R+h)；t 之差 −1.957° ~ −2.100°，与 PROJ 子午线收敛角相差 ≤ 1e-4°。
