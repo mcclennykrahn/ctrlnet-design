@@ -437,14 +437,16 @@ def create_app(
     ) -> JSONResponse:
         return JSONResponse(build_profile(store, from_, to_))
 
-    @app.get("/api/report", summary="下载设计报告（HTML/Markdown/DOCX）")
+    @app.get("/api/report", summary="下载设计报告（HTML/Markdown/DOCX/PDF）")
     def report(
         scenario: Optional[str] = Query(None, description="方案 id 或名称"),
-        format: str = Query("html", description="html、md 或 docx"),
+        format: str = Query("html", description="html、md、docx 或 pdf（pdf 需要 Chrome/Chromium）"),
+        measured_model: str = Query("separate", pattern="^(separate|hybrid)$", description="实测平差节的模型"),
+        measured_zeta: str = Query("none", pattern="^(none|given|constant|plane)$", description="联合平差高程异常模型"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
-            content, media, filename = store.report_content(sid, format)
+            content, media, filename = store.report_content(sid, format, measured_model, measured_zeta)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

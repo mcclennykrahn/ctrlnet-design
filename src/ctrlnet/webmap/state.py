@@ -534,7 +534,8 @@ class ProjectStore:
 
     # ---- 报告 -----------------------------------------------------
     def report_content(
-        self, scenario_id: Optional[str] = None, fmt: str = "html"
+        self, scenario_id: Optional[str] = None, fmt: str = "html",
+        measured_model: str = "separate", measured_zeta: str = "none",
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -542,14 +543,14 @@ class ProjectStore:
             fmt = "html"
         if fmt in ("md", "markdown"):
             fmt = "md"
-        if fmt not in ("html", "md", "docx"):
-            raise ValueError(f"不支持的报告格式：{fmt!r}（可选 html/md/docx）")
-        key = (sid, fmt)
+        if fmt not in ("html", "md", "docx", "pdf"):
+            raise ValueError(f"不支持的报告格式：{fmt!r}（可选 html/md/docx/pdf）")
+        key = (sid, fmt, measured_model, measured_zeta)
         with self._lock:
             if key in self._report_cache:
                 return self._report_cache[key]
 
-        from ..reportgen import render_html_report, write_report
+        from ..reportgen import default_report_title, render_html_report, write_report
 
         scenario_name = next(
             (
@@ -559,12 +560,11 @@ class ProjectStore:
             ),
             sid,
         )
-        title = (
-            "平面控制网设计报告 · "
-            f"{self.project.get('name')} · {scenario_name}"
-        )
+        kind = (self.result(sid).get("summary") or {}).get("network_kind")
+        title = f"{default_report_title(kind)} · {self.project.get('name')} · {scenario_name}"
         if fmt == "html":
-            text = render_html_report(self.project_path, scenario=sid, title=title)
+            text = render_html_report(self.project_path, scenario=sid, title=title,
+                                      measured_model=measured_model, measured_zeta=measured_zeta)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -576,8 +576,17 @@ class ProjectStore:
                     scenario=sid,
                     title=title,
                     docx=(fmt == "docx"),
+                    pdf=(fmt == "pdf"),
+                    measured_model=measured_model,
+                    measured_zeta=measured_zeta,
                 )
-                if fmt == "md":
+                if fmt == "pdf":
+                    if not data.get("pdf_path"):
+                        raise RuntimeError(data.get("pdf_error") or "PDF 生成失败")
+                    content = Path(data["pdf_path"]).read_bytes()
+                    media = "application/pdf"
+                    filename = f"design_report_{sid}.pdf"
+                elif fmt == "md":
                     content = Path(data["markdown_path"]).read_bytes()
                     media = "text/markdown; charset=utf-8"
                     filename = f"design_report_{sid}.md"

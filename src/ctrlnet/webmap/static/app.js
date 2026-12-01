@@ -878,10 +878,18 @@
 
   function updateReportLinks() {
     const sid = state.selectedScenario || "";
-    const query = "?scenario=" + encodeURIComponent(sid);
+    let query = "?scenario=" + encodeURIComponent(sid);
+    // the report's measured section follows the measured panel's model choice
+    const model = document.getElementById("measured-model");
+    if (model && model.value === "hybrid") {
+      const zeta = document.getElementById("measured-zeta");
+      query += "&measured_model=hybrid&measured_zeta=" + encodeURIComponent(zeta ? zeta.value : "none");
+    }
     document.getElementById("report-html").href = "/api/report" + query + "&format=html";
     document.getElementById("report-md").href = "/api/report" + query + "&format=md";
     document.getElementById("report-docx").href = "/api/report" + query + "&format=docx";
+    const pdfLink = document.getElementById("report-pdf");
+    if (pdfLink) pdfLink.href = "/api/report" + query + "&format=pdf";
   }
 
   async function switchScenario(scenarioId) {
@@ -1157,6 +1165,10 @@
 
   function setupMeasured() {
     const run = document.getElementById("measured-run");
+    ["measured-model", "measured-zeta"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", updateReportLinks);
+    });
     const status = document.getElementById("measured-status");
     const box = document.getElementById("measured-result");
     const fmt = (v, d) => (v === null || v === undefined || !Number.isFinite(Number(v))) ? "—" : Number(v).toFixed(d);

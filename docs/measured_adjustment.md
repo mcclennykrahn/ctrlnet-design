@@ -88,3 +88,20 @@ removed observations), adjusted coordinates with shifts and a posteriori σ, the
 test-statistic bar chart. When values are missing the section says why and points to
 `ctrlnet import`. Flags: `--measured auto|on|off` (default auto; `on` fails if the adjustment
 cannot run) and `--measured-test w|tau`. The reproducibility section moved from §12 to §13.
+
+`--measured-model separate|hybrid` and `--measured-zeta none|given|constant|plane` select the model of §12
+(API `/api/report?measured_model=&measured_zeta=`; the dashboard's report links follow the measured
+panel's 模型 / 高程异常 selects). With `hybrid`, §12 holds the combined solution (ζ parameters, points with
+E/N/h/H, all observations in one table) and §13's reproduce command carries the same flags. When the
+separate model cannot run (e.g. a planar part oriented only by GNSS), §12 says so and suggests `hybrid`.
+Report titles follow the network kind (平面控制网设计报告, 水准网设计报告, GNSS 三维控制网设计报告,
+控制网设计报告（平面 + …）).
+
+### PDF
+
+`ctrlnet report … --pdf`, `/api/report?format=pdf` and the dashboard's **PDF** button render a print layout
+of the HTML report: cover page (project, scenario, CRS, network kind, counts, snapshot hash, software
+version, time), contents, A4 pages with repeated table headers, footer with project · scenario and
+page N / M. Renderer: Playwright (`pip install -e ".[pdf]"`) driving Chrome/Chromium (`CTRLNET_CHROME` or
+the usual install paths) or Playwright's own browser; without Playwright the Chrome command line is
+used (no page numbers). Without any browser the CLI prints how to enable it and the API returns 503.

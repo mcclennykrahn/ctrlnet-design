@@ -117,6 +117,21 @@ def _role(point: Mapping[str, Any]) -> str:
     return "unknown"
 
 
+_KIND_LABELS = {"planar": "平面", "leveling": "水准", "gnss3d": "GNSS 三维"}
+
+
+def default_report_title(network_kind: Optional[str]) -> str:
+    """Report title by network kind: planar keeps 平面控制网设计报告; others name their network types."""
+    kinds = [k for k in str(network_kind or "planar").split("+") if k]
+    if kinds == ["planar"]:
+        return "平面控制网设计报告"
+    if kinds == ["leveling"]:
+        return "水准网设计报告"
+    if kinds == ["gnss3d"]:
+        return "GNSS 三维控制网设计报告"
+    return "控制网设计报告（" + " + ".join(_KIND_LABELS.get(k, k) for k in kinds) + "）"
+
+
 def _select_scenario(
     project: Mapping[str, Any], scenario: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -321,7 +336,8 @@ def _figure_measured(result: Mapping[str, Any], path: Path) -> None:
     """Bar chart of |test statistic| per observation with the snooping critical value."""
     from .measured_networks import scalar_statistic
 
-    sources = [result] if "planar" in (result.get("network_types") or ["planar"]) else []
+    hybrid = result.get("network_type") == "hybrid"  # one solution: all rows at the top level
+    sources = [result] if hybrid or "planar" in (result.get("network_types") or ["planar"]) else []
     sources += list(result.get("components") or [])  # top level mirrors components[0] when not planar
     rows = [dict(o, statistic=scalar_statistic(o), statistic_at_removal=None)
             for src in sources for o in src.get("observations") or []]
@@ -355,14 +371,19 @@ def _figure_measured(result: Mapping[str, Any], path: Path) -> None:
         plt.close(fig)
 
 
-def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, test: str) -> Tuple[Optional[Dict[str, Any]], str]:
+def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, test: str,
+                         model: str = "separate", zeta: str = "none") -> Tuple[Optional[Dict[str, Any]], str]:
     """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
     if mode == "off":
         return None, "未启用（--measured off）。"
     from .exceptions import CtrlnetError
     from .measured import MeasuredDataError, run_measured_adjustment
+    hint = ""
+    if model == "separate":
+        hint = ("若平面部分只靠 GNSS 定向或各网共点，可改用联合平差（`--measured-model hybrid`，"
+                "网页面板「模型 → 联合」后再下载报告）。")
     try:
-        return run_measured_adjustment(project_path, scenario_id, test=test), ""
+        return run_measured_adjustment(project_path, scenario_id, test=test, model=model, zeta=zeta), ""
     except MeasuredDataError as exc:
         if mode == "on":
             raise
@@ -372,7 +393,7 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
     except CtrlnetError as exc:
         if mode == "on":
             raise
-        return None, f"实测平差失败：{exc}"
+        return None, f"实测平差失败：{exc}" + (f" {hint}" if hint else "")
 
 
 def _figure_comparison(summaries: Sequence[Mapping[str, Any]], path: Path) -> None:
@@ -527,6 +548,8 @@ def _collect(
     out_dir: Path,
     measured: str = "auto",
     measured_test: str = "w",
+    measured_model: str = "separate",
+    measured_zeta: str = "none",
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -622,7 +645,8 @@ def _collect(
         except Exception:
             pass
 
-    measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test)
+    measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
+                                                          measured_model, measured_zeta)
     if measured_result is not None:
         measured_path = assets_dir / "measured_statistics.png"
         try:
@@ -762,7 +786,7 @@ def _collect(
         )
 
     suggestions = _build_suggestions(selected, selected_scenario, summaries, comparison_rows)
-    title_text = title or "平面控制网设计报告"
+    title_text = title or default_report_title((selected.get("summary") or {}).get("network_kind"))
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return {
         "project": project,
@@ -1043,6 +1067,8 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     lines.append(
         f".venv/bin/python -m ctrlnet.report --project {data['project_path']} "
         f"--scenario {data['scenario_id']} --out outputs/report"
+        + (f" --measured-model hybrid --measured-zeta {data['measured'].get('zeta_model')}"
+           if (data.get("measured") or {}).get("network_type") == "hybrid" else "")
     )
     lines.append("```")
     lines.append("")
@@ -1095,6 +1121,17 @@ def _measured_markdown(data: Mapping[str, Any]) -> List[str]:
     if not result:
         lines += [str(data.get("measured_note") or "未做实测平差。"), ""]
         return lines
+    if result.get("network_type") == "hybrid":
+        from .hybrid import hybrid_report_markdown
+        body = hybrid_report_markdown(result).splitlines()
+        lines += ["平面、水准与 GNSS 三维观测在同一最小二乘解中联合平差（共同未知数 E/N/h 与高程异常 ζ）。", ""]
+        n = 0
+        for line in body[1:]:  # drop the standalone title
+            if line.startswith("## "):
+                n += 1
+                line = f"### 12.{n} {line[3:]}"
+            lines.append(line)
+        return lines + [""]
     types = result.get("network_types") or ["planar"]
     if "planar" not in types:
         lines += [f"方案只含{'、'.join(COMPONENT_LABELS.get(t, t) for t in types)}观测，各网分别平差（无共同未知数）。", ""]
@@ -1425,6 +1462,8 @@ def build_report(
     out_dir: Path | str = "outputs/report",
     measured: str = "auto",
     measured_test: str = "w",
+    measured_model: str = "separate",
+    measured_zeta: str = "none",
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -1442,6 +1481,8 @@ def build_report(
         out_dir=out,
         measured=measured,
         measured_test=measured_test,
+        measured_model=measured_model,
+        measured_zeta=measured_zeta,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1462,8 +1503,11 @@ def write_report(
     basename: str = "design_report",
     measured: str = "auto",
     measured_test: str = "w",
+    measured_model: str = "separate",
+    measured_zeta: str = "none",
+    pdf: bool = False,
 ) -> Dict[str, Any]:
-    """写出 ``design_report.md``/``.html``，并尝试用 pandoc 生成 ``.docx``。"""
+    """写出 ``design_report.md``/``.html``，并尝试用 pandoc 生成 ``.docx``；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
         project_path,
         scenario=scenario,
@@ -1472,6 +1516,8 @@ def write_report(
         out_dir=out_dir,
         measured=measured,
         measured_test=measured_test,
+        measured_model=measured_model,
+        measured_zeta=measured_zeta,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1510,6 +1556,14 @@ def write_report(
                 data["docx_error"] = "未找到 pandoc，已跳过 DOCX"
         except Exception as exc:  # pragma: no cover - 环境相关
             data["docx_error"] = str(exc)
+    data["pdf_path"] = None
+    if pdf:
+        from .pdfreport import write_pdf
+        pdf_path = out / f"{basename}.pdf"
+        try:
+            data["pdf_path"], data["pdf_renderer"] = write_pdf(data, pdf_path)
+        except RuntimeError as exc:
+            data["pdf_error"] = str(exc)
     return data
 
 
@@ -1519,6 +1573,8 @@ def render_html_report(
     scenario: Optional[str] = None,
     title: Optional[str] = None,
     confidence: float = 0.95,
+    measured_model: str = "separate",
+    measured_zeta: str = "none",
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -1528,6 +1584,8 @@ def render_html_report(
             title=title,
             confidence=confidence,
             out_dir=tmp,
+            measured_model=measured_model,
+            measured_zeta=measured_zeta,
         )
         return str(data["html"])
 
@@ -1537,7 +1595,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="python -m ctrlnet.report",
-        description="生成 CTRLNET 平面控制网设计报告（Markdown/HTML/DOCX）",
+        description="生成 CTRLNET 控制网报告（Markdown/HTML/DOCX/PDF）",
     )
     parser.add_argument(
         "--project",
@@ -1550,10 +1608,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--title", default=None, help="报告标题")
     parser.add_argument("--confidence", type=float, default=0.95, help="椭圆置信水平")
     parser.add_argument("--no-docx", action="store_true", help="不调用 pandoc 生成 DOCX")
+    parser.add_argument("--pdf", action="store_true", help="同时生成 PDF（封面、目录、页码；需要 Chrome/Chromium）")
     parser.add_argument("--basename", default="design_report", help="输出文件基名")
     parser.add_argument("--measured", choices=("auto", "on", "off"), default="auto",
                         help="实测平差节：auto（观测值齐全时加入，默认）/ on（失败即报错）/ off")
     parser.add_argument("--measured-test", choices=("w", "tau"), default="w", help="实测平差数据探测统计量")
+    parser.add_argument("--measured-model", choices=("separate", "hybrid"), default="separate",
+                        help="实测平差模型：separate（各网型分别，默认）/ hybrid（平面+水准+GNSS 联合）")
+    parser.add_argument("--measured-zeta", choices=("none", "given", "constant", "plane"), default="none",
+                        help="联合平差高程异常模型")
     args = parser.parse_args(argv)
 
     project = args.project
@@ -1574,6 +1637,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             basename=args.basename,
             measured=args.measured,
             measured_test=args.measured_test,
+            measured_model=args.measured_model,
+            measured_zeta=args.measured_zeta,
+            pdf=args.pdf,
         )
     except Exception as exc:
         print(f"[error] 报告生成失败：{exc}")
@@ -1585,6 +1651,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"[ok] DOCX:     {data['docx_path']}")
     else:
         print(f"[skip] DOCX:  {data.get('docx_error', '未生成')}")
+    if data.get("pdf_path"):
+        print(f"[ok] PDF:      {data['pdf_path']}（{data.get('pdf_renderer')}）")
+    elif args.pdf:
+        print(f"[error] PDF:   {data.get('pdf_error')}")
+        return 3
     return 0
 
 
@@ -1593,6 +1664,7 @@ __all__ = [
     "write_report",
     "render_html_report",
     "render_markdown",
+    "default_report_title",
     "render_html",
     "markdown_to_html",
     "main",

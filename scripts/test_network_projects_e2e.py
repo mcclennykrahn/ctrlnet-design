@@ -9,6 +9,7 @@ project (UTM 50N, seeded noise, +30 mm on levelling run L34) is run with the com
 the hybrid section, the height-anomaly rows, the grouped rows and the removed blunder are checked.
 """
 import json
+import shutil
 import os
 import subprocess
 import sys
@@ -176,6 +177,22 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             report = page.request.get(base + '/api/report?scenario=base')
             rec['report_status'] = report.status
             assert report.ok, report.status
+            if kind == 'hybrid':  # header PDF button: real download through the browser
+                href = page.get_attribute('#report-pdf', 'href')
+                assert 'measured_model=hybrid' in href and 'measured_zeta=plane' in href, href
+                with page.expect_download(timeout=180000) as dl:
+                    page.click('#report-pdf')
+                pdf = out / 'hybrid-report.pdf'
+                dl.value.save_as(str(pdf))
+                assert pdf.read_bytes()[:5] == b'%PDF-'
+                rec['pdf'] = {'bytes': pdf.stat().st_size, 'filename': dl.value.suggested_filename}
+                if shutil.which('pdftotext'):
+                    text = subprocess.run(['pdftotext', str(pdf), '-'], capture_output=True, text=True).stdout
+                    assert '控制网设计报告（' in text and '目录' in text and '联合平差' in text, text[:300]
+                    assert '实测平差失败' not in text
+                    rec['pdf']['pages'] = text.count('\f')
+                if shutil.which('pdftoppm'):
+                    subprocess.run(['pdftoppm', '-r', '60', '-png', '-f', '1', '-l', '3', str(pdf), str(out / 'hybrid-report-page')], check=True)
             page.locator('#measured-panel').screenshot(path=str(out / f'{kind}-measured-panel.png'))
             page.screenshot(path=str(out / f'{kind}-dashboard.png'), full_page=False)
             assert not errors, errors

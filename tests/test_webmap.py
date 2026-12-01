@@ -230,7 +230,7 @@ def test_report_docx_endpoint(client: TestClient):
 
 def test_report_errors(client: TestClient):
     assert client.get("/api/report", params={"scenario": "missing"}).status_code == 404
-    assert client.get("/api/report", params={"scenario": "s13-base", "format": "pdf"}).status_code == 400
+    assert client.get("/api/report", params={"scenario": "s13-base", "format": "odt"}).status_code == 400
 
 
 def test_registration_demo_api(client: TestClient):
