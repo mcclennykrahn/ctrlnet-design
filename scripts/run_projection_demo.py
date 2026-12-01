@@ -4,7 +4,7 @@
 输出 ``outputs/projection_results.md``，所有数值均离线计算；对照项包括：
 
 1. 高斯-克吕格二阶尺度/三阶收敛角解析级数；
-2. 由 ``thesis.gauss_forward`` 中心差分得到的数值雅可比；
+2. 由 ``geodesy.gauss_forward`` 中心差分得到的数值雅可比；
 3. UTM 东坐标近似 ``m ≈ k0(1 + y²/(2R²))``；
 4. grid→ground→grid 手工公式与往返残差。
 """
@@ -28,7 +28,7 @@ from ctrlnet.projection import (
     point_scale_factor,
     reduction_factors,
 )
-from ctrlnet.thesis import gauss_forward, get_ellipsoid
+from ctrlnet.geodesy import gauss_forward, get_ellipsoid
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "outputs" / "projection_results.md"
@@ -284,7 +284,7 @@ def build_markdown() -> str:
         "",
         f"- 二阶/三阶解析级数 vs 复变 n⁶ 严格式：最大 |Δm| = {summary['max_series_m']:.5f} ppm，"
         f"最大 |Δγ| = {summary['max_series_g']:.6f}″；",
-        f"- `thesis.gauss_forward` 中心差分雅可比 vs 严格式：最大 |Δm| = {summary['max_numeric_m']:.5f} ppm，"
+        f"- `geodesy.gauss_forward` 中心差分雅可比 vs 严格式：最大 |Δm| = {summary['max_numeric_m']:.5f} ppm，"
         f"最大 |Δγ| = {summary['max_numeric_g']:.6f}″；",
         "- 中央子午线上 m=k0、γ=0 由解析式精确保证（表中检查点）；",
         "- 收敛角符号与 `grid_azimuth = true_azimuth − γ` 一致，网页/报告不得在 UI 层临时加减。",

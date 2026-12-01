@@ -459,27 +459,30 @@ __all__ += [
     "get_or_compute_result",
 ]
 
+from .geodesy import (
+    Ellipsoid,
+    GeodesicResult,
+    central_meridian,
+    compare_geodesic_and_plane,
+    gauss_forward,
+    gauss_inverse,
+    geodesic_inverse,
+    get_ellipsoid,
+)
 from .thesis import (
     GRADE_TABLE,
     GRADES,
     RHO_ARCSEC,
     ControlGrade,
-    GeodesicResult,
     ThesisEllipse,
     ThesisNetworkResult,
     build_angle_network,
     build_network as build_thesis_network,
-    central_meridian,
-    compare_geodesic_and_plane,
     distance_sigma_m,
     distance_sigma_mm,
     error_ellipse,
     export_angle_topology,
     export_coordinate_text,
-    gauss_forward,
-    gauss_inverse,
-    geodesic_inverse,
-    get_ellipsoid,
     get_grade,
     parse_angle_topology,
     parse_coordinate_text,
@@ -489,6 +492,7 @@ from .thesis import (
 
 __all__ += [
     "RHO_ARCSEC",
+    "Ellipsoid",
     "GRADES",
     "GRADE_TABLE",
     "ControlGrade",

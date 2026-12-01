@@ -7,7 +7,7 @@
 
 符号与单位约定
 --------------
-- 高斯平面坐标按 ``(E, N)``（东、北）表达；``thesis.gauss_forward`` 返回
+- 高斯平面坐标按 ``(E, N)``（东、北）表达；``geodesy.gauss_forward`` 返回
   ``(x 北, y 东)``，本模块负责顺序转换。
 - 投影尺度因子 ``m = ds_grid / ds_ellipsoid``，无量纲。UTM 的中央经线尺度为
   ``k0 = 0.9996``，高斯-克吕格通常 ``k0 = 1``。
@@ -34,7 +34,7 @@
 
 于是 ``m = k0 · A/(N cosφ) · |dζ/dw|``，``γ = −arg(dζ/dw)``，``A`` 为
 底点纬度的 rectifying radius。对同一 Krüger n⁶ 级数，该式与
-:func:`ctrlnet.thesis.gauss_forward` 的雅可比一致；在 3° 带内与二阶解析级数
+:func:`ctrlnet.geodesy.gauss_forward` 的雅可比一致；在 3° 带内与二阶解析级数
 的差异远小于 0.001 ppm。
 """
 
@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from math import atan, cos, degrees, floor, isfinite, pi, radians, sin, sqrt
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
-from .thesis import (
+from .geodesy import (
     Ellipsoid,
     _alpha_coefficients,
     _rectifying_radius,

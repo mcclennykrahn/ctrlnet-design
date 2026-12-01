@@ -343,7 +343,7 @@ def create_app(
     def geographic_layers(scenario: Optional[str] = None):
         """UTM 原生图形转 WGS84；复用 Krüger 正反算，不依赖 pyproj。"""
         import copy
-        from ..thesis import gauss_inverse
+        from ..geodesy import gauss_inverse
         crs = str(store.project.get("crs") or "EPSG:32650")
         try:
             epsg = int(crs.split(":")[-1])

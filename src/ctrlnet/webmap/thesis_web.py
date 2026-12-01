@@ -36,11 +36,10 @@ from ..thesis import (
     export_angle_topology,
     export_coordinate_text,
     parse_coordinate_text,
-    gauss_forward,
-    gauss_inverse,
     get_grade,
     suggest_grade,
 )
+from ..geodesy import gauss_forward, gauss_inverse
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SAMPLE_DIR = REPO_ROOT / "data" / "sample"
