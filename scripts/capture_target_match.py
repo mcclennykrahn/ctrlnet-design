@@ -29,6 +29,7 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from e2e_browser import chrome_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET_DIR = ROOT / "docs" / "target" / "figs"
@@ -808,7 +809,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     manifest: Dict[str, Any] = {}
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
+            browser = playwright.chromium.launch(executable_path=chrome_executable(),
                 headless=True,
                 args=["--no-sandbox", "--disable-dev-shm-usage"],
             )

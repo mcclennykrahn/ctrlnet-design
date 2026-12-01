@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from e2e_browser import chrome_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUTS = ROOT / "outputs"
@@ -30,7 +31,7 @@ def capture(url: str, scenario: str) -> tuple[Path, Path]:
     errors: list[str] = []
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
+        browser = playwright.chromium.launch(executable_path=chrome_executable(),
             headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"]
         )
         page = browser.new_page(viewport={"width": 1440, "height": 900})

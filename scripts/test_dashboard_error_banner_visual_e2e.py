@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 
 from e2e_database import isolated_environment
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 
 def capture(folder, phase):
@@ -19,7 +20,7 @@ def capture(folder, phase):
     try:
         _wait_server(base + '/api/health')
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path='/opt/ungoogled-chromium/chrome')
+            browser = playwright.chromium.launch(executable_path=chrome_executable())
             for width, height in ((1440, 900), (390, 740), (320, 640)):
                 page = browser.new_page(viewport={'width': width, 'height': height})
                 page.goto(base)

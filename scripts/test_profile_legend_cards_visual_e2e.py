@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright
 
 from e2e_database import isolated_environment
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 phase = sys.argv[1]
 output = Path(os.environ["VISUAL_ARTIFACTS"]) / phase
@@ -20,7 +21,7 @@ server = subprocess.Popen(
 try:
     _wait_server(base + "/api/health")
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path="/opt/ungoogled-chromium/chrome")
+        browser = pw.chromium.launch(executable_path=chrome_executable())
         cases = {}
         for point in ("P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9"):
             response = browser.new_page()

@@ -6,6 +6,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 from e2e_database import isolated_environment
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 phase = sys.argv[1]
 out = Path(os.environ['VISUAL_ARTIFACTS']) / phase
@@ -16,7 +17,7 @@ server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:
 try:
     _wait_server(base + '/api/health')
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path='/opt/ungoogled-chromium/chrome', args=['--no-sandbox'])
+        browser = pw.chromium.launch(executable_path=chrome_executable(), args=['--no-sandbox'])
         for width in (1440, 820, 390, 320):
             page = browser.new_page(viewport={'width': width, 'height': 1000})
             page.goto(base, wait_until='networkidle')

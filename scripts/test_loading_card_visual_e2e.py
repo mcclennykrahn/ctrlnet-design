@@ -6,6 +6,7 @@ import sys
 from playwright.sync_api import sync_playwright
 from e2e_database import isolated_environment
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 
 def main():
@@ -21,7 +22,7 @@ def main():
     try:
         _wait_server(base + '/api/health')
         with sync_playwright() as p:
-            browser = p.chromium.launch(executable_path='/opt/ungoogled-chromium/chrome')
+            browser = p.chromium.launch(executable_path=chrome_executable())
             for width, height in ((1440, 900), (390, 740), (320, 640)):
                 for reduced in (False, True):
                     page = browser.new_page(viewport={'width': width, 'height': height}, reduced_motion='reduce' if reduced else 'no-preference')

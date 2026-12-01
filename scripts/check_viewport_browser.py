@@ -1,7 +1,8 @@
 """Optional offline Playwright smoke check; start ctrlnet-web on port 8765 first."""
 from playwright.sync_api import sync_playwright
+from e2e_browser import chrome_executable
 with sync_playwright() as p:
- b=p.chromium.launch(headless=True,args=['--no-sandbox'])
+ b=p.chromium.launch(executable_path=chrome_executable(), headless=True,args=['--no-sandbox'])
  page=b.new_page(viewport={'width':1440,'height':900})
  errors=[]; urls=[]
  page.on('pageerror',lambda e:errors.append(str(e)))

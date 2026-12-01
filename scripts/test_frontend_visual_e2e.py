@@ -12,6 +12,7 @@ import sys
 from playwright.sync_api import sync_playwright
 from e2e_database import isolated_environment
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 
 def main():
@@ -27,8 +28,8 @@ def main():
         _wait_server(base + '/api/health')
         with sync_playwright() as p:
             options = {'args': ['--no-sandbox']}
-            if os.environ.get('CHROMIUM_EXECUTABLE'):
-                options['executable_path'] = os.environ['CHROMIUM_EXECUTABLE']
+            if chrome_executable():
+                options['executable_path'] = chrome_executable()
             browser = p.chromium.launch(**options)
             for width, height in ((1440, 1000), (821, 1000), (820, 1180), (390, 844)):
                 page = browser.new_page(viewport={'width': width, 'height': height})

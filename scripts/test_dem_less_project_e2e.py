@@ -14,6 +14,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 out = Path(os.environ.get('VISUAL_ARTIFACTS', '/tmp/ctrlnet-dem-less'))
@@ -42,7 +43,7 @@ server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:
 try:
     _wait_server(base + '/api/health')
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CTRLNET_CHROME', '/opt/ungoogled-chromium/chrome'), args=['--no-sandbox'])
+        browser = pw.chromium.launch(executable_path=chrome_executable(), args=['--no-sandbox'])
         page = browser.new_page(viewport={'width': 1440, 'height': 1000})
         errors, failed = [], []
         page.on('pageerror', lambda err: errors.append(str(err)))

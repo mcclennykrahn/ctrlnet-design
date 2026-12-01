@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 from ctrlnet.store import load_project, snapshot  # noqa: E402
 from ctrlnet.robust import _planar_truth  # noqa: E402
 from ctrlnet.store import _build_network  # noqa: E402
+from e2e_browser import chrome_executable
 
 out = Path(os.environ.get('VISUAL_ARTIFACTS', '/tmp/ctrlnet-field-io'))
 out.mkdir(parents=True, exist_ok=True)
@@ -60,7 +61,7 @@ server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:
 try:
     _wait_server(base + '/api/health')
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get('CTRLNET_CHROME', '/opt/ungoogled-chromium/chrome'), args=['--no-sandbox'])
+        browser = pw.chromium.launch(executable_path=chrome_executable(), args=['--no-sandbox'])
         page = browser.new_page(viewport={'width': 1440, 'height': 1000})
         errors = []
         page.on('pageerror', lambda err: errors.append(str(err)))

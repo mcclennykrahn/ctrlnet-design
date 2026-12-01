@@ -20,6 +20,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+from e2e_browser import chrome_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "outputs"
@@ -83,7 +84,7 @@ def main() -> int:
     try:
         _wait_server(base + "/api/health")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
+            browser = playwright.chromium.launch(executable_path=chrome_executable(),
                 headless=True,
                 args=["--no-sandbox", "--disable-dev-shm-usage"],
             )

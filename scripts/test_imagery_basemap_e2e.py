@@ -13,11 +13,12 @@ from playwright.sync_api import sync_playwright
 
 from e2e_database import isolated_environment
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 out = Path(os.environ.get('VISUAL_ARTIFACTS', '/tmp/ctrlnet-imagery-basemap'))
 out.mkdir(parents=True, exist_ok=True)
-CHROME = os.environ.get('CTRLNET_CHROME', '/opt/ungoogled-chromium/chrome')
+CHROME = chrome_executable()
 ONLINE = os.environ.get('CTRLNET_E2E_OFFLINE_ONLY') != '1'
 port = _free_port()
 base = f'http://127.0.0.1:{port}'

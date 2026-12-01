@@ -8,6 +8,7 @@ import sys
 import tempfile
 from playwright.sync_api import sync_playwright
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='ctrlnet-fourth-') as temp:
@@ -23,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-fourth-') as temp:
     try:
         _wait_server(base+'/api/health')
         with sync_playwright() as p:
-            browser = p.chromium.launch(args=['--no-sandbox'])
+            browser = p.chromium.launch(executable_path=chrome_executable(), args=['--no-sandbox'])
             page = browser.new_page(viewport={'width':1600,'height':1200})
             errors=[]
             page.on('pageerror',lambda e:errors.append(str(e)))

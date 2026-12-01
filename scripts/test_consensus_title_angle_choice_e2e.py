@@ -7,6 +7,7 @@ import sys
 from playwright.sync_api import sync_playwright
 from e2e_database import isolated_environment
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = Path(os.environ.get('SCENARIO_ARTIFACTS', '/workspace/ctrlnet-v08/cn_post_v08_consensus_title_angle_choice'))
@@ -26,8 +27,8 @@ def main():
     try:
         with sync_playwright() as p:
             options = {'args': ['--no-sandbox']}
-            if os.environ.get('CHROMIUM_EXECUTABLE'):
-                options['executable_path'] = os.environ['CHROMIUM_EXECUTABLE']
+            if chrome_executable():
+                options['executable_path'] = chrome_executable()
             browser = p.chromium.launch(**options)
             page = browser.new_page(viewport={'width': 1600, 'height': 1200})
             errors = []

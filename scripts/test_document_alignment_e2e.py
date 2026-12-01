@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 from test_thesis_e2e import _free_port, _wait_server
+from e2e_browser import chrome_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 port = _free_port()
@@ -13,7 +14,7 @@ process = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app
 try:
     _wait_server(base + '/api/health')
     with sync_playwright() as p:
-        browser = p.chromium.launch(args=['--no-sandbox'])
+        browser = p.chromium.launch(executable_path=chrome_executable(), args=['--no-sandbox'])
         page = browser.new_page(viewport={'width':1440,'height':1000})
         errors = []
         page.on('pageerror', lambda err: errors.append(str(err)))
