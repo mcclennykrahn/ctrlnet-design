@@ -604,6 +604,44 @@ def create_app(
                 "Content-Disposition": 'attachment; filename="closures_%s.md"' % safe, "Cache-Control": "no-store"})
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/plan", summary="外业观测计划 / 极坐标放样表（网格 → 全站仪读数：水平角、平距、斜距、天顶距）")
+    def field_plan(
+        scenario: Optional[str] = Query(None, description="方案 id 或名称"),
+        station: Optional[str] = Query(None, max_length=80, description="放样测站（不给则生成方案观测计划）"),
+        backsight: Optional[str] = Query(None, max_length=80, description="放样后视点"),
+        targets: Optional[str] = Query(None, max_length=4000, description="目标点，逗号分隔（默认全部其它点）"),
+        hi: float = Query(0.0, ge=-10.0, le=100.0, description="仪器高 m"),
+        ht: float = Query(0.0, ge=-10.0, le=100.0, description="目标高 m"),
+        k: float = Query(0.13, gt=-1.0, lt=1.0, description="折光系数"),
+        surface: str = Query("auto", pattern="^(auto|ellipsoid|sealevel)$"),
+        geoid_n: Optional[float] = Query(None, ge=-200.0, le=200.0, description="统一高程异常 m"),
+        format: str = Query("json", pattern="^(json|csv|md)$"),
+    ) -> Response:
+        from ..fieldplan import PlanError, plan_csv, plan_markdown, project_plan
+        sid = _scenario_or_404(scenario)
+        dem = {}
+        try:
+            for p in store.scenario_payload(sid).get("points") or []:
+                if p.get("elevation_m") is not None:
+                    dem[str(p.get("name"))] = float(p["elevation_m"])
+        except Exception:  # noqa: BLE001 - heights are optional; the sheet says when they are missing
+            dem = {}
+        try:
+            plan = project_plan(store.project_path, sid, station=station or None, backsight=backsight or None,
+                                targets=[t.strip() for t in targets.split(",") if t.strip()] if targets else None,
+                                hi=hi, ht=ht, refraction_k=k, surface=surface, geoid_n_m=geoid_n, fallback_heights=dem)
+        except PlanError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
+        stem = "stakeout" if station else "obs_plan"
+        if format == "csv":
+            return Response("\ufeff" + plan_csv(plan), media_type="text/csv; charset=utf-8", headers={
+                "Content-Disposition": 'attachment; filename="%s_%s.csv"' % (stem, safe), "Cache-Control": "no-store"})
+        if format == "md":
+            return Response(plan_markdown(plan), media_type="text/markdown; charset=utf-8", headers={
+                "Content-Disposition": 'attachment; filename="%s_%s.md"' % (stem, safe), "Cache-Control": "no-store"})
+        return JSONResponse(plan, headers={"Cache-Control": "no-store"})
+
     @app.put("/api/project/basemap", summary="把底图选择保存到工程文件（projects.metadata.basemap）")
     def save_basemap_preference(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         from ..store import update_project_metadata

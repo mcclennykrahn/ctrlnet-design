@@ -319,6 +319,40 @@ def closures_main(argv=None):
     return 1 if args.strict and result["n_failed"] else 0
 
 
+def plan_main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="ctrlnet plan",
+        description="外业观测计划 / 极坐标放样表：网格坐标 → 全站仪读数（水平角、平距、斜距、天顶距，含投影、弧弦、折光改正）")
+    parser.add_argument("--project", required=True, type=Path, help="工程文件（.sqlite）")
+    parser.add_argument("--scenario", help="方案 id（默认工程的默认方案）")
+    parser.add_argument("--station", help="放样：测站点（不给则按方案观测生成每个测站的观测计划）")
+    parser.add_argument("--backsight", help="放样：后视点")
+    parser.add_argument("--targets", help="放样：目标点，逗号分隔（默认全部其它点）")
+    parser.add_argument("--hi", type=float, default=0.0, help="仪器高 m")
+    parser.add_argument("--ht", type=float, default=0.0, help="目标（棱镜）高 m")
+    parser.add_argument("--k", type=float, default=0.13, help="折光系数，默认 0.13")
+    parser.add_argument("--surface", choices=("auto", "ellipsoid", "sealevel"), default="auto",
+                        help="归算面：auto（有 h_ell / zeta_m / --geoid-n 时用椭球面，否则海平面）")
+    parser.add_argument("--geoid-n", type=float, help="统一的高程异常 / 大地水准面差距 m")
+    parser.add_argument("--format", choices=("md", "csv", "json"), default="md")
+    parser.add_argument("--out", type=Path, help="写入文件（默认标准输出）")
+    args = parser.parse_args(argv)
+    from .fieldplan import PlanError, plan_csv, plan_markdown, project_plan
+    try:
+        plan = project_plan(args.project, args.scenario, station=args.station, backsight=args.backsight,
+                            targets=[t.strip() for t in args.targets.split(",") if t.strip()] if args.targets else None,
+                            hi=args.hi, ht=args.ht, refraction_k=args.k, surface=args.surface, geoid_n_m=args.geoid_n)
+    except (PlanError, KeyError, OSError, ValueError) as exc:
+        print(f"ctrlnet plan: {exc}", file=sys.stderr)
+        return 2
+    content = {"md": plan_markdown, "csv": plan_csv}.get(args.format, lambda p: json.dumps(p, ensure_ascii=False, indent=2))(plan)
+    if args.out:
+        args.out.write_text(content + ("" if content.endswith("\n") else "\n"), encoding="utf-8")
+    else:
+        print(content)
+    return 0
+
+
 def geoid_main(argv=None):
     parser = argparse.ArgumentParser(prog="ctrlnet geoid",
                                      description="大地水准面 / 高程异常格网：导入（GTX、ISG 2.0、ESRI ASCII、GeoTIFF）、查看、清除")
@@ -363,7 +397,7 @@ def geoid_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "plan": "外业观测计划 / 极坐标放样表", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -394,6 +428,8 @@ def main(argv=None):
         return network_main(argv[1:])
     if args.command == "closures":
         return closures_main(argv[1:])
+    if args.command == "plan":
+        return plan_main(argv[1:])
     if args.command == "report":
         from .report import main as run
     elif args.command == "package":

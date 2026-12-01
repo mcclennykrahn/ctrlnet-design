@@ -1952,6 +1952,68 @@
     });
   }
 
+  // field observation plan / polar stakeout sheet (grid → total-station readings)
+  function setupPlan() {
+    const panel = document.getElementById("plan-panel"), st = document.getElementById("plan-station");
+    const bs = document.getElementById("plan-backsight"), run = document.getElementById("plan-run");
+    const status = document.getElementById("plan-status"), out = document.getElementById("plan-result");
+    const csv = document.getElementById("plan-csv"), md = document.getElementById("plan-md");
+    const fill = () => {
+      const names = (state.project.points || []).map(p => p.name).filter(Boolean).sort();
+      [st, bs].forEach((sel, i) => {
+        const keep = sel.value; sel.textContent = "";
+        const first = document.createElement("option"); first.value = ""; first.textContent = i ? "" : "（方案观测计划）"; sel.append(first);
+        names.forEach(n => { const o = document.createElement("option"); o.value = o.textContent = n; sel.append(o); });
+        if (names.includes(keep)) sel.value = keep;
+      });
+    };
+    panel.addEventListener("toggle", () => { if (panel.open) fill(); });
+    const query = (fmt) => "/api/plan?scenario=" + encodeURIComponent(state.selectedScenario) +
+      (st.value ? "&station=" + encodeURIComponent(st.value) + "&backsight=" + encodeURIComponent(bs.value) : "") +
+      "&hi=" + encodeURIComponent(document.getElementById("plan-hi").value || "0") +
+      "&ht=" + encodeURIComponent(document.getElementById("plan-ht").value || "0") +
+      "&surface=" + encodeURIComponent(document.getElementById("plan-surface").value) + (fmt ? "&format=" + fmt : "");
+    const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
+    run.addEventListener("click", async () => {
+      run.disabled = true; out.textContent = ""; csv.hidden = md.hidden = true; status.textContent = "正在计算…";
+      window.ctrlnetPlan = null;
+      try {
+        const response = await fetch(query(), {headers: {Accept: "application/json"}});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+        const notes = [];
+        data.stations.forEach(sheet => {
+          const h = document.createElement("h4"); h.className = "plan-station";
+          h.textContent = "测站 " + sheet.station + "（后视 " + sheet.backsight + "）"; out.append(h);
+          sheet.notes.forEach(n => notes.push(sheet.station + "：" + n));
+          const wrap = document.createElement("div"); wrap.className = "measured-table-wrap";
+          const table = document.createElement("table"); table.className = "measured-table"; table.dataset.station = sheet.station;
+          const thr = document.createElement("tr");
+          ["目标", "水平角", "网格方位", "平距 m", "斜距 m", "天顶距"].forEach(t => { const th = document.createElement("th"); th.textContent = t; thr.append(th); });
+          const thead = document.createElement("thead"); thead.append(thr); table.append(thead);
+          const body = document.createElement("tbody");
+          sheet.rows.forEach(r => {
+            const tr = document.createElement("tr");
+            [r.target + (r.backsight ? "（后视）" : ""), r.angle_dms, r.grid_bearing_dms, num(r.horizontal_m, 4), num(r.slope_m, 4),
+             r.zenith_deg === null ? "—" : r.zenith_dms].forEach(t => { const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+            body.append(tr);
+          });
+          table.append(body); wrap.append(table); out.append(wrap);
+        });
+        const uniq = [...new Set(notes)];
+        status.textContent = (data.mode === "stakeout" ? "放样表" : "观测计划") + "：" + data.n_stations + " 个测站、" + data.n_rows +
+          " 行；归算面 " + data.surface + (uniq.length ? "\n" + uniq.join("\n") : "");
+        csv.href = query("csv"); md.href = query("md"); csv.hidden = md.hidden = false;
+        window.ctrlnetPlan = data;
+      } catch (err) {
+        status.textContent = "生成失败：" + err.message;
+        window.ctrlnetPlan = {error: err.message};
+      } finally {
+        run.disabled = false;
+      }
+    });
+  }
+
   async function boot() {
     try {
       const project = await getJSON("/api/project");
@@ -1972,6 +2034,7 @@
       setupVersionList();
       setupMeasured();
       setupClosures();
+      setupPlan();
       setupHelmert();
       updateReportLinks();
       await loadRegistration();

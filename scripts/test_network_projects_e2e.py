@@ -191,6 +191,55 @@ def check_closures(page, base, kind):
     return rec
 
 
+def check_plan(page, base):
+    """Observation plan / polar stakeout panel on the reduction project (EPSG:4547, H + ζ): stakeout K1 → K2
+    (both at their true grid position) must give back the raw slope distance and zenith of the ECEF forward
+    model in reduction_raw_obs.csv; the plan mode lists the 4 occupied stations / 11 targets; CSV download."""
+    import csv as _csv
+    raw = {r['id']: r for r in _csv.DictReader(open(out / 'reduction_raw_obs.csv', encoding='utf-8'))}
+    page.locator('#plan-panel summary').click()
+    page.wait_for_function('document.querySelectorAll("#plan-station option").length > 1')
+    page.select_option('#plan-station', 'K1')
+    page.select_option('#plan-backsight', 'K2')
+    page.fill('#plan-hi', '1.52')
+    page.fill('#plan-ht', '1.75')
+    page.evaluate('window.ctrlnetPlan = null')
+    page.click('#plan-run')
+    page.wait_for_function('window.ctrlnetPlan !== null', timeout=60000)
+    sk = page.evaluate('window.ctrlnetPlan')
+    assert 'error' not in sk and sk['mode'] == 'stakeout' and sk['surface'] == 'ellipsoid', sk.get('error')
+    rows = sk['stations'][0]['rows']
+    assert [r['target'] for r in rows] == ['K2', 'K3', 'K4'] and rows[0]['angle_dms'] == '0°00′00.0″', rows
+    r12 = raw['K1-K2-d']
+    ds_mm = (rows[0]['slope_m'] - float(r12['value'])) * 1000
+    dz_s = (rows[0]['zenith_deg'] - float(r12['zenith'])) * 3600
+    # pts.csv stores E/N to 0.1 mm (4 decimals): the slope distance can differ by up to √2·0.05 mm
+    assert abs(ds_mm) < 0.1 and abs(dz_s) < 0.005, (ds_mm, dz_s)
+    cells = page.eval_on_selector_all('#plan-result tbody tr', 'els => els.map(e => [...e.children].map(c => c.textContent))')
+    assert len(cells) == 3 and cells[0][0] == 'K2（后视）' and cells[0][1] == '0°00′00.0″', cells
+    assert cells[0][4].replace(',', '') == f"{rows[0]['slope_m']:.4f}", cells[0]  # fmt() groups thousands
+    page.locator('#plan-panel').screenshot(path=str(out / 'plan-stakeout.png'))
+    page.select_option('#plan-station', '')
+    page.evaluate('window.ctrlnetPlan = null')
+    page.click('#plan-run')
+    page.wait_for_function('window.ctrlnetPlan !== null', timeout=60000)
+    pl = page.evaluate('window.ctrlnetPlan')
+    assert pl['mode'] == 'plan' and pl['n_stations'] == 4 and pl['n_rows'] == 11, (pl.get('n_stations'), pl.get('n_rows'))
+    assert page.locator('#plan-result table').count() == 4
+    csv_text = page.request.get(base + page.get_attribute('#plan-csv', 'href')).text().lstrip('\ufeff')
+    assert len([ln for ln in csv_text.splitlines() if ln]) == 12 and csv_text.startswith('station,backsight,target')
+    md = page.request.get(base + page.get_attribute('#plan-md', 'href'))
+    assert md.ok and md.text().count('## 测站 ') == 4
+    page.locator('#plan-panel').screenshot(path=str(out / 'plan-observation.png'))
+    page.locator('#plan-panel summary').click()
+    return {'stakeout_K1_K2': {'slope_m': rows[0]['slope_m'], 'raw_slope_m': float(r12['value']), 'd_slope_mm': ds_mm,
+                               'zenith_dms': rows[0]['zenith_dms'], 'd_zenith_arcsec': dz_s,
+                               'horizontal_m': rows[0]['horizontal_m'], 'grid_m': rows[0]['grid_m'],
+                               'line_scale': rows[0]['line_scale']},
+            'plan': {'n_stations': pl['n_stations'], 'n_rows': pl['n_rows'],
+                     'backsights': {s['station']: s['backsight'] for s in pl['stations']}}}
+
+
 def check_confidence(page, kind):
     """User-selected ellipse confidence (99 %): measured factors √(2F(0.01; 2, dof)) (χ² without redundancy),
     √F(0.01; 1, dof) / √(3F(0.01; 3, dof)) for GNSS / hybrid, rescaled semi-axes, drawn size, labels, export header,
@@ -431,10 +480,11 @@ def run_reduction(browser, temp):
         ellipses_planar = check_ellipses(page, 'planar')
         ellipses_planar['design'] = check_design_ellipses(page, 'planar')
         ellipses_planar['confidence99'] = check_confidence(page, 'planar')
+        plan = check_plan(page, base)
         helmert = run_helmert_panel(page)
         assert not errors, errors
         page.close()
-        return {'import': {k: imp[k] for k in ('imported', 'updated', 'added', 'version')},
+        return {'plan': plan, 'import': {k: imp[k] for k in ('imported', 'updated', 'added', 'version')},
                 'reduction': {k: red[k] for k in ('crs', 'counts', 'line_scale_min', 'line_scale_max',
                                                   'max_distance_change_mm', 'max_angular_correction_arcsec')},
                 'zero_observation_notice': notice, 'status': status, 'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'],

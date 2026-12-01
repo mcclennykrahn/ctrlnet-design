@@ -106,6 +106,21 @@
         <pre class="measured-status" id="closure-status" style="white-space:pre-wrap">按当前方案的水准 / GNSS 三维观测检核。</pre>
         <div id="closure-result"></div>
       </details>
+      <details class="measured-import" id="plan-panel">
+        <summary>外业观测计划 / 极坐标放样表（网格 → 全站仪读数）</summary>
+        <div class="measured-controls">
+          <label title="留空：按方案观测为每个测站生成观测计划；选择测站：放样表">测站 <select id="plan-station"><option value="">（方案观测计划）</option></select></label>
+          <label>后视 <select id="plan-backsight"><option value=""></option></select></label>
+          <label>hi <input id="plan-hi" type="number" step="0.001" value="0" style="width:4.5em"> m</label>
+          <label>ht <input id="plan-ht" type="number" step="0.001" value="0" style="width:4.5em"> m</label>
+          <label title="归算面：auto 有大地高 / 高程异常时用椭球面，否则海平面">面 <select id="plan-surface"><option value="auto">auto</option><option value="ellipsoid">椭球面</option><option value="sealevel">海平面</option></select></label>
+          <button id="plan-run" class="btn" type="button">生成</button>
+          <a id="plan-csv" class="btn btn-secondary" href="#" hidden>CSV</a>
+          <a id="plan-md" class="btn btn-secondary" href="#" hidden>Markdown</a>
+        </div>
+        <pre class="measured-status" id="plan-status" style="white-space:pre-wrap">水平角自后视顺时针（已扣弧弦改正），平距 / 斜距 / 天顶距按投影比例、高程和折光（k = 0.13）反算。</pre>
+        <div id="plan-result"></div>
+      </details>
       <details class="measured-import" id="geoid-import">
         <summary>高程异常格网（GTX / ISG 2.0 / ESRI ASCII / GeoTIFF）</summary>
         <div class="measured-controls">
