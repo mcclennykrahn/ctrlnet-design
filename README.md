@@ -429,8 +429,10 @@ for row in result.observation_records:    # 不含加权约束行
 
 `ctrlnet network` / `ctrlnet.measured_networks` 对**实测**高差或 ECEF 基线向量做最小二乘平差、
 χ² 整体检验与迭代数据探测（Baarda w，σ0 已知，默认临界 3.29；或 Pope τ），约定与平面工程的
-`ctrlnet adjust --measured` 相同（残差 = 观测 − 平差，验后中误差乘 σ̂0）。工程库暂不存储这两类网，
-输入为独立的 JSON 或「点 CSV + 观测 CSV」：
+`ctrlnet adjust --measured` 相同（残差 = 观测 − 平差，验后中误差乘 σ̂0）。输入可为独立的 JSON 或
+「点 CSV + 观测 CSV」；工程库也可存储这两类网（`ctrlnet new` 点文件给 `H,fixed_h` 或
+`ecef_x/y/z,fixed_3d`，观测 `type=leveling|gnss3d`），设计分析、实测平差面板、报告与导出按网型分节，
+见 [`docs/field_io.md`](docs/field_io.md)：
 
 ```bash
 ctrlnet network data/reference/ghilani_example_12_1.json --format md          # 水准

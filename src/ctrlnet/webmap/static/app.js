@@ -94,7 +94,7 @@
     const stats = [
       [summary.n_points, "控制点"],
       [summary.n_observations, "设计观测"],
-      [fmt(summary.max_mp_mm, 2) + " mm", "最大 mp"],
+      ...precisionStats(summary),
       [summary.min_r === null || summary.min_r === undefined ? "—" : fmt(summary.min_r, 3), "最小 r_i"],
     ];
     document.getElementById("top-stats").innerHTML = stats
@@ -125,7 +125,7 @@
       ["观测", fmtInt(summary.n_observations)],
       ["点数", fmtInt(summary.n_points)],
       ["固定", fmtInt(summary.n_fixed)],
-      ["max mp", fmt(summary.max_mp_mm, 2) + " mm"],
+      ...precisionStats(summary).map(([v, label]) => [label.replace("最大 ", "max "), v]),
       ["min r_i", summary.min_r === null || summary.min_r === undefined ? "—" : fmt(summary.min_r, 3)],
       ["通视", fmtInt(summary.n_visible) + " / " + fmtInt(summary.n_pairs)],
       ["冗余", fmtInt(summary.redundancy)],
@@ -159,6 +159,12 @@
         pane: "obsPane", color: "#2563eb", weight: 1.0,
         opacity: 0.42, dashArray: "2 4",
       };
+    }
+    if (props.kind === "leveling") {
+      return { pane: "obsPane", color: "#f59e0b", weight: 2.0, opacity: 0.9, dashArray: "8 4" };
+    }
+    if (props.kind === "gnss3d") {
+      return { pane: "obsPane", color: "#c084fc", weight: 2.0, opacity: 0.9, dashArray: null };
     }
     if (props.kind === "visibility") {
       return {
@@ -204,7 +210,7 @@
       "<span>高程</span><span>" + fmt(props.elevation_m, 2) + " m</span>" +
       "<span>σE / σN</span><span>" + fmt(props.sigma_E_mm, 2) + " / " + fmt(props.sigma_N_mm, 2) + " mm</span>" +
       "<span>点位 mp</span><span>" + fmt(props.mp_mm, 2) + " mm</span>" +
-      ellipse +
+      ellipse + spanPairs(pointNetworkPairs(props)) +
       "</div>";
   }
 
@@ -223,11 +229,45 @@
         ? "<dt>95% 椭圆</dt><dd>a=" + fmt(props.ellipse_a_mm, 2) + " mm, b=" +
           fmt(props.ellipse_b_mm, 2) + " mm, az=" + fmt(props.ellipse_azimuth_deg, 1) + "°</dd>"
         : "<dt>95% 椭圆</dt><dd>固定点，无误差椭圆</dd>") +
+      dlPairs(pointNetworkPairs(props)) +
       "</dl>";
+  }
+
+  // [label, value] pairs for levelling dh / GNSS 3-D baselines and for height / 3-D datum points
+  function networkObsPairs(props) {
+    const value = props.kind === "leveling"
+      ? ["高差 dh", fmt(props.value_m, 4) + " m"]
+      : ["ΔX / ΔY / ΔZ", [props.dX, props.dY, props.dZ].map(v => fmt(v, 4)).join(" / ") + " m"];
+    return [value, ["平面长度", fmt(props.distance_m / 1000, 3) + " km"],
+      ["r_i / MDB", fmt(props.r_i, 4) + " / " + fmt(props.mdb, 2) + " " + (props.mdb_unit || "")]];
+  }
+
+  function pointNetworkPairs(props) {
+    const out = [];
+    if (props.fixed_h) out.push(["高程基准", "固定 H"]);
+    if (props.sigma_H_mm !== undefined) out.push(["σH（设计）", fmt(props.sigma_H_mm, 2) + " mm"]);
+    if (props.fixed_3d) out.push(["三维基准", "固定 XYZ"]);
+    if (props.sigma_3d_mm !== undefined) out.push(["σ3D / σU（设计）", fmt(props.sigma_3d_mm, 2) + " / " + (props.sigma_ENU_mm ? fmt(props.sigma_ENU_mm[2], 2) : "—") + " mm"]);
+    return out;
+  }
+
+  const spanPairs = pairs => pairs.map(([k, v]) => "<span>" + esc(k) + "</span><span>" + esc(v) + "</span>").join("");
+  const dlPairs = pairs => pairs.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("");
+
+  function precisionStats(summary) {
+    const kind = String(summary.network_kind || "planar").split("+");
+    const out = [];
+    if (kind.includes("planar")) out.push([fmt(summary.max_mp_mm, 2) + " mm", "最大 mp"]);
+    if (summary.max_sigma_H_mm !== undefined && summary.max_sigma_H_mm !== null) out.push([fmt(summary.max_sigma_H_mm, 2) + " mm", "最大 σH"]);
+    if (summary.max_sigma_3d_mm !== undefined && summary.max_sigma_3d_mm !== null) out.push([fmt(summary.max_sigma_3d_mm, 2) + " mm", "最大 σ3D"]);
+    Object.keys(summary.component_errors || {}).forEach(k => out.push(["—", (k === "leveling" ? "σH" : "σ3D") + " 无法计算"]));
+    return out.length ? out : [[fmt(summary.max_mp_mm, 2) + " mm", "最大 mp"]];
   }
 
   function observationStatus(props) {
     if (props.kind === "angle") return { text: "设计角度", tag: "tag-angle" };
+    if (props.kind === "leveling") return { text: "水准高差", tag: "tag-observed" };
+    if (props.kind === "gnss3d") return { text: "GNSS 三维基线", tag: "tag-observed" };
     if (props.kind === "visibility") {
       return props.visible
         ? { text: "通视（未作为设计观测）", tag: "tag-ok" }
@@ -244,7 +284,9 @@
       ? "∠" + esc(props.backsight) + "-" + esc(props.station) + "-" + esc(props.foresight)
       : esc(props.from) + " – " + esc(props.to);
     let kv = "";
-    if (props.kind === "angle") {
+    if (props.kind === "leveling" || props.kind === "gnss3d") {
+      kv = spanPairs(networkObsPairs(props));
+    } else if (props.kind === "angle") {
       kv = "<span>观测值</span><span>" + fmt(props.value_deg, 5) + "°</span>" +
         "<span>r_i</span><span>" + fmt(props.r_i, 4) + "</span>" +
         "<span>MDB</span><span>" + fmt(props.mdb, 3) + " " + esc(props.mdb_unit || "") + "</span>";
@@ -269,7 +311,9 @@
       ? "∠" + esc(props.backsight) + "-" + esc(props.station) + "-" + esc(props.foresight)
       : esc(props.from) + " – " + esc(props.to);
     let body = "";
-    if (props.kind === "angle") {
+    if (props.kind === "leveling" || props.kind === "gnss3d") {
+      body = dlPairs(networkObsPairs(props));
+    } else if (props.kind === "angle") {
       body = "<dt>观测值</dt><dd>" + fmt(props.value_deg, 5) + "°</dd>" +
         "<dt>测站</dt><dd>" + esc(props.station) + "</dd>" +
         "<dt>r_i</dt><dd>" + fmt(props.r_i, 4) + "</dd>" +
@@ -1132,26 +1176,52 @@
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
         const dl = document.getElementById("measured-summary"); dl.textContent = "";
-        const g0 = data.global_test_initial, g = data.global_test;
-        row(dl, "观测 / 参与", data.n_observations + " / " + data.n_active + "，多余观测 " + data.dof);
-        row(dl, "验后 σ̂0", fmt(data.sigma0_hat, 3) + "（先验 1）" + (data.converged ? "" : "，未收敛"));
-        row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
-        row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
-        row(dl, "剔除粗差", data.snooping.removed.length ? data.snooping.removed.join(", ") : "无", data.snooping.removed.length ? "fail" : "pass");
-        if (data.robust) row(dl, "稳健 " + data.robust.method, "淘汰 " + (data.robust.outliers.join(", ") || "无"));
         const body = document.getElementById("measured-obs"); body.textContent = "";
-        data.observations.forEach(o => {
-          const tr = document.createElement("tr"); tr.className = o.status;
-          const stat = o.statistic !== undefined ? o.statistic : o.statistic_at_removal;
-          [o.id, o.residual === undefined ? "—" : fmt(o.residual, 2) + " " + o.unit, fmt(stat, 2),
-           {ok: "正常", removed: "已剔除", flagged: "超限"}[o.status] || o.status].forEach(text => {
-            const td = document.createElement("td"); td.textContent = text; tr.append(td);
+        const types = data.network_types || ["planar"];
+        const labels = {planar: "平面网", leveling: "水准网（高程）", gnss3d: "GNSS 三维网"};
+        const sections = (types.includes("planar") ? [["planar", data]] : [])
+          .concat((data.components || []).map(c => [c.network_type, c]));
+        const multi = sections.length > 1 || (data.components || []).length > 0;
+        const vec = (a, d) => Array.isArray(a) ? a.map(v => fmt(v, d)).join(" / ") : fmt(a, d);
+        const maxAbs = a => Array.isArray(a) ? a.reduce((m, v) => (v === null || v === undefined) ? m : (Math.abs(v) > Math.abs(m) ? v : m), 0) : a;
+        sections.forEach(([type, d]) => {
+          if (multi) { const h = document.createElement("dt"); h.className = "measured-section"; h.textContent = labels[type] || type; h.dataset.network = type; dl.append(h, document.createElement("dd")); }
+          const g0 = d.global_test_initial, g = d.global_test, sn = d.snooping || {removed: []};
+          row(dl, "观测 / 参与", d.n_observations + " / " + d.n_active + "，多余观测 " + d.dof);
+          row(dl, "验后 σ̂0", fmt(d.sigma0_hat, 3) + "（先验 1）" + (d.converged === false ? "，未收敛" : ""));
+          if (g0) row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
+          if (g) row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
+          row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
+          if (type === "planar" && d.robust) row(dl, "稳健 " + d.robust.method, "淘汰 " + (d.robust.outliers.join(", ") || "无"));
+          if (type === "leveling") {
+            const free = (d.points || []).filter(pt => !pt.fixed);
+            row(dl, "最大 σH", fmt(Math.max(...free.map(pt => pt.sigma_H_mm || 0)), 1) + " mm（" + free.length + " 个待定点）");
+          }
+          if (type === "gnss3d") {
+            const free = (d.points || []).filter(pt => !pt.fixed);
+            row(dl, "最大 σ3D", fmt(Math.max(...free.map(pt => Math.hypot(...(pt.sigma_XYZ_mm || [0])))), 1) + " mm（" + free.length + " 个待定点）");
+          }
+          if (multi) {
+            const tr = document.createElement("tr"); tr.className = "measured-group";
+            const td = document.createElement("td"); td.colSpan = 4; td.textContent = labels[type] || type; tr.append(td); body.append(tr);
+          }
+          const obs = type === "planar" ? data.observations.filter(o => o.kind !== "leveling" && o.kind !== "gnss3d") : d.observations;
+          obs.forEach(o => {
+            const tr = document.createElement("tr"); tr.className = o.status; tr.dataset.kind = o.kind;
+            const stat = o.statistic !== undefined ? o.statistic : o.statistic_at_removal;
+            let res;
+            if (type === "planar") res = o.residual === undefined ? "—" : fmt(o.residual, 2) + " " + o.unit;
+            else res = o.residual_mm === undefined ? "—" : vec(o.residual_mm, 1) + " mm";
+            const label = type === "planar" ? o.id : o.id + " " + o.from + "→" + o.to;
+            [label, res, fmt(maxAbs(stat), 2), {ok: "正常", removed: "已剔除", flagged: "超限"}[o.status] || o.status].forEach(text => {
+              const td = document.createElement("td"); td.textContent = text; tr.append(td);
+            });
+            body.append(tr);
           });
-          body.append(tr);
         });
         document.getElementById("measured-md").href = query("&format=md");
         ["csv", "obs-csv", "geojson", "dxf"].forEach(f => { document.getElementById("measured-" + f).href = query("&format=" + f); });
-        status.textContent = "实测平差完成（" + (data.snooping.test === "w" ? "Baarda w" : "Pope τ") + "，临界值 " + fmt(data.snooping.critical_value, 2) + "）" +
+        status.textContent = "实测平差完成（" + (types.map(t => labels[t] || t).join(" + ")) + "；" + (data.snooping.test === "w" ? "Baarda w" : "Pope τ") + "，临界值 " + fmt(data.snooping.critical_value, 2) + "）" +
           (data.sigma0_hat < 1e-6 && data.dof > 0 ? "\n注意：残差≈0，观测值与工程坐标完全一致，可能是设计值而非外业实测值。" : "");
         box.hidden = false;
         window.ctrlnetMeasured = data;

@@ -57,7 +57,18 @@ Angle value = azimuth(station→foresight) − azimuth(station→backsight).
   reflector constants, levelling records. Verify against your instrument's export settings: the
   parser was tested on GSI generated from the Leica word layout, not on files from a real instrument.
 
-Levelling formats are not imported: projects hold planar networks only.
+### Levelling and 3-D GNSS rows
+
+Projects also hold levelling and 3-D GNSS baseline networks (CSV `type` / JSON `kind`):
+
+| kind (aliases) | value columns | precision columns |
+|---|---|---|
+| `leveling` (levelling, height_difference) | `value` (dh, m) = H(to) − H(from) | `sigma_mm` (or `a_mm`), or `length_km` + `sigma_per_km_mm`, or `n_stations` + `sigma_per_station_mm` |
+| `gnss3d` (gnss_3d, baseline3d, gnss_baseline_3d) | `dx`, `dy`, `dz` (ECEF, m) | `sxx,sxy,sxz,syy,syz,szz` (m², full 3×3 upper triangle) or `sigma_x_mm, sigma_y_mm, sigma_z_mm` (diagonal) |
+
+JSON accepts `dh`/`value_m` and `dX`/`dY`/`dZ` with `cov` (6 upper-triangle elements or 3×3, m²).
+Merge import updates these rows by `id` or endpoints like planar ones.
+
 
 ## New project from generic files
 
@@ -77,11 +88,23 @@ Points CSV (comma, semicolon or tab; `#` comments):
 | `fixed` (control, known, 固定, 已知) | 1/0, true/false, yes/no, 是/否; blank = free |
 | `sigma_E_mm`, `sigma_N_mm` (or `sigma_E`, `sigma_N` in `--unit`) | weighted-datum prior on a free point |
 
+| `fixed_h` (高程固定) | levelling datum: fixed height (at least one needed). `sigma_h_mm` (weighted height) is stored but project levelling refuses it for now, with a clear message |
+| `ecef_x`, `ecef_y`, `ecef_z` (X, Y, Z) | ECEF metres (GNSS points; never scaled by `--unit`) |
+| `lat`, `lon`, `h_ell` | geodetic degrees / ellipsoidal height (alternative to ECEF) |
+| `fixed_3d` | 3-D GNSS datum: fixed ECEF |
+
+A point may omit E/N when it has ECEF or lat/lon: with a supported transverse-Mercator CRS
+(WGS84 UTM `EPSG:326zz/327zz`, CGCS2000 3° `EPSG:4534–4554` and zone-prefixed `EPSG:4513–4533`,
+implemented in `ctrlnet.tmcrs` without pyproj) E/N are projected; with `LOCAL`/no CRS and *no* point
+carrying E/N, a local ENU plane tangent at the points' mean is used. The method is recorded in the
+project metadata (`planar_from_geodetic`). Mixing given E/N with geodetic-only points under `LOCAL`
+is refused (two frames). E/N of levelling / GNSS points are used for the map and exports only.
+
 JSON points: `[{"name": ..., "E": ..., "N": ..., "fixed": ...}]` or `{"points": [...]}`.
 Observations use any import format above; rows without `value` are kept as design-only
 observations (design precision works, `--measured` reports which values are missing).
-The CRS string is stored as given (EPSG codes upper-cased) and never used to transform
-coordinates; zone-prefixed eastings (e.g. 38 500 000) are fine. The command prints warnings for
+The CRS string is stored as given (EPSG codes upper-cased) and used only to derive E/N for
+geodetic-only points (above); zone-prefixed eastings (e.g. 38 500 000) are fine. The command prints warnings for
 no datum (no fixed or weighted points), free points without observations, and missing values.
 The project stores no DEM. The dashboard then shows the network on a plain planar view: no
 hillshade/contours, terrain controls disabled, profile/visibility/terrain endpoints answer 409,
@@ -110,3 +133,23 @@ ctrlnet adjust --project proj.sqlite --measured --format dxf      --out network.
 * `dxf`: AutoCAD R12 ASCII (AC1009); layers `CTRL_FIXED`, `CTRL_FREE`, `LABELS`, `OBS_DISTANCE`,
   `OBS_ANGLE`, `OBS_DIRECTION`, `OBS_AZIMUTH`, `OBS_REMOVED`; POINT + TEXT per station, LINE per
   observation leg. Non-ASCII names are written as `\U+XXXX`. Checked with ezdxf 1.x (audit: 0 errors).
+
+### Projects with levelling / 3-D GNSS networks
+
+Each network type is adjusted separately (planar, levelling, 3-D GNSS) with its own χ² test and data
+snooping; IGG-III/Huber robust estimation applies to the planar part only. The measured result keeps
+the planar result at the top level (when planar observations exist) and lists the others in
+`components`; `network_types` names the parts. Design pre-analysis gives σH (levelling), σXYZ/σENU
+(GNSS), redundancy numbers and MDB per network type; the dashboard shows max σH / σ3D, draws
+levelling (orange dashed) and GNSS baselines (purple) and renders one panel section per network.
+
+* `csv` gains `H, fixed_h, sigma_H_mm, X, Y, Z, fixed_3d, sigma_X_mm, sigma_Y_mm, sigma_Z_mm, sigma_U_mm`
+  (planar-only projects keep the 8-column header).
+* `obs-csv`: levelling rows (`value` = dh in m, `sigma`/`residual` in mm); GNSS baselines as three
+  rows `id.X`, `id.Y`, `id.Z`.
+* `geojson` / `dxf`: one line per levelling run / baseline (DXF layers `OBS_LEVELING`, `OBS_GNSS3D`).
+
+Checks (`tests/test_store_leveling_gnss.py`, `scripts/test_network_projects_e2e.py`): a project built
+from Ghilani & Wolf §17.8 (ECEF points, two fixed stations) reproduces reference variance 0.6135 with
+27 dof and the published coordinates/σ; Example 12.1 reproduces the heights to 0.1 mm; a composite
+project (Example 16.2 planar + Example 12.1 levelling relabelled onto Q/R/S/T) reproduces both books.

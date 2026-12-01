@@ -57,6 +57,10 @@ __all__ = [
     "adjust_network_measured",
     "load_network_input",
     "network_report_markdown",
+    "component_markdown",
+    "scalar_statistic",
+    "design_leveling",
+    "design_gnss3d",
 ]
 
 
@@ -273,6 +277,7 @@ def adjust_leveling_measured(
         "mode": "measured", "network_type": "leveling", "engine": "ctrlnet.robust leveling LS",
         "datum": datum_used, "n_observations": len(records), "n_active": final.n_observations,
         "n_unknowns": int(final.rank), "dof": int(final.dof), "sigma0_prior": 1.0,
+        "converged": bool(final.converged and initial.converged), "iterations": int(final.iterations),
         "sigma0_hat": float(final.sigma0_hat), "vtpv": float(final.sigma0_hat ** 2 * final.dof),
         "global_test_initial": gt(g0), "global_test": gt(g1),
         "snooping": {"test": test, "alpha": float(alpha), "critical_value": critical,
@@ -496,6 +501,7 @@ def adjust_gnss3d_measured(
         "mode": "measured", "network_type": "gnss3d", "engine": "ctrlnet.measured_networks linear LS (full baseline covariance)",
         "datum": "fixed", "n_observations": len(base), "n_active": len(sol["active"]),
         "n_unknowns": 3 * len(unknown), "dof": int(sol["dof"]), "sigma0_prior": 1.0,
+        "converged": True, "iterations": 1,  # linear model: one solve per snooping round
         "sigma0_hat": float(s0_final), "vtpv": float(sol["vtpv"]),
         "global_test_initial": _global(sol0["vtpv"], sol0["dof"], global_alpha),
         "global_test": _global(sol["vtpv"], sol["dof"], global_alpha),
@@ -559,39 +565,185 @@ def _n(v: Any, d: int = 2) -> str:
     return f"{x:.{d}f}" if isfinite(x) else "—"
 
 
-def network_report_markdown(result: Mapping[str, Any], title: Optional[str] = None) -> str:
+def _md_row(cells: Sequence[Any]) -> str:
+    return "| " + " | ".join(str(c) for c in cells) + " |"
+
+
+def component_markdown(result: Mapping[str, Any], heading: str = "##") -> List[str]:
+    """Markdown lines (statistics + tables) for one levelling / 3-D GNSS result; ``heading`` sets the level."""
     kind = result.get("network_type")
-    title = title or ("水准网实测平差报告" if kind == "leveling" else "GNSS 三维基线网实测平差报告")
     g0, g = result.get("global_test_initial") or {}, result.get("global_test") or {}
     sn = result.get("snooping") or {}
-    out = [f"# {title}", "",
-           f"- 观测 {result.get('n_observations')}（有效 {result.get('n_active')}），未知数 {result.get('n_unknowns')}，"
+    out = [f"- 观测 {result.get('n_observations')}（有效 {result.get('n_active')}），未知数 {result.get('n_unknowns')}，"
            f"多余观测 {result.get('dof')}",
            f"- 验后单位权中误差 σ̂0 = {_n(result.get('sigma0_hat'), 4)}（先验 1），vᵀPv = {_n(result.get('vtpv'), 5)}",
            f"- 整体检验（初始）χ² = {_n(g0.get('statistic'), 3)}，临界 {_n(g0.get('critical_value'), 3)}，"
            f"{'通过' if g0.get('passed') else '未通过'}；最终 χ² = {_n(g.get('statistic'), 3)}，{'通过' if g.get('passed') else '未通过'}",
-           f"- 数据探测：{sn.get('test')} 检验，临界值 {_n(sn.get('critical_value'), 2)}，剔除 "
-           f"{', '.join(sn.get('removed') or []) or '无'}", ""]
+           f"- 数据探测：{'Baarda w' if sn.get('test') == 'w' else 'Pope τ'} 检验，临界值 {_n(sn.get('critical_value'), 2)}，剔除 "
+           f"{', '.join(sn.get('removed') or []) or '无'}" + ("（达到剔除上限）" if sn.get("stopped_by_limit") else ""), ""]
+    status = {"ok": "正常", "removed": "已剔除", "flagged": "超限"}
     if kind == "leveling":
-        out += ["## 高程", "", "| 点 | 固定 | H (m) | σH (mm) |", "|---|---|---|---|"]
+        out += [f"{heading} 高程", "", _md_row(["点", "固定", "H (m)", "ΔH (mm)", "σH (mm)"]), "|---|---|---:|---:|---:|"]
         for p in result.get("points", []):
-            out.append(f"| {p['name']} | {'是' if p['fixed'] else ''} | {p['H']:.4f} | {_n(p.get('sigma_H_mm'))} |")
-        out += ["", "## 观测", "", "| 观测 | 自 | 至 | dh (m) | σ (mm) | 残差 (mm) | 统计量 | r | 状态 |",
-                "|---|---|---|---|---|---|---|---|---|"]
+            out.append(_md_row([p["name"], "是" if p["fixed"] else "", f"{p['H']:.4f}", _n(p.get("dH_mm")),
+                                _n(p.get("sigma_H_mm"))]))
+        out += ["", f"{heading} 高差观测", "",
+                _md_row(["观测", "自", "至", "dh (m)", "σ (mm)", "残差 (mm)", "统计量", "r", "状态"]),
+                "|---|---|---|---:|---:|---:|---:|---:|---|"]
         for o in result.get("observations", []):
-            out.append(f"| {o['id']} | {o['from']} | {o['to']} | {o['dh_m']:.4f} | {_n(o['sigma_mm'])} | "
-                       f"{_n(o.get('residual_mm'))} | {_n(o.get('statistic'))} | {_n(o.get('redundancy'))} | {o['status']} |")
+            stat = o.get("statistic") if o.get("statistic") is not None else o.get("statistic_at_removal")
+            out.append(_md_row([o["id"], o["from"], o["to"], f"{o['dh_m']:.4f}", _n(o["sigma_mm"]),
+                                _n(o.get("residual_mm")), _n(stat), _n(o.get("redundancy"), 3),
+                                status.get(o["status"], o["status"])]))
     else:
-        out += ["## 坐标（ECEF）", "", "| 点 | 固定 | X (m) | Y (m) | Z (m) | σX/σY/σZ (mm) | σE/σN/σU (mm) |",
-                "|---|---|---|---|---|---|---|"]
+        out += [f"{heading} 坐标（ECEF）", "",
+                _md_row(["点", "固定", "X (m)", "Y (m)", "Z (m)", "σX/σY/σZ (mm)", "σE/σN/σU (mm)"]),
+                "|---|---|---:|---:|---:|---:|---:|"]
         for p in result.get("points", []):
             sx = "/".join(_n(v) for v in p.get("sigma_XYZ_mm", [])) or "—"
             se = "/".join(_n(v) for v in p.get("sigma_ENU_mm", [])) or "—"
-            out.append(f"| {p['name']} | {'是' if p['fixed'] else ''} | {p['X']:.4f} | {p['Y']:.4f} | {p['Z']:.4f} | {sx} | {se} |")
-        out += ["", "## 基线", "", "| 基线 | 自 | 至 | 残差 X/Y/Z (mm) | 统计量 X/Y/Z | 状态 |", "|---|---|---|---|---|---|"]
+            out.append(_md_row([p["name"], "是" if p["fixed"] else "", f"{p['X']:.4f}", f"{p['Y']:.4f}",
+                                f"{p['Z']:.4f}", sx, se]))
+        out += ["", f"{heading} 基线", "", _md_row(["基线", "自", "至", "残差 X/Y/Z (mm)", "统计量 X/Y/Z", "状态"]),
+                "|---|---|---|---:|---:|---|"]
         for o in result.get("observations", []):
             res = "/".join(_n(v) for v in o.get("residual_mm", [])) or "—"
-            st = "/".join(_n(v) for v in o.get("statistic", [])) or "—"
-            out.append(f"| {o['id']} | {o['from']} | {o['to']} | {res} | {st} | {o['status']} |")
+            st = "/".join(_n(v) for v in o.get("statistic", [])) if o.get("statistic") else _n(o.get("statistic_at_removal"))
+            out.append(_md_row([o["id"], o["from"], o["to"], res, st, status.get(o["status"], o["status"])]))
     out += ["", "残差 = 观测值 − 平差值；σ 为验后（乘 σ̂0）。", ""]
-    return "\n".join(out)
+    return out
+
+
+def network_report_markdown(result: Mapping[str, Any], title: Optional[str] = None) -> str:
+    kind = result.get("network_type")
+    title = title or ("水准网实测平差报告" if kind == "leveling" else "GNSS 三维基线网实测平差报告")
+    return "\n".join([f"# {title}", ""] + component_markdown(result, "##"))
+
+
+def scalar_statistic(o: Mapping[str, Any]) -> Optional[float]:
+    """Largest |statistic| of an observation (GNSS 3-D carries one per component); None if untestable."""
+    v = o.get("statistic") if o.get("statistic") is not None else o.get("statistic_at_removal")
+    if isinstance(v, (list, tuple)):
+        vals = [abs(float(x)) for x in v if x is not None]
+        return max(vals) if vals else None
+    return None if v is None else float(v)
+
+
+# ---------------------------------------------------------------------------
+# design precision (no observed values needed)
+# ---------------------------------------------------------------------------
+
+def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim: int) -> Dict[str, Any]:
+    """Linear design: rows carry from/to/cov (dim x dim). Returns Qxx blocks, r_i, MDB (planar λ0 convention)."""
+    from .reliability import LAMBDA0_DEFAULT
+
+    unknown = [n for n in names if n not in fixed]
+    idx = {n: i for i, n in enumerate(unknown)}
+    m, u = dim * len(rows), dim * len(unknown)
+    A, P = np.zeros((m, u)), np.zeros((m, m))
+    for r, row in enumerate(rows):
+        sl = slice(dim * r, dim * r + dim)
+        for name, sign in ((row["to"], 1.0), (row["from"], -1.0)):
+            if name in idx:
+                A[sl, dim * idx[name]:dim * idx[name] + dim] += sign * np.eye(dim)
+        P[sl, sl] = np.linalg.inv(row["cov"])
+    N = A.T @ P @ A
+    if u and np.linalg.matrix_rank(N) < u:
+        raise MeasuredNetworkError("设计矩阵秩亏：有待定点未与固定点连通")
+    Q = np.linalg.inv(N) if u else np.zeros((0, 0))
+    Qv = np.linalg.inv(P) - A @ Q @ A.T
+    red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
+    pqp = np.clip(np.diag(P @ Qv @ P), 0.0, None)
+    delta0 = sqrt(LAMBDA0_DEFAULT)
+    mdb = np.full(m, np.nan)
+    ok = (red > REDUNDANCY_EPS) & (pqp > 0.0)
+    mdb[ok] = delta0 / np.sqrt(pqp[ok])
+    return {"unknown": unknown, "Q": Q, "red": red, "mdb": mdb, "dof": m - u, "lambda0": LAMBDA0_DEFAULT}
+
+
+WEIGHTED_HEIGHT_UNSUPPORTED = "加权高程点（sigma_h_mm）暂不支持工程内水准网平差，请改用 fixed_h 固定高程点"
+
+
+def _reject_weighted_heights(heights: Sequence[Mapping[str, Any]]) -> None:
+    weighted = [str(h["id"]) for h in heights if h.get("sigma_H") is not None and not h.get("fixed")]
+    if weighted:
+        raise MeasuredNetworkError(f"{WEIGHTED_HEIGHT_UNSUPPORTED}（点：{', '.join(weighted[:10])}）")
+
+
+def design_leveling(heights: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """A-priori height precision and reliability of a levelling network (values not needed)."""
+    from .leveling import HeightDifference
+
+    _reject_weighted_heights(heights)
+
+    names = [str(h["id"]) for h in heights]
+    fixed = {str(h["id"]) for h in heights if h.get("fixed")}
+    if not fixed:
+        raise MeasuredNetworkError("水准网至少需要一个高程固定点（metadata.fixed_h）")
+    rows = []
+    for o in observations:
+        hd = HeightDifference(o["from"], o["to"], 0.0, sigma_mm=o.get("sigma_mm"), length_km=o.get("length_km"),
+                              sigma_per_km_mm=o.get("sigma_per_km_mm", 1.0), n_stations=o.get("n_stations"),
+                              sigma_per_station_mm=o.get("sigma_per_station_mm"))
+        rows.append({"id": str(o.get("id")), "from": str(o["from"]), "to": str(o["to"]),
+                     "cov": np.array([[float(hd.sigma) ** 2]]), "sigma": float(hd.sigma)})
+    d = _design_common(names, fixed, rows, 1)
+    pts = []
+    for n in names:
+        row: Dict[str, Any] = {"name": n, "fixed": n in fixed}
+        if n in d["unknown"]:
+            i = d["unknown"].index(n)
+            row["sigma_H_mm"] = float(sqrt(max(d["Q"][i, i], 0.0))) * 1000.0
+        pts.append(row)
+    obs = [{"id": r["id"], "kind": "leveling", "label": f"{r['id']} {r['from']}→{r['to']}", "from": r["from"],
+            "to": r["to"], "sigma": r["sigma"] * 1000.0,
+            "sigma_unit": "mm", "r_i": float(d["red"][k]),
+            "mdb": None if not isfinite(d["mdb"][k]) else float(d["mdb"][k]) * 1000.0, "mdb_unit": "mm"}
+           for k, r in enumerate(rows)]
+    return _finite_or_none({"network_type": "leveling", "dof": int(d["dof"]), "n_unknowns": len(d["unknown"]),
+                            "lambda0": d["lambda0"], "points": pts, "observations": obs,
+                            "max_sigma_H_mm": max((p.get("sigma_H_mm", 0.0) for p in pts), default=0.0)})
+
+
+def design_gnss3d(ecef: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """A-priori 3-D precision and per-component reliability of a GNSS baseline network."""
+    from .gnss import covariance_ecef_to_enu, ecef_to_geodetic
+
+    names = [str(p["id"]) for p in ecef]
+    fixed = {str(p["id"]) for p in ecef if p.get("fixed")}
+    if not fixed:
+        raise MeasuredNetworkError("GNSS 三维网至少需要一个固定点（metadata.fixed_3d）")
+    rows = []
+    for o in baselines:
+        rows.append({"id": str(o.get("id")), "from": str(o["from"]), "to": str(o["to"]),
+                     "cov": _covariance(o, str(o.get("id")))})
+    d = _design_common(names, fixed, rows, 3)
+    coords = {str(p["id"]): _xyz({"X": p.get("X"), "Y": p.get("Y"), "Z": p.get("Z"), "lat": p.get("lat"),
+                                  "lon": p.get("lon"), "h": p.get("h")}) for p in ecef}
+    ref = next((c for c in coords.values() if c is not None), None)
+    lat, lon = (ecef_to_geodetic(ref)[:2] if ref is not None else (None, None))
+    pts = []
+    for n in names:
+        row: Dict[str, Any] = {"name": n, "fixed": n in fixed}
+        if n in d["unknown"]:
+            i = d["unknown"].index(n)
+            Qp = d["Q"][3 * i:3 * i + 3, 3 * i:3 * i + 3]
+            row["sigma_XYZ_mm"] = [float(v) for v in np.sqrt(np.clip(np.diag(Qp), 0.0, None)) * 1000.0]
+            if lat is not None:
+                enu = covariance_ecef_to_enu(Qp, lat, lon)
+                row["sigma_ENU_mm"] = [float(v) for v in np.sqrt(np.clip(np.diag(enu), 0.0, None)) * 1000.0]
+        pts.append(row)
+    obs = []
+    for k, r in enumerate(rows):
+        sl = slice(3 * k, 3 * k + 3)
+        mdb = [None if not isfinite(v) else float(v) * 1000.0 for v in d["mdb"][sl]]
+        obs.append({"id": r["id"], "kind": "gnss3d", "label": f"{r['id']} {r['from']}→{r['to']}",
+                    "from": r["from"], "to": r["to"],
+                    "sigma": float(np.sqrt(np.trace(r["cov"]))) * 1000.0, "sigma_unit": "mm",
+                    "r_i": float(min(d["red"][sl])), "r_xyz": [float(v) for v in d["red"][sl]],
+                    "mdb": max((v for v in mdb if v is not None), default=None), "mdb_xyz": mdb, "mdb_unit": "mm"})
+    return _finite_or_none({"network_type": "gnss3d", "dof": int(d["dof"]), "n_unknowns": 3 * len(d["unknown"]),
+                            "lambda0": d["lambda0"], "points": pts, "observations": obs,
+                            "enu_reference": None if lat is None else {"lat_deg": float(lat), "lon_deg": float(lon)},
+                            "max_sigma_3d_mm": max((float(np.linalg.norm(p["sigma_XYZ_mm"])) for p in pts
+                                                    if "sigma_XYZ_mm" in p), default=0.0)})

@@ -206,6 +206,11 @@ def _observation_kind(row: Mapping[str, Any]) -> str:
         "baseline": "gnss",
         "gnss_baseline": "gnss",
         "level": "leveling",
+        "levelling": "leveling",
+        "height_difference": "leveling",
+        "gnss_3d": "gnss3d",
+        "baseline3d": "gnss3d",
+        "gnss_baseline_3d": "gnss3d",
         "coordinate_constraint": "constraint",
     }
     return aliases.get(kind, kind)
@@ -281,6 +286,43 @@ def _observation_model_data(row: Mapping[str, Any]) -> Dict[str, Any]:
                 "correlation": float(pick("correlation", "rho", default=0.0)),
             }
         )
+    elif kind == "leveling":
+        data.update({"from": str(pick("from", "frm")), "to": str(pick("to"))})
+        sigma_mm = pick("sigma_mm", "a_mm")
+        length_km = pick("length_km")
+        n_stations = pick("n_stations")
+        if sigma_mm is None and length_km is None and n_stations is None:
+            raise ValueError(f"水准观测 {data.get('id', '?')} 需要 sigma_mm、length_km 或 n_stations")
+        if sigma_mm is not None:
+            data["sigma_mm"] = float(sigma_mm)
+        if length_km is not None:
+            data["length_km"] = float(length_km)
+            data["sigma_per_km_mm"] = float(pick("sigma_per_km_mm", default=1.0))
+        if n_stations is not None:
+            data["n_stations"] = int(n_stations)
+            data["sigma_per_station_mm"] = float(pick("sigma_per_station_mm", default=1.0))
+        value = pick("value_m", "dh", "delta_h", "value")
+        if value is not None:
+            data["value_m"] = float(value)
+    elif kind == "gnss3d":
+        data.update({"from": str(pick("from", "frm")), "to": str(pick("to"))})
+        cov = pick("cov", "covariance")
+        if cov is None and all(row.get(k) is not None for k in ("sxx", "sxy", "sxz", "syy", "syz", "szz")):
+            cov = [row[k] for k in ("sxx", "sxy", "sxz", "syy", "syz", "szz")]
+        if cov is None and all(row.get(k) is not None for k in ("sigma_x_mm", "sigma_y_mm", "sigma_z_mm")):
+            sx, sy, sz = (float(row[k]) / 1000.0 for k in ("sigma_x_mm", "sigma_y_mm", "sigma_z_mm"))
+            cov = [sx * sx, 0.0, 0.0, sy * sy, 0.0, sz * sz]
+        if cov is None:
+            raise ValueError(f"GNSS 三维基线 {data.get('id', '?')} 缺少协方差（cov 6 元素 m² 或 sigma_x/y/z_mm）")
+        flat = [float(v) for row_ in cov for v in (row_ if isinstance(row_, (list, tuple)) else [row_])]
+        if len(flat) == 9:
+            flat = [flat[0], flat[1], flat[2], flat[4], flat[5], flat[8]]
+        if len(flat) != 6:
+            raise ValueError(f"GNSS 三维基线 {data.get('id', '?')} 的协方差须为 6 个上三角元素或 3x3")
+        data["cov"] = flat
+        values = [pick(k, k.lower()) for k in ("dX", "dY", "dZ")]
+        if all(v is not None for v in values):
+            data.update({"dX": float(values[0]), "dY": float(values[1]), "dZ": float(values[2])})
     elif kind == "constraint":
         data.update(
             {
@@ -371,6 +413,22 @@ def _point_payload(point: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+NON_PLANAR_KINDS = ("leveling", "gnss3d")
+
+
+def _observation_endpoints(row: Mapping[str, Any]) -> List[str]:
+    kind = _observation_kind(row)
+    if kind == "angle":
+        keys = ("rear", "backsight", "station", "front", "foresight")
+    elif kind == "direction":
+        keys = ("station", "target")
+    elif kind == "constraint":
+        keys = ("point",)
+    else:
+        keys = ("from", "frm", "to")
+    return [str(row[k]) for k in keys if row.get(k) is not None]
+
+
 def _build_network(
     points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]]
 ) -> Tuple[Network, List[Mapping[str, Any]]]:
@@ -391,6 +449,8 @@ def _build_network(
     for row in observations:
         if not bool(row.get("enabled", True)):
             continue
+        if _observation_kind(row) in NON_PLANAR_KINDS:
+            continue  # levelling / 3-D GNSS: adjusted by ctrlnet.measured_networks, not the planar model
         obs_models.append(observation_to_model(row))
         enabled.append(row)
     return Network(models, obs_models, name="snapshot"), enabled
@@ -1105,6 +1165,14 @@ def _snapshot_payload(
         for item in scenario.get("observations", [])
         if bool(item.get("enabled", True))
     ]
+    extra_kinds = sorted({_observation_kind(o) for o in observations} & set(NON_PLANAR_KINDS))
+    all_scenario_points = list(points)
+    if extra_kinds:
+        # Only points used by planar observations enter the planar model; a levelling- or
+        # GNSS-only point would otherwise make it rank deficient.
+        planar_used = {n for o in observations if _observation_kind(o) not in NON_PLANAR_KINDS
+                       for n in _observation_endpoints(o)}
+        points = [p for p in points if str(p["name"]) in planar_used]
     network, enabled = _build_network(points, observations)
     index = build_parameter_index(network)
     fixed = [p.name for p in network.points if p.fixed]
@@ -1114,6 +1182,8 @@ def _snapshot_payload(
         or "fixed"
     )
     parameter_order = list(index.names)
+    network_kind = "planar" if not extra_kinds else "+".join(
+        (["planar"] if any(_observation_kind(o) not in NON_PLANAR_KINDS for o in observations) else []) + extra_kinds)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "project": {
@@ -1124,7 +1194,7 @@ def _snapshot_payload(
         "network": {
             "id": scenario.get("id"),
             "name": scenario.get("name"),
-            "kind": "planar",
+            "kind": network_kind,
             "dimension": 2,
             "version": int(scenario.get("version", 1)),
             "parent_id": scenario.get("parent_id"),
@@ -1153,6 +1223,7 @@ def _snapshot_payload(
             for p in network.points
         ],
         "observations": observations,
+        **_extra_network_sections(all_scenario_points, observations, extra_kinds),
         "stochastic_model": {"kind": "diagonal", "sigma0": 1.0, "groups": []},
         "engine": {
             "name": "ctrlnet.adjustment",
@@ -1161,6 +1232,56 @@ def _snapshot_payload(
         },
     }
     return payload
+
+
+def _extra_network_sections(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]],
+                            kinds: Sequence[str]) -> Dict[str, Any]:
+    """Snapshot sections for levelling (``heights``) and 3-D GNSS (``ecef``); empty for planar-only scenarios.
+
+    Point fields: ``elevation_m`` = height (approximate, or known when ``metadata.fixed_h``);
+    ``metadata.sigma_h_m`` weighted height; ``metadata.ecef`` = [X, Y, Z] (m) or ``lat``/``lon`` +
+    ``metadata.h_ell``; ``metadata.fixed_3d`` = held fixed in the 3-D GNSS adjustment.
+    """
+    out: Dict[str, Any] = {}
+    by_name = {str(p["name"]): p for p in points}
+
+    def used(kind: str) -> List[str]:
+        names: List[str] = []
+        for o in observations:
+            if _observation_kind(o) == kind:
+                for n in _observation_endpoints(o):
+                    if n not in names:
+                        names.append(n)
+        missing = [n for n in names if n not in by_name]
+        if missing:
+            raise KeyError(f"观测引用了不存在的点：{missing}")
+        return names
+
+    if "leveling" in kinds:
+        rows = []
+        for name in used("leveling"):
+            p = by_name[name]
+            meta = dict(p.get("metadata") or {})
+            row: Dict[str, Any] = {"id": name, "H": p.get("elevation_m"), "fixed": bool(meta.get("fixed_h", False)),
+                                   "e": float(p["E"]), "n": float(p["N"])}
+            if meta.get("sigma_h_m") is not None:
+                row["sigma_H"] = float(meta["sigma_h_m"])
+            rows.append(row)
+        out["heights"] = rows
+    if "gnss3d" in kinds:
+        rows = []
+        for name in used("gnss3d"):
+            p = by_name[name]
+            meta = dict(p.get("metadata") or {})
+            row = {"id": name, "fixed": bool(meta.get("fixed_3d", False)), "e": float(p["E"]), "n": float(p["N"])}
+            ecef = meta.get("ecef")
+            if ecef is not None:
+                row.update({"X": float(ecef[0]), "Y": float(ecef[1]), "Z": float(ecef[2])})
+            elif p.get("lat") is not None and p.get("lon") is not None and meta.get("h_ell") is not None:
+                row.update({"lat": float(p["lat"]), "lon": float(p["lon"]), "h": float(meta["h_ell"])})
+            rows.append(row)
+        out["ecef"] = rows
+    return out
 
 
 def snapshot(
@@ -1264,7 +1385,76 @@ def get_snapshot(path: Path | str, snapshot_id: str) -> Dict[str, Any]:
 # 结果计算与缓存
 # ---------------------------------------------------------------------------
 def _result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
-    """由快照 payload 计算精度/可靠性结果（纯 JSON 可序列化）。"""
+    """由快照 payload 计算精度/可靠性结果（纯 JSON 可序列化）。
+
+    平面观测走平面模型；水准 / GNSS 三维观测（``heights`` / ``ecef`` 段）各自做设计精度，
+    结果放在 ``components`` 中，其观测可靠性并入 ``observations``。纯平面方案结果不变。
+    """
+    observations = list(payload["observations"])
+    extra = [k for k in NON_PLANAR_KINDS if any(_observation_kind(o) == k for o in observations)]
+    if not extra:
+        return _planar_result_from_snapshot(payload)
+    if any(_observation_kind(o) not in NON_PLANAR_KINDS for o in observations):
+        result = _planar_result_from_snapshot(payload)
+    else:
+        result = _empty_planar_result(payload)
+    from .measured_networks import MeasuredNetworkError, design_gnss3d, design_leveling
+
+    components: Dict[str, Any] = {}
+    designers = {"leveling": (design_leveling, "heights"), "gnss3d": (design_gnss3d, "ecef")}
+    for kind in extra:
+        design, section = designers[kind]
+        rows = [o for o in observations if _observation_kind(o) == kind]
+        try:
+            components[kind] = design(payload.get(section) or [], rows)
+        except (MeasuredNetworkError, ValueError) as exc:
+            # e.g. no height / 3-D datum: keep the project usable and report why this part has no result
+            components[kind] = {"network_type": kind, "error": str(exc), "dof": None, "points": [],
+                                "observations": [], "n_observations": len(rows)}
+    result["components"] = components
+    result["observations"] = list(result.get("observations") or []) + [
+        o for comp in components.values() for o in comp["observations"]]
+    errors = {k: c["error"] for k, c in components.items() if c.get("error")}
+    summary = dict(result.get("summary") or {})
+    summary["network_kind"] = payload.get("network", {}).get("kind")
+    summary["n_observations"] = int(summary.get("n_observations") or 0) + sum(
+        int(c.get("n_observations") or len(c["observations"])) for c in components.values())
+    if errors:
+        summary["component_errors"] = errors
+    if "leveling" in components and "error" not in components["leveling"]:
+        summary["max_sigma_H_mm"] = components["leveling"]["max_sigma_H_mm"]
+        summary["leveling_dof"] = components["leveling"]["dof"]
+    if "gnss3d" in components and "error" not in components["gnss3d"]:
+        summary["max_sigma_3d_mm"] = components["gnss3d"]["max_sigma_3d_mm"]
+        summary["gnss3d_dof"] = components["gnss3d"]["dof"]
+    rs = [o["r_i"] for o in result["observations"] if o.get("r_i") is not None]
+    summary["min_r"] = min(rs) if rs else None
+    result["summary"] = summary
+    return result
+
+
+def _empty_planar_result(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Result skeleton for a scenario without planar observations (levelling / 3-D GNSS only)."""
+    options = dict(payload.get("engine", {}).get("options") or {})
+    net = payload.get("network", {})
+    return {
+        "schema_version": SCHEMA_VERSION, "input_hash": None, "snapshot_id": payload.get("snapshot_id"),
+        "scenario_id": net.get("id"), "scenario_version": net.get("version"),
+        "engine": {"name": "ctrlnet.adjustment", "version": ENGINE_VERSION}, "options": options,
+        "datum": {"kind": "none", "summary": "无平面观测", "fixed_points": []},
+        "network": {"name": "snapshot", "n_points": 0, "n_fixed": 0, "n_observations": 0, "n_rows": 0,
+                    "n_params": 0, "rank": 0, "redundancy": 0, "condition_number": None, "parameter_order": []},
+        "points": [], "edges": [], "observations": [], "reliability": None,
+        "summary": {"scenario_id": net.get("id"), "scenario_name": net.get("name"),
+                    "scenario_version": net.get("version"), "n_points": 0, "n_fixed": 0, "n_observations": 0,
+                    "n_params": 0, "n_rows": 0, "rank": 0, "redundancy": 0, "max_mp_mm": 0.0,
+                    "worst_relative": None, "min_r": None, "max_mdb_arcsec": None, "max_external_mm": 0.0,
+                    "weakest_points": [], "weakest_edges": [], "planar": False},
+    }
+
+
+def _planar_result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """平面网设计精度/可靠性（非平面观测由 ``_build_network`` 跳过）。"""
     from .precision import CHI2_2_95
 
     options = dict(payload.get("engine", {}).get("options") or {})

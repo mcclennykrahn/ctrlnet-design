@@ -75,6 +75,8 @@ KIND_LABELS = {
     "direction": "方向",
     "azimuth": "方位角",
     "gnss": "GNSS 基线",
+    "leveling": "水准高差",
+    "gnss3d": "GNSS 三维基线",
 }
 
 ROLE_LABELS = {
@@ -211,10 +213,12 @@ def _snapshot_network(project_path: Path | str, scenario_id: str, options: Mappi
         )
         for item in payload["points"]
     ]
+    from .store import NON_PLANAR_KINDS, _observation_kind
+
     observations = []
     for row in payload["observations"]:
-        if not row.get("enabled", True):
-            continue
+        if not row.get("enabled", True) or _observation_kind(row) in NON_PLANAR_KINDS:
+            continue  # levelling / 3-D GNSS are reported in their own sections
         observations.append(observation_to_model(row))
     network = Network(points, observations, name=str(payload["network"].get("name") or scenario_id))
     return snap, network
@@ -315,8 +319,13 @@ def _figure_reliability(result: Mapping[str, Any], path: Path) -> None:
 
 def _figure_measured(result: Mapping[str, Any], path: Path) -> None:
     """Bar chart of |test statistic| per observation with the snooping critical value."""
-    rows = [o for o in result.get("observations") or []
-            if (o.get("statistic") if o.get("statistic") is not None else o.get("statistic_at_removal")) is not None]
+    from .measured_networks import scalar_statistic
+
+    sources = [result] if "planar" in (result.get("network_types") or ["planar"]) else []
+    sources += list(result.get("components") or [])  # top level mirrors components[0] when not planar
+    rows = [dict(o, statistic=scalar_statistic(o), statistic_at_removal=None)
+            for src in sources for o in src.get("observations") or []]
+    rows = [o for o in rows if o["statistic"] is not None]
     if not rows:
         return
     values = [abs(float(o["statistic"] if o.get("statistic") is not None else o["statistic_at_removal"])) for o in rows]
@@ -909,6 +918,7 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         f"最大点位中误差 {_fmt(summary.get('max_mp_mm'), 3)} mm。"
     )
     lines.append("")
+    lines.extend(_component_design_lines(selected.get("components") or {}))
 
     # 6. 边相对精度
     lines.append("## 6. 边相对精度")
@@ -1045,12 +1055,65 @@ def render_markdown(data: Mapping[str, Any]) -> str:
 MEASURED_TABLE_LIMIT = 40
 
 
+def _component_design_lines(components: Mapping[str, Any]) -> List[str]:
+    """Design (a-priori) precision of levelling / 3-D GNSS sub-networks stored in the design result."""
+    lines: List[str] = []
+    k = 1
+    for kind, comp in components.items():
+        if comp.get("error"):
+            label = "水准网高程精度" if kind == "leveling" else "GNSS 三维点位精度"
+            lines += [f"### 5.{k} {label}（设计）", "", f"无法计算：{comp['error']}", ""]
+            k += 1
+    components = {kind: comp for kind, comp in components.items() if not comp.get("error")}
+    lev = components.get("leveling")
+    if lev:
+        rows = [[p["name"], "固定" if p["fixed"] else "待定", _fmt(p.get("sigma_H_mm"), 3)] for p in lev["points"]]
+        lines += [f"### 5.{k} 水准网高程精度（设计，先验 σ0 = 1）", "",
+                  f"多余观测 {lev['dof']}；最大高程中误差 {_fmt(lev.get('max_sigma_H_mm'), 3)} mm。", "",
+                  _md_table(["点", "角色", "σH/mm"], rows, ["---", "---", "---:"]), ""]
+        k += 1
+    gps = components.get("gnss3d")
+    if gps:
+        rows = [[p["name"], "固定" if p["fixed"] else "待定",
+                 "/".join(_fmt(v, 2) for v in p.get("sigma_XYZ_mm") or []) or "—",
+                 "/".join(_fmt(v, 2) for v in p.get("sigma_ENU_mm") or []) or "—"] for p in gps["points"]]
+        lines += [f"### 5.{k} GNSS 三维点位精度（设计，先验 σ0 = 1）", "",
+                  f"多余观测 {gps['dof']}；最大三维中误差 {_fmt(gps.get('max_sigma_3d_mm'), 3)} mm。", "",
+                  _md_table(["点", "角色", "σX/σY/σZ (mm)", "σE/σN/σU (mm)"], rows, ["---", "---", "---:", "---:"]), ""]
+    return lines
+
+
 def _measured_markdown(data: Mapping[str, Any]) -> List[str]:
     lines = ["## 12. 实测平差与粗差探测", ""]
     result = data.get("measured")
     if not result:
         lines += [str(data.get("measured_note") or "未做实测平差。"), ""]
         return lines
+    types = result.get("network_types") or ["planar"]
+    if "planar" not in types:
+        lines += [f"方案只含{'、'.join(COMPONENT_LABELS.get(t, t) for t in types)}观测，各网分别平差（无共同未知数）。", ""]
+        return lines + _component_sections(result, 1)
+    lines += _planar_measured_lines(result)
+    if result.get("components"):
+        lines += _component_sections(result, 3)
+    return lines
+
+
+COMPONENT_LABELS = {"planar": "平面", "leveling": "水准", "gnss3d": "GNSS 三维基线"}
+
+
+def _component_sections(result: Mapping[str, Any], first: int) -> List[str]:
+    from .measured_networks import component_markdown
+
+    lines: List[str] = []
+    for k, comp in enumerate(result.get("components") or []):
+        label = COMPONENT_LABELS.get(comp.get("network_type"), comp.get("network_type"))
+        lines += [f"### 12.{first + k} {label}网", ""] + component_markdown(comp, "####")
+    return lines
+
+
+def _planar_measured_lines(result: Mapping[str, Any]) -> List[str]:
+    lines: List[str] = []
     g0, g = result["global_test_initial"], result["global_test"]
     sn = result["snooping"]
     test_name = "Baarda w" if sn["test"] == "w" else "Pope τ"

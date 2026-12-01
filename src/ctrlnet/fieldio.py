@@ -51,7 +51,10 @@ from .exceptions import CtrlnetError
 FORMATS_IN = ("csv", "json", "gsi")
 FORMATS_OUT = ("csv", "obs-csv", "geojson", "dxf")
 ANGULAR = ("angle", "direction", "azimuth")
-KINDS = ("distance",) + ANGULAR
+KINDS = ("distance",) + ANGULAR + ("leveling", "gnss3d")
+_KIND_ALIASES = {"level": "leveling", "levelling": "leveling", "height_difference": "leveling", "dh": "leveling",
+                 "gnss_3d": "gnss3d", "baseline3d": "gnss3d", "gnss_baseline_3d": "gnss3d"}
+_COV_KEYS = ("sxx", "sxy", "sxz", "syy", "syz", "szz")
 US_FOOT = 1200.0 / 3937.0
 FOOT = 0.3048
 
@@ -125,6 +128,10 @@ _ALIASES = {
     "value": "value", "obs": "value", "observation": "value", "unit": "unit", "units": "unit",
     "sigma": "sigma", "sigma_arcsec": "sigma", "a_mm": "a_mm", "sigma_mm": "a_mm", "b_ppm": "b_ppm",
     "id": "id", "name": "id", "type": "type",
+    "dx": "dX", "dy": "dY", "dz": "dZ", "length_km": "length_km", "sigma_per_km_mm": "sigma_per_km_mm",
+    "n_stations": "n_stations", "sigma_per_station_mm": "sigma_per_station_mm",
+    "sxx": "sxx", "sxy": "sxy", "sxz": "sxz", "syy": "syy", "syz": "syz", "szz": "szz",
+    "sigma_x_mm": "sigma_x_mm", "sigma_y_mm": "sigma_y_mm", "sigma_z_mm": "sigma_z_mm",
 }
 
 
@@ -140,7 +147,7 @@ def parse_csv(text: str, *, require_value: bool = True) -> List[Dict[str, Any]]:
     reader = csv.reader(lines, dialect)
     header = [h.strip().lower() for h in next(reader)]
     cols = [_ALIASES.get(h, h) for h in header]
-    if "type" not in cols or ("value" not in cols and require_value):
+    if "type" not in cols or ("value" not in cols and "dX" not in cols and require_value):
         raise FieldImportError("CSV 表头至少需要 type 与 value 列（另需 from/to，角度需 backsight）")
     out: List[Dict[str, Any]] = []
     problems: List[str] = []
@@ -155,8 +162,56 @@ def parse_csv(text: str, *, require_value: bool = True) -> List[Dict[str, Any]]:
     return out
 
 
+def _vertical_or_3d(kind: str, row: Mapping[str, Any], require_value: bool) -> Dict[str, Any]:
+    """CSV row -> leveling (value = dh, m/ft/usft) or gnss3d (dX/dY/dZ m + sxx..szz m² or sigma_x/y/z_mm)."""
+    frm, to = str(row.get("from") or ""), str(row.get("to") or "")
+    if not frm or not to:
+        raise ValueError("缺少 from / to")
+    obs: Dict[str, Any] = {"kind": kind, "from": frm, "to": to}
+    if kind == "leveling":
+        has_value = row.get("value") not in (None, "")
+        if not has_value and require_value:
+            raise ValueError("缺少高差 value")
+        if has_value:
+            unit = str(row.get("unit") or "m").strip() or "m"
+            if unit not in COORD_UNITS:
+                raise ValueError(f"高差单位 {unit!r} 不支持（m/ft/usft）")
+            obs["value_m"] = float(row["value"]) * COORD_UNITS[unit]
+        if row.get("a_mm") not in (None, ""):
+            obs["sigma_mm"] = float(row["a_mm"])
+        for key, cast in (("length_km", float), ("sigma_per_km_mm", float), ("n_stations", int),
+                          ("sigma_per_station_mm", float)):
+            if row.get(key) not in (None, ""):
+                obs[key] = cast(float(row[key]))
+        if not any(k in obs for k in ("sigma_mm", "length_km", "n_stations")):
+            raise ValueError("水准观测需要 sigma_mm（或 a_mm）、length_km 或 n_stations")
+        for key in ("sigma_mm", "length_km", "sigma_per_km_mm", "sigma_per_station_mm"):
+            if key in obs and not (obs[key] > 0 and isfinite(obs[key])):
+                raise ValueError(f"{key} 须为正")
+        return obs
+    values = [row.get(k) for k in ("dX", "dY", "dZ")]
+    if all(v not in (None, "") for v in values):
+        obs.update({k: float(v) for k, v in zip(("dX", "dY", "dZ"), values)})
+    elif require_value:
+        raise ValueError("缺少基线分量 dx/dy/dz")
+    if all(row.get(k) not in (None, "") for k in _COV_KEYS):
+        obs["cov"] = [float(row[k]) for k in _COV_KEYS]
+    elif all(row.get(k) not in (None, "") for k in ("sigma_x_mm", "sigma_y_mm", "sigma_z_mm")):
+        sx, sy, sz = (float(row[k]) / 1000.0 for k in ("sigma_x_mm", "sigma_y_mm", "sigma_z_mm"))
+        obs["cov"] = [sx * sx, 0.0, 0.0, sy * sy, 0.0, sz * sz]
+    else:
+        raise ValueError("GNSS 三维基线需要协方差 sxx,sxy,sxz,syy,syz,szz（m²）或 sigma_x_mm/sigma_y_mm/sigma_z_mm")
+    return obs
+
+
 def _row_to_observation(row: Mapping[str, Any], line_no: int, *, require_value: bool = True) -> Dict[str, Any]:
     kind = str(row.get("type") or "").lower()
+    kind = _KIND_ALIASES.get(kind, kind)
+    if kind in ("leveling", "gnss3d"):
+        obs = _vertical_or_3d(kind, row, require_value)
+        if str(row.get("id") or ""):
+            obs["id"] = str(row["id"])
+        return obs
     if kind not in KINDS:
         raise ValueError(f"观测类型 {kind!r} 不支持（{', '.join(KINDS)}）")
     frm, to = str(row.get("from") or ""), str(row.get("to") or "")
@@ -209,8 +264,20 @@ def parse_json(text: str) -> List[Dict[str, Any]]:
     out = []
     for n, item in enumerate(items, start=1):
         kind = str(item.get("kind") or item.get("type") or "").lower()
+        kind = _KIND_ALIASES.get(kind, kind)
         if kind not in KINDS:
             problems.append(f"第 {n} 条：观测类型 {kind!r} 不支持")
+            continue
+        if kind in ("leveling", "gnss3d"):
+            from .store import _observation_model_data
+            try:
+                norm = _observation_model_data(dict(item, kind=kind))
+            except (ValueError, KeyError, TypeError) as exc:
+                problems.append(f"第 {n} 条：{exc}")
+                continue
+            norm.pop("type", None)
+            norm.pop("enabled", None)
+            out.append(dict(norm, kind=kind))
             continue
         out.append(dict(item, kind=kind))
     if problems:
@@ -359,8 +426,9 @@ def _endpoints(obs: Mapping[str, Any]) -> Tuple[str, ...]:
     return (kind, str(obs.get("from", obs.get("frm"))), str(obs.get("to")))
 
 
-_VALUE_KEYS = ("value_m", "value_deg", "value_rad", "value")
-_PRIOR_KEYS = ("a_m", "b_ppm", "sigma_arcsec")
+_VALUE_KEYS = ("value_m", "value_deg", "value_rad", "value", "dX", "dY", "dZ")
+_PRIOR_KEYS = ("a_m", "b_ppm", "sigma_arcsec", "sigma_mm", "length_km", "sigma_per_km_mm", "n_stations",
+               "sigma_per_station_mm", "cov")
 
 
 def merge_observations(existing: Sequence[Mapping[str, Any]], imported: Sequence[Mapping[str, Any]],
@@ -451,6 +519,11 @@ _POINT_ALIASES = {
     "height": "elevation_m", "elevation_m": "elevation_m", "高程": "elevation_m",
     "fixed": "fixed", "control": "fixed", "known": "fixed", "固定": "fixed", "已知": "fixed",
     "sigma_e": "sigma_E", "sigma_n": "sigma_N", "sigma_e_mm": "sigma_E_mm", "sigma_n_mm": "sigma_N_mm",
+    "fixed_h": "fixed_h", "fixed_height": "fixed_h", "高程固定": "fixed_h", "sigma_h_mm": "sigma_h_mm",
+    "ecef_x": "ecef_x", "ecef_y": "ecef_y", "ecef_z": "ecef_z", "x_ecef": "ecef_x", "y_ecef": "ecef_y", "z_ecef": "ecef_z",
+    "lat": "lat", "latitude": "lat", "纬度": "lat", "lon": "lon", "longitude": "lon", "经度": "lon",
+    "h_ell": "h_ell", "ellipsoidal_height": "h_ell", "大地高": "h_ell",
+    "fixed_3d": "fixed_3d", "fixed_xyz": "fixed_3d", "三维固定": "fixed_3d",
 }
 _TRUE = {"1", "true", "yes", "y", "t", "fixed", "control", "known", "是", "固定", "已知"}
 _FALSE = {"", "0", "false", "no", "n", "f", "free", "unknown", "否", "待定"}
@@ -478,12 +551,35 @@ def _point_from_row(row: Mapping[str, Any], *, scale: float, xy: str) -> Dict[st
     if e in (None, "") and n in (None, "") and ("x" in row or "y" in row):
         # survey convention (default): x = northing, y = easting; ``math``: x = easting.
         e, n = (row.get("y"), row.get("x")) if xy == "survey" else (row.get("x"), row.get("y"))
+    meta: Dict[str, Any] = {}
+    ecef = [row.get(k) for k in ("ecef_x", "ecef_y", "ecef_z")]
+    if any(v not in (None, "") for v in ecef):
+        if any(v in (None, "") for v in ecef):
+            raise ValueError("ECEF 坐标需同时给出 ecef_x/ecef_y/ecef_z")
+        meta["ecef"] = [float(v) for v in ecef]  # metres, never scaled by the planar unit
+    geo = {k: row.get(k) for k in ("lat", "lon")}
+    if row.get("h_ell") not in (None, ""):
+        meta["h_ell"] = float(row["h_ell"])
+    if row.get("fixed_h") not in (None, ""):
+        meta["fixed_h"] = _flag(row.get("fixed_h"))
+    if row.get("fixed_3d") not in (None, ""):
+        meta["fixed_3d"] = _flag(row.get("fixed_3d"))
+    if row.get("sigma_h_mm") not in (None, ""):
+        meta["sigma_h_m"] = float(row["sigma_h_mm"]) / 1000.0
+        if not meta["sigma_h_m"] > 0:
+            raise ValueError("sigma_h_mm 须为正")
     if e in (None, "") or n in (None, ""):
-        raise ValueError("缺少坐标（E/N，或 x/y）")
-    point: Dict[str, Any] = {"name": name, "E": float(e) * scale, "N": float(n) * scale,
-                             "fixed": _flag(row.get("fixed"))}
-    if not (isfinite(point["E"]) and isfinite(point["N"])):
+        if "ecef" not in meta and (geo["lat"] in (None, "") or geo["lon"] in (None, "")):
+            raise ValueError("缺少坐标（E/N，或 x/y；GNSS 点也可只给 ecef_x/y/z 或 lat/lon）")
+        e = n = None
+    point: Dict[str, Any] = {"name": name, "E": None if e is None else float(e) * scale,
+                             "N": None if n is None else float(n) * scale, "fixed": _flag(row.get("fixed"))}
+    if e is not None and not (isfinite(point["E"]) and isfinite(point["N"])):
         raise ValueError("坐标须为有限数")
+    if geo["lat"] not in (None, "") and geo["lon"] not in (None, ""):
+        point["lat"], point["lon"] = float(geo["lat"]), float(geo["lon"])
+    if meta:
+        point["metadata"] = meta
     if row.get("elevation_m") not in (None, ""):
         point["elevation_m"] = float(row["elevation_m"]) * scale
     for axis in ("E", "N"):
@@ -592,19 +688,85 @@ def build_project(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
 def project_warnings(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]]) -> List[str]:
     """Plain checks a user should see before adjusting (nothing is changed)."""
     warnings = []
+    kinds = {str(o.get("kind") or o.get("type") or "") for o in observations}
+    planar = kinds - {"leveling", "gnss3d"}
     fixed = [p for p in points if p.get("fixed")]
     weighted = [p for p in points if not p.get("fixed") and p.get("sigma_E") is not None]
-    if not fixed and not weighted:
+    if (planar or not kinds) and not fixed and not weighted:
         warnings.append("没有固定点或加权基准点：平差需要自由网/最小约束基准")
+    meta = [p.get("metadata") or {} for p in points]
+    if "leveling" in kinds and not any(m.get("fixed_h") for m in meta):
+        warnings.append("水准观测没有高程固定点（fixed_h）")
+    if "leveling" in kinds and any(m.get("sigma_h_m") is not None and not m.get("fixed_h") for m in meta):
+        warnings.append("加权高程点（sigma_h_mm）暂不支持工程内水准网平差，请改用 fixed_h 固定高程点")
+    if "gnss3d" in kinds and not any(m.get("fixed_3d") for m in meta):
+        warnings.append("GNSS 三维基线没有三维固定点（fixed_3d + ECEF 或经纬度/大地高）")
+    if "gnss3d" in kinds:
+        gnss_points = {n for o in observations if str(o.get("kind") or o.get("type") or "") == "gnss3d"
+                       for n in _endpoints(o)[1:]}
+        no_xyz = sorted(str(p["name"]) for p in points if str(p["name"]) in gnss_points
+                        and (p.get("metadata") or {}).get("ecef") is None
+                        and not (p.get("lat") is not None and (p.get("metadata") or {}).get("h_ell") is not None))
+        if no_xyz:
+            warnings.append("以下 GNSS 点没有 ECEF 或经纬度+大地高（实测平差需要固定点坐标与待定点近似坐标）："
+                            + ", ".join(no_xyz[:20]) + (" …" if len(no_xyz) > 20 else ""))
     used = {n for o in observations for n in _endpoints(o)[1:]}
     unused = sorted(str(p["name"]) for p in points if str(p["name"]) not in used and not p.get("fixed"))
     if unused:
         warnings.append("以下待定点没有任何观测：" + ", ".join(unused[:20]) + (" …" if len(unused) > 20 else ""))
     without = sum(1 for o in observations if o.get("value_m") is None and o.get("value_deg") is None
-                  and o.get("value_rad") is None)
+                  and o.get("value_rad") is None and o.get("dX") is None)
     if without:
         warnings.append(f"{without} 条观测没有观测值：可做设计精度分析，不能做实测平差")
     return warnings
+
+
+def fill_planar_from_geodetic(points: List[Dict[str, Any]], crs: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Give E/N to points that only carry ECEF or lat/lon (GNSS points); fill lat/lon from ECEF.
+
+    Supported TM CRS (:mod:`ctrlnet.tmcrs`) -> projected; LOCAL / no CRS -> local ENU plane tangent at the
+    mean of those points (only when *no* point has given E/N, so frames are never mixed).  Returns a
+    note for the project metadata, or None when every point already had E/N.
+    """
+    import numpy as np
+
+    from .gnss import ecef_to_enu_matrix, ecef_to_geodetic, geodetic_to_ecef
+    from .tmcrs import tm_forward, tm_params
+
+    for p in points:
+        meta = p.get("metadata") or {}
+        if meta.get("ecef") is not None and p.get("lat") is None:
+            lat, lon, h = ecef_to_geodetic(meta["ecef"])
+            p["lat"], p["lon"] = float(lat), float(lon)
+            meta.setdefault("h_ell", float(h))
+    missing = [p for p in points if p.get("E") is None]
+    if not missing:
+        return None
+    params = tm_params(crs)
+    if params is not None:
+        for p in missing:
+            p["E"], p["N"] = tm_forward(p["lat"], p["lon"], params)
+        return {"method": "tm", "crs": params["crs"], "points": [p["name"] for p in missing]}
+    if crs not in (None, "") and str(crs).strip().lower() != "local":
+        raise FieldImportError(f"CRS {crs} 不支持由经纬度/ECEF 计算平面坐标（支持 UTM EPSG:326xx/327xx、"
+                               "CGCS2000 3° 带 EPSG:4513–4554 与 LOCAL）；请在点文件中给出 E/N")
+    given = [p["name"] for p in points if p.get("E") is not None]
+    if given:
+        raise FieldImportError("LOCAL 工程中部分点有 E/N、部分只有 ECEF/经纬度，平面框架无法统一："
+                               + ", ".join(p["name"] for p in missing[:10]))
+    xyz = []
+    for p in missing:
+        meta = p.get("metadata") or {}
+        xyz.append(np.asarray(meta["ecef"] if meta.get("ecef") is not None
+                              else geodetic_to_ecef(p["lat"], p["lon"], meta.get("h_ell", 0.0)), dtype=float))
+    origin = np.mean(xyz, axis=0)
+    lat0, lon0, _ = ecef_to_geodetic(origin)
+    R = ecef_to_enu_matrix(lat0, lon0)
+    for p, c in zip(missing, xyz):
+        enu = R @ (c - origin)
+        p["E"], p["N"] = float(enu[0]), float(enu[1])
+    return {"method": "local_enu", "origin_lat_deg": float(lat0), "origin_lon_deg": float(lon0),
+            "points": [p["name"] for p in missing]}
 
 
 def create_project(path: Path | str, points_text: str, *, points_format: str = "csv",
@@ -616,10 +778,13 @@ def create_project(path: Path | str, points_text: str, *, points_format: str = "
     from .store import save_project
 
     points = parse_points(points_text, points_format, unit=unit, xy=xy)
+    planar_source = fill_planar_from_geodetic(points, crs)
     observations: List[Dict[str, Any]] = []
     if observations_text is not None and observations_text.strip():
         observations = parse_observations(observations_text, observations_format, require_value=False, **gsi_options)
     payload = build_project(points, observations, name=name, crs=crs, source=source)
+    if planar_source:
+        payload["metadata"]["planar_from_geodetic"] = planar_source
     db_path = Path(path)
     if db_path.exists() and not overwrite:
         raise FieldImportError(f"{db_path} 已存在；如需覆盖请加 --overwrite")
@@ -634,10 +799,18 @@ def create_project(path: Path | str, points_text: str, *, points_format: str = "
     kinds: Dict[str, int] = {}
     for o in saved["scenarios"][0]["observations"]:
         kinds[o["kind"]] = kinds.get(o["kind"], 0) + 1
-    return {"path": str(db_path), "project_id": saved["id"], "name": saved["name"], "crs": saved.get("crs"),
-            "points": len(saved["points"]), "fixed": sum(1 for p in saved["points"] if p.get("fixed")),
-            "observations": kinds, "scenario": saved["scenarios"][0]["id"],
-            "warnings": project_warnings(saved["points"], saved["scenarios"][0]["observations"])}
+    summary: Dict[str, Any] = {
+        "path": str(db_path), "project_id": saved["id"], "name": saved["name"], "crs": saved.get("crs"),
+        "points": len(saved["points"]), "fixed": sum(1 for p in saved["points"] if p.get("fixed")),
+        "observations": kinds, "scenario": saved["scenarios"][0]["id"],
+        "warnings": project_warnings(saved["points"], saved["scenarios"][0]["observations"])}
+    for key in ("fixed_h", "fixed_3d"):  # vertical / 3-D datum counts, only for projects that use them
+        count = sum(1 for p in saved["points"] if (p.get("metadata") or {}).get(key))
+        if count:
+            summary[key] = count
+    if planar_source:
+        summary["planar_from_geodetic"] = planar_source
+    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -669,6 +842,9 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
                     crs: Optional[str] = None) -> Tuple[str, str, str]:
     """Return ``(content, media_type, file_suffix)`` for an adjustment result."""
     fmt = str(fmt).lower()
+    components = list(result.get("components") or [])
+    if components:
+        return _export_mixed(result, components, payload, fmt, crs=crs)
     points = list(result.get("points") or [])
     coords = {str(p["name"]): (float(p["E"]), float(p["N"])) for p in points}
     rows_by_id = {str(r.get("id")): r for r in payload.get("observations") or []}
@@ -710,6 +886,108 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
     raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
 
 
+def _component_obs_rows(comp: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Flatten levelling / 3-D GNSS observations to planar-style export rows (GNSS: one row per component)."""
+    rows: List[Dict[str, Any]] = []
+    for o in comp.get("observations") or []:
+        base = {"from": o["from"], "to": o["to"], "status": o["status"]}
+        if o["kind"] == "leveling":
+            stat = o.get("statistic", o.get("statistic_at_removal"))
+            rows.append(dict(base, id=o["id"], kind="leveling", label=f"{o['from']}→{o['to']}", value=o["dh_m"],
+                             value_unit="m", sigma=o["sigma_mm"], residual=o.get("residual_mm"), statistic=stat,
+                             redundancy=o.get("redundancy")))
+        else:
+            for c, axis in enumerate("XYZ"):
+                stat = (o.get("statistic") or [None] * 3)[c] if o.get("statistic") else o.get("statistic_at_removal")
+                rows.append(dict(base, id=f"{o['id']}.{axis}", kind="gnss3d", label=f"{o['from']}→{o['to']} Δ{axis}",
+                                 value=o[f"d{axis}_m"], value_unit="m", sigma=o["sigma_mm"][c],
+                                 residual=(o.get("residual_mm") or [None] * 3)[c], statistic=stat,
+                                 redundancy=(o.get("redundancy") or [None] * 3)[c]))
+    return rows
+
+
+def _export_mixed(result: Mapping[str, Any], components: Sequence[Mapping[str, Any]], payload: Mapping[str, Any],
+                  fmt: str, *, crs: Optional[str]) -> Tuple[str, str, str]:
+    """Exports for scenarios with levelling / 3-D GNSS components (planar part, if any, included)."""
+    planar = "planar" in (result.get("network_types") or [])
+    table: Dict[str, Dict[str, Any]] = {}
+    coords: Dict[str, Tuple[float, float]] = {}
+    for section in ("heights", "ecef"):
+        for r in payload.get(section) or []:
+            coords[str(r["id"])] = (float(r["e"]), float(r["n"]))
+    if planar:
+        for p in result.get("points") or []:
+            coords[str(p["name"])] = (float(p["E"]), float(p["N"]))
+            table[p["name"]] = {"name": p["name"], "fixed": p["fixed"], "E": p["E"], "N": p["N"], "dE_mm": p.get("dE_mm"),
+                                "dN_mm": p.get("dN_mm"), "sigma_E_mm": p.get("sigma_E_mm"), "sigma_N_mm": p.get("sigma_N_mm")}
+    for comp in components:
+        for p in comp.get("points") or []:
+            row = table.setdefault(p["name"], {"name": p["name"], "fixed": False,
+                                               "E": coords.get(p["name"], (None, None))[0],
+                                               "N": coords.get(p["name"], (None, None))[1]})
+            if comp["network_type"] == "leveling":
+                row.update(H=p["H"], fixed_h=p["fixed"], sigma_H_mm=p.get("sigma_H_mm"))
+            else:
+                sx = p.get("sigma_XYZ_mm") or [None] * 3
+                su = p.get("sigma_ENU_mm") or [None] * 3
+                row.update(X=p["X"], Y=p["Y"], Z=p["Z"], fixed_3d=p["fixed"], sigma_X_mm=sx[0], sigma_Y_mm=sx[1],
+                           sigma_Z_mm=sx[2], sigma_U_mm=su[2])
+    obs_rows: List[Dict[str, Any]] = []
+    if planar:
+        for o in result.get("observations") or []:
+            value = o["value"] if o["unit"] == "mm" else degrees(o["value"])
+            obs_rows.append({"id": o["id"], "kind": o["kind"], "label": o["label"], "value": value,
+                             "value_unit": "m" if o["unit"] == "mm" else "deg", "sigma": o.get("sigma"),
+                             "residual": o.get("residual"), "statistic": o.get("statistic", o.get("statistic_at_removal")),
+                             "redundancy": o.get("redundancy"), "status": o["status"],
+                             "_row": next((r for r in payload.get("observations") or [] if str(r.get("id")) == o["id"]), {})})
+    for comp in components:
+        obs_rows += _component_obs_rows(comp)
+    if fmt == "csv":
+        cols = ["name", "fixed", "E", "N", "dE_mm", "dN_mm", "sigma_E_mm", "sigma_N_mm", "H", "fixed_h", "sigma_H_mm",
+                "X", "Y", "Z", "fixed_3d", "sigma_X_mm", "sigma_Y_mm", "sigma_Z_mm", "sigma_U_mm"]
+        data = [[(int(bool(r.get(c))) if c.startswith("fixed") and r.get(c) is not None else r.get(c)) for c in cols]
+                for r in table.values()]
+        return _csv([cols] + data), "text/csv; charset=utf-8", "csv"
+    if fmt == "obs-csv":
+        cols = ["id", "kind", "label", "value", "unit", "sigma", "residual", "statistic", "redundancy", "status"]
+        data = [[o["id"], o["kind"], o["label"], o["value"], o["value_unit"], o.get("sigma"), o.get("residual"),
+                 o.get("statistic"), o.get("redundancy"), o["status"]] for o in obs_rows]
+        return _csv([cols] + data), "text/csv; charset=utf-8", "csv"
+
+    def geom(o: Mapping[str, Any]) -> List[Tuple[float, float]]:
+        if o.get("_row"):
+            return _obs_geometry(o, coords, o["_row"])
+        a, b = coords.get(str(o.get("from"))), coords.get(str(o.get("to")))
+        return [a, b] if a and b else []
+
+    lines = [o for o in obs_rows if not (o["kind"] == "gnss3d" and not o["id"].endswith(".X"))]  # one line per baseline
+    if fmt == "geojson":
+        features = [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [r["E"], r["N"]]},
+                     "properties": {"kind": "station", **{k: v for k, v in r.items() if k not in ("E", "N")}}}
+                    for r in table.values() if r.get("E") is not None]
+        for o in lines:
+            g = geom(o)
+            if len(g) >= 2:
+                features.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": [list(c) for c in g]},
+                                 "properties": {k: v for k, v in o.items() if k != "_row"}})
+        doc: Dict[str, Any] = {"type": "FeatureCollection", "features": features,
+                               "ctrlnet": {"coordinates": "planar E/N of the project (not WGS84)",
+                                           "network_types": result.get("network_types"),
+                                           "components": [{"network_type": c["network_type"], "sigma0_hat": c.get("sigma0_hat"),
+                                                           "dof": c.get("dof")} for c in components]}}
+        if crs:
+            doc["crs"] = {"type": "name", "properties": {"name": str(crs)}}
+        return json.dumps(doc, ensure_ascii=False, indent=1) + "\n", "application/geo+json", "geojson"
+    if fmt == "dxf":
+        pts = [{"name": r["name"], "fixed": bool(r.get("fixed") or r.get("fixed_h") or r.get("fixed_3d")),
+                "E": r["E"], "N": r["N"]} for r in table.values() if r.get("E") is not None]
+        dxf_obs = [dict(o, id=o["id"]) for o in lines]
+        by_id = {o["id"]: (o.get("_row") or {"from": o.get("from"), "to": o.get("to")}) for o in dxf_obs}
+        return _dxf(pts, dxf_obs, by_id, coords), "application/dxf", "dxf"
+    raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
+
+
 def export_project_measured(path: Path | str, scenario_id: Optional[str], fmt: str, *, test: str = "w",
                             alpha: float = 0.001, robust: Optional[str] = None) -> Tuple[str, str, str]:
     """Run (or reuse the cached) measured adjustment of a scenario and export it."""
@@ -723,7 +1001,7 @@ def export_project_measured(path: Path | str, scenario_id: Optional[str], fmt: s
 
 
 _DXF_COLORS = {"CTRL_FIXED": 1, "CTRL_FREE": 5, "LABELS": 7, "OBS_DISTANCE": 3, "OBS_ANGLE": 4,
-               "OBS_DIRECTION": 6, "OBS_AZIMUTH": 2, "OBS_REMOVED": 1}
+               "OBS_DIRECTION": 6, "OBS_AZIMUTH": 2, "OBS_REMOVED": 1, "OBS_LEVELING": 30, "OBS_GNSS3D": 140}
 
 
 def _dxf_text(value: str) -> str:

@@ -1,0 +1,46 @@
+"""Transverse Mercator CRS families without pyproj (forward / inverse via :mod:`ctrlnet.geodesy`).
+
+Supported: WGS84 UTM north/south (EPSG:32601-32660 / 32701-32760); CGCS2000 3-degree Gauss-Krueger
+without zone prefix (EPSG:4534-4554, CM 75..135 E) and with zone prefix (EPSG:4513-4533, zones 25..45).
+``tm_params`` returns None for anything else (callers then use a local ENU plane or report the CRS).
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, Optional, Tuple
+
+from .geodesy import gauss_forward, gauss_inverse
+
+__all__ = ["tm_params", "tm_forward", "tm_inverse"]
+
+
+def tm_params(crs: Any) -> Optional[Dict[str, Any]]:
+    m = re.fullmatch(r"(?i)\s*epsg:(\d+)\s*", str(crs or ""))
+    if not m:
+        return None
+    code = int(m.group(1))
+    if 32601 <= code <= 32660 or 32701 <= code <= 32760:
+        zone = code % 100
+        return {"crs": f"EPSG:{code}", "ellipsoid": "WGS84", "cm": -183.0 + 6.0 * zone, "k0": 0.9996,
+                "fe": 500000.0, "fn": 0.0 if code < 32700 else 10000000.0, "zone_width": 6.0}
+    if 4534 <= code <= 4554:
+        return {"crs": f"EPSG:{code}", "ellipsoid": "CGCS2000", "cm": 75.0 + 3.0 * (code - 4534), "k0": 1.0,
+                "fe": 500000.0, "fn": 0.0, "zone_width": 3.0}
+    if 4513 <= code <= 4533:
+        zone = 25 + (code - 4513)
+        return {"crs": f"EPSG:{code}", "ellipsoid": "CGCS2000", "cm": 3.0 * zone, "k0": 1.0,
+                "fe": zone * 1_000_000.0 + 500000.0, "fn": 0.0, "zone_width": 3.0}
+    return None
+
+
+def tm_forward(lat_deg: float, lon_deg: float, p: Dict[str, Any]) -> Tuple[float, float]:
+    """(lat, lon) degrees -> (E, N) metres."""
+    x, y = gauss_forward(lat_deg, lon_deg, central_meridian=p["cm"], ellipsoid=p["ellipsoid"],
+                         false_easting=0.0, zone_width=p["zone_width"])
+    return p["fe"] + p["k0"] * y, p["fn"] + p["k0"] * x
+
+
+def tm_inverse(E: float, N: float, p: Dict[str, Any]) -> Tuple[float, float]:
+    """(E, N) metres -> (lat, lon) degrees."""
+    return gauss_inverse((N - p["fn"]) / p["k0"], (E - p["fe"]) / p["k0"], central_meridian=p["cm"],
+                         ellipsoid=p["ellipsoid"], false_easting=0.0, zone_width=p["zone_width"])

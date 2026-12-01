@@ -95,7 +95,7 @@
           <label>方式 <select id="measured-mode"><option value="merge">合并（按 id / 端点写入观测值）</option><option value="replace">替换方案全部观测</option></select></label>
           <button id="measured-import-run" class="btn" type="button">导入</button>
         </div>
-        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）。详见 docs/field_io.md。</p>
+        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…。详见 docs/field_io.md。</p>
       </details>
       <div id="measured-status" role="status" aria-live="polite"></div>
       <div id="measured-result" hidden>

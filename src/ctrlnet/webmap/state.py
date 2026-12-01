@@ -263,19 +263,31 @@ class ProjectStore:
         result = self.result(sid)
         base_points = self._scenario_points(scenario)
         result_points = {row["name"]: row for row in result.get("points") or []}
+        network_kind = str((result.get("summary") or {}).get("network_kind") or "planar")
+        planar_network = "planar" in network_kind.split("+")
+        comp_points: dict[str, dict] = {}
+        for comp in (result.get("components") or {}).values():
+            for row in comp.get("points") or []:
+                comp_points.setdefault(str(row["name"]), {}).update(
+                    {k: row[k] for k in ("sigma_H_mm", "sigma_XYZ_mm", "sigma_ENU_mm") if k in row})
         points = []
         for base in base_points:
             name = str(base["name"])
             precision = result_points.get(name, {})
             ellipse = precision.get("ellipse") or {}
+            meta = base.get("metadata") or {}
+            fixed_h, fixed_3d = bool(meta.get("fixed_h")), bool(meta.get("fixed_3d"))
+            extra = comp_points.get(name, {})
+            # height / 3-D only networks: their datum points are the control points on the map
+            datum_fixed = (not planar_network) and (fixed_h or fixed_3d)
             points.append(
                 {
                     "name": name,
                     "E": float(precision.get("E", base.get("E", 0.0))),
                     "N": float(precision.get("N", base.get("N", 0.0))),
-                    "fixed": bool(precision.get("fixed", base.get("fixed", False))),
+                    "fixed": bool(precision.get("fixed", base.get("fixed", False))) or datum_fixed,
                     "role": precision.get(
-                        "role", "fixed" if base.get("fixed") else "unknown"
+                        "role", "fixed" if (base.get("fixed") or datum_fixed) else "unknown"
                     ),
                     "elevation_m": base.get("elevation_m"),
                     "lon": base.get("lon"),
@@ -283,6 +295,12 @@ class ProjectStore:
                     "sigma_E_mm": float(precision.get("sigma_E_mm", 0.0)),
                     "sigma_N_mm": float(precision.get("sigma_N_mm", 0.0)),
                     "mp_mm": float(precision.get("mp_mm", 0.0)),
+                    **({"fixed_h": fixed_h} if fixed_h else {}),
+                    **({"fixed_3d": fixed_3d} if fixed_3d else {}),
+                    **({"sigma_H_mm": float(extra["sigma_H_mm"])} if "sigma_H_mm" in extra else {}),
+                    **({"sigma_3d_mm": float(sum(v * v for v in extra["sigma_XYZ_mm"]) ** 0.5)}
+                       if "sigma_XYZ_mm" in extra else {}),
+                    **({"sigma_ENU_mm": [float(v) for v in extra["sigma_ENU_mm"]]} if "sigma_ENU_mm" in extra else {}),
                     "ellipse_95": {
                         "a_m": float(ellipse.get("a_m", 0.0)),
                         "b_m": float(ellipse.get("b_m", 0.0)),
@@ -349,6 +367,13 @@ class ProjectStore:
                         "status": "observed",
                     }
                 )
+            elif kind == "leveling":
+                item.update({"from": str(row.get("from")), "to": str(row.get("to")), "value_m": row.get("value_m"),
+                             "visible": None, "status": "observed"})
+            elif kind == "gnss3d":
+                item.update({"from": str(row.get("from")), "to": str(row.get("to")),
+                             "dX": row.get("dX"), "dY": row.get("dY"), "dZ": row.get("dZ"),
+                             "visible": None, "status": "observed"})
             else:
                 item.update(
                     {key: row.get(key) for key in ("station", "target", "from", "to")}

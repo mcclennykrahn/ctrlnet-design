@@ -131,6 +131,13 @@ def adjust_measured_payload(
         raise ValueError("test 只能是 'w' 或 'tau'")
     if robust not in (None, "none", "huber", "igg3"):
         raise ValueError("robust 只能是 none/huber/igg3")
+    from .store import NON_PLANAR_KINDS, _observation_kind
+
+    enabled_rows = [r for r in payload["observations"] if bool(r.get("enabled", True))]
+    extra = [k for k in NON_PLANAR_KINDS if any(_observation_kind(r) == k for r in enabled_rows)]
+    if extra:
+        return _adjust_mixed_payload(payload, extra, test=test, alpha=alpha, global_alpha=global_alpha,
+                                     robust=robust, max_remove=max_remove)
     dataset = build_measured_dataset(payload)
     datum = _datum_of(payload)
     approx = dict(dataset.true_coordinates)
@@ -216,6 +223,74 @@ def adjust_measured_payload(
     return _finite_or_none(result)
 
 
+def _component_inputs(payload: Mapping[str, Any], kind: str) -> tuple:
+    from .store import _observation_kind
+
+    rows = [r for r in payload["observations"] if bool(r.get("enabled", True)) and _observation_kind(r) == kind]
+    if kind == "leveling":
+        from .measured_networks import MeasuredNetworkError, _reject_weighted_heights
+        try:
+            _reject_weighted_heights(payload.get("heights") or [])
+        except MeasuredNetworkError as exc:
+            raise MeasuredDataError(str(exc)) from exc
+        points = [{"name": h["id"], "H": h.get("H"), "fixed": h.get("fixed", False)}
+                  for h in payload.get("heights") or []]
+        missing = [str(r.get("id")) for r in rows if r.get("value_m") is None]
+        if missing:
+            raise MeasuredDataError("实测平差输入不完整：\n" + "\n".join(f"{i}: 缺少高差观测值 value_m" for i in missing))
+        obs = [dict(r, dh=r["value_m"]) for r in rows]
+        return points, obs
+    points = [dict(p, name=p["id"]) for p in payload.get("ecef") or []]
+    missing = [str(r.get("id")) for r in rows if any(r.get(k) is None for k in ("dX", "dY", "dZ"))]
+    if missing:
+        raise MeasuredDataError("实测平差输入不完整：\n" + "\n".join(f"{i}: 缺少基线分量 dX/dY/dZ" for i in missing))
+    return points, rows
+
+
+def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, test: str, alpha: float,
+                          global_alpha: float, robust: Optional[str], max_remove: Optional[int]) -> Dict[str, Any]:
+    """Scenario with levelling and/or 3-D GNSS observations: each network type adjusted separately.
+
+    Planar observations (if any) keep the planar result at the top level; the levelling / GNSS
+    results are listed in ``components``. Without planar observations the top level mirrors the
+    first component. The components are independent adjustments (no shared unknowns between
+    network types).
+    """
+    from .measured_networks import MeasuredNetworkError, adjust_gnss3d_measured, adjust_leveling_measured
+    from .store import NON_PLANAR_KINDS, _observation_kind
+
+    components: List[Dict[str, Any]] = []
+    for kind in extra:
+        points, rows = _component_inputs(payload, kind)
+        try:
+            if kind == "leveling":
+                comp = adjust_leveling_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
+                                                max_remove=max_remove)
+            else:
+                comp = adjust_gnss3d_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
+                                              max_remove=max_remove)
+        except MeasuredNetworkError as exc:
+            raise MeasuredDataError(str(exc)) from exc
+        components.append(comp)
+    planar_rows = [r for r in payload["observations"] if _observation_kind(r) not in NON_PLANAR_KINDS]
+    if any(bool(r.get("enabled", True)) for r in planar_rows):
+        planar_payload = dict(payload, observations=planar_rows)
+        for key in ("heights", "ecef"):
+            planar_payload.pop(key, None)
+        result = adjust_measured_payload(planar_payload, test=test, alpha=alpha, global_alpha=global_alpha,
+                                         robust=robust, max_remove=max_remove)
+        result["network_type"] = "planar"
+        types = ["planar"] + list(extra)
+    else:
+        result = {k: v for k, v in components[0].items()}
+        types = list(extra)
+    result["network_types"] = types
+    result["components"] = components
+    if robust and robust != "none":
+        result.setdefault("notes", []).append("稳健估计仅用于平面观测；水准 / GNSS 三维为最小二乘 + 数据探测")
+    return _finite_or_none(result)
+
+
 def _finite_or_none(value: Any) -> Any:
     """JSON-safe: NaN/inf (e.g. undefined statistics) become null; the store rejects NaN."""
     if isinstance(value, float):
@@ -257,7 +332,31 @@ def _fmt(value: Any, digits: int = 2) -> str:
 
 
 def measured_report_markdown(result: Mapping[str, Any], title: str = "实测平差报告") -> str:
-    """Plain Markdown report of a measured adjustment result (inputs, statistics, blunders, coordinates)."""
+    """Plain Markdown report of a measured adjustment result (inputs, statistics, blunders, coordinates).
+
+    Results with levelling / 3-D GNSS ``components`` get the planar part (if any) under its own heading
+    followed by one section per component.
+    """
+    components = list(result.get("components") or [])
+    if not components:
+        return _planar_report_markdown(result, title)
+    from .measured_networks import component_markdown
+    labels = {"leveling": "水准网（高程）", "gnss3d": "GNSS 三维网"}
+    types = list(result.get("network_types") or [])
+    lines = [f"# {title}", "", "- 网型：" + " + ".join({"planar": "平面网", **labels}.get(t, t) for t in types)]
+    for note in result.get("notes") or []:
+        lines.append(f"- {note}")
+    lines.append("")
+    if "planar" in types:
+        planar = _planar_report_markdown(result, title).splitlines()
+        lines += ["## 平面网", ""] + [("#" + ln if ln.startswith("## ") else ln) for ln in planar[2:]]
+    for comp in components:
+        lines += ["", f"## {labels.get(comp.get('network_type'), comp.get('network_type'))}", ""]
+        lines += component_markdown(comp, "###")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _planar_report_markdown(result: Mapping[str, Any], title: str) -> str:
     g0, g = result["global_test_initial"], result["global_test"]
     sn = result["snooping"]
     lines = [f"# {title}", "",

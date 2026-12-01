@@ -178,6 +178,9 @@ def build_point_geojson(project: dict) -> dict:
                     "ellipse_a_mm": float(ellipse.get("a_m", 0.0) * 1000.0),
                     "ellipse_b_mm": float(ellipse.get("b_m", 0.0) * 1000.0),
                     "ellipse_azimuth_deg": float(ellipse.get("azimuth_deg", 0.0)),
+                    # levelling / 3-D GNSS datum flags and design precision (only when present)
+                    **{k: point[k] for k in ("fixed_h", "fixed_3d", "sigma_H_mm", "sigma_3d_mm", "sigma_ENU_mm")
+                       if k in point},
                 },
             }
         )
@@ -300,6 +303,24 @@ def build_observation_geojson(project: dict) -> dict:
                             },
                         )
                     )
+            elif kind in ("leveling", "gnss3d"):
+                a = points.get(item.get("from"))
+                b = points.get(item.get("to"))
+                if a is None or b is None:
+                    continue
+                values = ({"value_m": item.get("value_m")} if kind == "leveling"
+                          else {k: item.get(k) for k in ("dX", "dY", "dZ")})
+                features.append(
+                    _observation_feature(
+                        a, b, kind=kind, source="observation", status="observed", visible=None,
+                        id=item.get("id"),
+                        **{"from": item.get("from"), "to": item.get("to"),
+                           "distance_m": float(((float(a["E"]) - float(b["E"])) ** 2
+                                                + (float(a["N"]) - float(b["N"])) ** 2) ** 0.5),
+                           "r_i": item.get("r_i"), "mdb": item.get("mdb"), "mdb_unit": item.get("mdb_unit"),
+                           **values},
+                    )
+                )
         for item in project.get("visibility", []):
             key = tuple(sorted((str(item.get("from")), str(item.get("to")))))
             if key in covered:
