@@ -159,7 +159,8 @@ def test_web_api_measured(tmp_path: Path):
     db = tmp_path / "demo_project.sqlite"
     shutil.copy2(DEMO_DB, db)
     for item in (DEMO_DB.parent).iterdir():  # DEM / registration resources resolved next to the DB
-        if item.suffix not in (".sqlite", ".db") and not (tmp_path / item.name).exists():
+        if (item.suffix not in (".sqlite", ".db") and not item.name.endswith(("-wal", "-shm"))
+                and not (tmp_path / item.name).exists()):
             (tmp_path / item.name).symlink_to(item)
     with TestClient(create_app(db, thesis_db=tmp_path / "t.sqlite")) as client:
         res = client.get("/api/adjust/measured", params={"scenario": "s13-base"})

@@ -31,3 +31,7 @@ data/sample/thesis_web.sqlite
 
 # 临时目录（截图脚本临时 SQLite、OCR 调试等）
 .tmp/
+
+# SQLite WAL side files of served projects
+*.sqlite-wal
+*.sqlite-shm

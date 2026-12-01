@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-fourth-') as temp:
     db = Path(temp)/'demo.sqlite'
     shutil.copy2(ROOT/'data/sample/demo_project.sqlite', db)
     for resource in (ROOT/'data/sample').iterdir():
-        if resource.suffix not in ('.sqlite', '.db'):
+        if resource.suffix not in ('.sqlite', '.db') and not resource.name.endswith(('-wal', '-shm')):
             (Path(temp)/resource.name).symlink_to(resource)
     env = dict(os.environ, CTRLNET_DB=str(db), CTRLNET_THESIS_DB=str(Path(temp)/'engineering.sqlite'))
     port = _free_port()
