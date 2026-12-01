@@ -605,25 +605,13 @@ def _ntv2_ellipsoid(meta: Mapping[str, Any], side: str) -> Optional[Tuple[float,
     return float(a), float(b)
 
 
-def _ground_shift_m(lat_deg: float, dlat_arcsec: float, dlon_arcsec: float, ell) -> float:
-    """Length of the grid shift on the ellipsoid: hypot(M dphi, N cos(phi) dlambda). For shifts of a few hundred
-    metres the omitted curvature terms are far below a millimetre."""
-    phi = math.radians(lat_deg)
-    e2 = ell.f * (2 - ell.f)
-    w = math.sqrt(1 - e2 * math.sin(phi) ** 2)
-    n_rad = ell.a / w
-    m_rad = ell.a * (1 - e2) / w ** 3
-    k = math.pi / (180 * 3600)
-    return math.hypot(m_rad * dlat_arcsec * k, n_rad * math.cos(phi) * dlon_arcsec * k)
-
-
 def transform_project_grid(path: Any, grid: Optional[HorizontalGridSet] = None, *, inverse: bool = False,
                            target_crs: Optional[str] = None, out_path: Any = None, dry_run: bool = False,
                            overwrite: bool = False) -> Dict[str, Any]:
     """Apply a horizontal grid shift to every point (heights unchanged: the shift is 2-D, as PROJ hgridshift) and
     re-map 3-D GNSS baselines through both end points. ``grid`` defaults to the grid stored in the project. Writes a new
     project unless ``dry_run``; the audit record goes to ``metadata.datum_transformations``."""
-    from .geodesy import get_ellipsoid
+    from .geodesy import get_ellipsoid, horizontal_shift_m
     from .helmert import geocentric_to_geodetic, geodetic_to_geocentric
     from .store import load_project, save_project
     from .tmcrs import tm_forward, tm_params
@@ -693,7 +681,7 @@ def transform_project_grid(path: Any, grid: Optional[HorizontalGridSet] = None, 
                      "E_new": e_t, "N_new": n_t,
                      "dE_m": None if p.get("E") is None or e_t is None else float(e_t) - float(p["E"]),
                      "dN_m": None if p.get("N") is None or n_t is None else float(n_t) - float(p["N"]), "dh_m": 0.0,
-                     "shift_m": _ground_shift_m(ll[0], d["dlat_arcsec"], d["dlon_arcsec"], src_ell)})
+                     "shift_m": horizontal_shift_m(ll[0], ll[1], d["lat"], d["lon"], src_ell)})
     if problems:
         raise GridShiftError("格网转换失败（未写入）：\n" + "\n".join(problems))
 

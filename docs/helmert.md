@@ -74,6 +74,12 @@ V_P 为旋转中心（Molodensky–Badekas 用；普通 Helmert 时 V_P = 0）�
 4. GNSS `gnss3d` 基线的 dX/dY/dZ 及其协方差一并旋转、缩放。
 5. 转换记录写入 `metadata.datum_transformations`（参数、方法、点数、最大位移），报告“1.1 坐标基准转换记录”中列出。
 
+预览和转换结果中的“水平位移”（逐点 `shift_m`、汇总 `max_horizontal_shift_m`）是源、目标经纬度之差在地面上的长度
+（`geodesy.horizontal_shift_m`：平均纬度处的子午圈 / 卯酉圈曲率半径，目标椭球），**不是** E/N 坐标差。
+`target_crs` 换了投影带或投影时，E/N 差还包含假东、中央子午线的变化（e2e：工程 EPSG:4547 → EPSG:32649，
+|ΔE| 达 307,629 m，水平位移仍为 57.331 m）。与 GeographicLib（pyproj Geod）比较：位移 ≤ 0.005°（约 550 m）的
+500 个随机点最大差 3.8×10⁻⁷ m，≤ 0.05° 时 0.4 mm。面板可填“目标 CRS”预览。
+
 ## 内置参数库（EPSG）
 
 `src/ctrlnet/helmert_library.json` 收录 17 个常用的三参数 / 七参数 / 时间相关 / Molodensky–Badekas 转换。

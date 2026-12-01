@@ -9,6 +9,7 @@ Validation sources:
 """
 from __future__ import annotations
 
+import math
 import json
 from pathlib import Path
 
@@ -360,3 +361,31 @@ def test_api_estimate_and_preview(tmp_path):
         assert len(p.json()["rows"]) == 3 and p.json()["dry_run"]
         assert client.post("/api/helmert/preview", json={"helmert": {"convention": "x"}}).status_code == 422
         assert client.post("/api/helmert/preview", json={}).status_code == 422
+
+
+def test_horizontal_shift_matches_geodesic():
+    from ctrlnet.geodesy import geodesic_inverse, horizontal_shift_m
+    rng = np.random.default_rng(20261201)
+    worst = 0.0
+    for _ in range(500):
+        lat, lon = rng.uniform(-80, 80), rng.uniform(-180, 180)
+        dlat, dlon = rng.uniform(-0.005, 0.005, 2)          # up to ~550 m: datum / grid shift size
+        lon2 = (lon + dlon + 180.0) % 360.0 - 180.0
+        ref = geodesic_inverse(lat, lon, lat + dlat, lon2, ellipsoid="GRS80").distance
+        worst = max(worst, abs(horizontal_shift_m(lat, lon, lat + dlat, lon2, "GRS80") - ref))
+    assert worst < 1e-6, worst
+    assert horizontal_shift_m(0.0, 179.9999, 0.0, -179.9999, "WGS84") == pytest.approx(22.26, abs=0.01)
+
+
+def test_preview_shift_independent_of_target_zone(tmp_path):
+    # EPSG:4547 (CM 114°) → EPSG:4546 (CM 111°): E differs by hundreds of km; the reported shift must not
+    path, _ = _project(tmp_path)
+    h = Helmert(-15.4, 120.2, 33.7, 1.8, -2.4, 3.1, -4.5, convention="cf")
+    same = transform_project(path, h, dry_run=True)
+    other = transform_project(path, h, dry_run=True, target_crs="EPSG:4546")
+    assert max(abs(r["dE_m"]) for r in other["rows"]) > 1e5
+    assert other["max_horizontal_shift_m"] == pytest.approx(same["max_horizontal_shift_m"], abs=1e-9)
+    for r in same["rows"]:
+        # same CRS: E/N shift = ground shift × point scale factor (k < 1.0002 here)
+        assert math.hypot(r["dE_m"], r["dN_m"]) == pytest.approx(r["shift_m"], abs=0.02)
+    assert 10 < same["max_horizontal_shift_m"] < 1000

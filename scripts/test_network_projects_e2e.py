@@ -310,6 +310,25 @@ def run_helmert_panel(page):
     page.locator('#helmert-block').screenshot(path=str(out / 'helmert-library-panel.png'))
     page.locator('#helmert-status').scroll_into_view_if_needed()
     page.locator('#helmert-status').screenshot(path=str(out / 'helmert-library-status.png'))
+    # same parameters with a target CRS in another projection/zone (UTM 49N, WGS 84): E/N jump by >100 km, the
+    # reported horizontal shift must not change, and the target-ellipsoid warning must go away
+    page.fill('#helmert-target-crs', 'EPSG:32649')
+    page.evaluate('window.ctrlnetHelmertPreview = null')
+    page.click('#helmert-library-apply')
+    page.wait_for_function('window.ctrlnetHelmertPreview')
+    utm_prev = page.evaluate('window.ctrlnetHelmertPreview')
+    assert utm_prev['record']['target_crs'] == 'EPSG:32649'
+    assert max(abs(r['dE_m']) for r in utm_prev['rows']) > 1e5, [r['dE_m'] for r in utm_prev['rows']]
+    assert abs(utm_prev['max_horizontal_shift_m'] - lib_prev['max_horizontal_shift_m']) < 1e-6
+    assert not any('目标 CRS' in w for w in utm_prev['warnings']) and any('目标 CRS' in w for w in lib_prev['warnings'])
+    utm_status = page.inner_text('#helmert-status')
+    assert '（EPSG:4547 → EPSG:32649）' in utm_status and f"{utm_prev['max_horizontal_shift_m']:.3f} m" in utm_status, utm_status
+    cells = page.eval_on_selector_all('#helmert-preview-rows tr', 'els => els.map(e => e.children[1].textContent)')
+    assert cells == [f"{r['shift_m']:.3f}" for r in utm_prev['rows']], cells
+    page.locator('#helmert-preview').scroll_into_view_if_needed()
+    page.locator('#helmert-preview').screenshot(path=str(out / 'helmert-target-zone-preview.png'))
+    page.locator('#helmert-status').screenshot(path=str(out / 'helmert-target-zone-status.png'))
+    page.fill('#helmert-target-crs', '')
     page.select_option('#helmert-library', '7790')
     assert page.is_visible('#helmert-library-epoch-label')
     page.fill('#helmert-library-epoch', '2026.0')
@@ -321,7 +340,10 @@ def run_helmert_panel(page):
     library = {'count': lib_count, 'info': lib_info, 'ordos_preview_warnings': lib_prev['warnings'],
                'ordos_preview_max_shift_m': lib_prev['max_horizontal_shift_m'],
                'itrf_7790_epoch_2026_max_shift_m': itrf_prev['max_horizontal_shift_m'],
-               'itrf_7790_warnings': itrf_prev['warnings']}
+               'itrf_7790_warnings': itrf_prev['warnings'],
+               'ordos_to_utm49_max_shift_m': utm_prev['max_horizontal_shift_m'],
+               'ordos_to_utm49_max_abs_dE_m': max(abs(r['dE_m']) for r in utm_prev['rows']),
+               'ordos_to_utm49_warnings': utm_prev['warnings']}
     return {'library': library, 'parameters': {k: p[k] for k in ('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds')}, 'sigma': est['sigma'],
             'true': dict(zip(('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds'), true.values.tolist())),
             'sigma0_mm': est['sigma0_mm'], 'dof': est['dof'], 'max_z': max(z),

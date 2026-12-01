@@ -149,6 +149,7 @@
           <label>内置参数库（EPSG） <select id="helmert-library"><option value="">— 由公共点估计 —</option></select></label>
           <label><input id="helmert-library-reverse" type="checkbox"> 反向</label>
           <label id="helmert-library-epoch-label" hidden>坐标历元 <input id="helmert-library-epoch" type="number" step="0.1" placeholder="如 2026.0" aria-label="坐标历元（时间相关参数）"></label>
+          <label>目标 CRS <input id="helmert-target-crs" type="text" placeholder="留空 = 工程 CRS，如 EPSG:32649" aria-label="预览的目标 CRS"></label>
           <button id="helmert-library-apply" class="btn" type="button" disabled>用库参数预览</button>
           <p id="helmert-library-info" class="measured-hint"></p>
           <button id="helmert-run" class="btn" type="button">估计参数</button>
@@ -163,7 +164,7 @@
           <p class="measured-links"><a id="helmert-md" download="helmert_report.md">下载报告（Markdown）</a> · <a id="helmert-json" download="helmert_parameters.json">下载参数（JSON）</a></p>
         </div>
         <div id="helmert-preview" hidden>
-          <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>ΔE/ΔN mm</th><th>Δh mm</th></tr></thead><tbody id="helmert-preview-rows"></tbody></table></div>
+          <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>水平位移 m</th><th>ΔE/ΔN mm</th><th>Δh mm</th></tr></thead><tbody id="helmert-preview-rows"></tbody></table></div>
         </div>
         <p class="measured-hint">参数按 EPSG/IOGP GN7-2 定义：平移 m、旋转 ″、尺度 ppm；写入新工程请用 <code>ctrlnet helmert project 工程.sqlite --params 参数.json --out 新工程.sqlite</code>。详见 docs/helmert.md。</p>
       </details>

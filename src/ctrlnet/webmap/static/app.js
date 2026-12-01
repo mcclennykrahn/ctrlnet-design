@@ -1602,20 +1602,21 @@
         status.className = "error"; status.textContent = "估计失败：" + err.message;
       } finally { run.disabled = false; }
     });
+    const helmertTarget = () => (document.getElementById("helmert-target-crs").value.trim() || null);
     apply.addEventListener("click", async () => {
       if (!last) return;
       apply.disabled = true;
       try {
-        const data = await post("/api/helmert/preview", {helmert: last.parameters, exact: last.exact_rotation});
+        const data = await post("/api/helmert/preview", {helmert: last.parameters, exact: last.exact_rotation, target_crs: helmertTarget()});
         const body = document.getElementById("helmert-preview-rows"); body.textContent = "";
         data.rows.forEach(r => {
           const tr = document.createElement("tr");
-          [r.name, fmt(r.dE_m * 1000, 1) + " / " + fmt(r.dN_m * 1000, 1), fmt(r.dh_m * 1000, 1)].forEach(t => {
+          [r.name, fmt(r.shift_m, 3), fmt(r.dE_m * 1000, 1) + " / " + fmt(r.dN_m * 1000, 1), fmt(r.dh_m * 1000, 1)].forEach(t => {
             const td = document.createElement("td"); td.textContent = t; tr.append(td); });
           body.append(tr);
         });
         document.getElementById("helmert-preview").hidden = false;
-        status.textContent += " 预览：" + data.rows.length + " 点，最大平面位移 " + fmt(data.max_horizontal_shift_m, 3) + " m（未写入工程）。" +
+        status.textContent += " 预览：" + data.rows.length + " 点，最大水平位移（地面）" + fmt(data.max_horizontal_shift_m, 3) + " m（未写入工程）。" +
           (data.warnings.length ? " ⚠ " + data.warnings.join("；") : "");
         window.ctrlnetHelmertPreview = data;
       } catch (err) {
@@ -1629,16 +1630,18 @@
     const libRev = document.getElementById("helmert-library-reverse");
     let library = [];
     const showPreview = (data, label) => {
+      label += data.record && data.record.target_crs && data.record.target_crs !== data.record.source_crs
+        ? "（" + data.record.source_crs + " → " + data.record.target_crs + "）" : "";
       const body = document.getElementById("helmert-preview-rows"); body.textContent = "";
       data.rows.forEach(r => {
         const tr = document.createElement("tr");
-        [r.name, fmt(r.dE_m * 1000, 1) + " / " + fmt(r.dN_m * 1000, 1), fmt(r.dh_m * 1000, 1)].forEach(t => {
+        [r.name, fmt(r.shift_m, 3), fmt(r.dE_m * 1000, 1) + " / " + fmt(r.dN_m * 1000, 1), fmt(r.dh_m * 1000, 1)].forEach(t => {
           const td = document.createElement("td"); td.textContent = t; tr.append(td); });
         body.append(tr);
       });
       document.getElementById("helmert-preview").hidden = false;
       status.className = "";
-      status.textContent = label + " 预览：" + data.rows.length + " 点，最大平面位移 " + fmt(data.max_horizontal_shift_m, 3) + " m（未写入工程）。" +
+      status.textContent = label + " 预览：" + data.rows.length + " 点，最大水平位移（地面）" + fmt(data.max_horizontal_shift_m, 3) + " m（未写入工程）。" +
         (data.warnings.length ? " ⚠ " + data.warnings.join("；") : "");
       window.ctrlnetHelmertPreview = data;
     };
@@ -1664,7 +1667,7 @@
       libBtn.addEventListener("click", async () => {
         libBtn.disabled = true;
         try {
-          const body = {epsg: libSel.value, reverse: libRev.checked};
+          const body = {epsg: libSel.value, reverse: libRev.checked, target_crs: helmertTarget()};
           const ep = document.getElementById("helmert-library-epoch").value;
           if (ep !== "") body.epoch = ep;
           const data = await post("/api/helmert/preview", body);

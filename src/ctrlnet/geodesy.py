@@ -456,3 +456,19 @@ __all__ = [
     "GeodesicPlaneComparison",
     "compare_geodesic_and_plane",
 ]
+
+
+def horizontal_shift_m(lat1: float, lon1: float, lat2: float, lon2: float, ellipsoid: Union[str, Ellipsoid] = "WGS84") -> float:
+    """Horizontal length on the ground of a coordinate shift (lat1, lon1) → (lat2, lon2), degrees.
+
+    Local radii of curvature at the mean latitude: hypot(M·Δφ, N·cos φ·Δλ), Δλ wrapped to ±180°. Used for datum and
+    grid-shift previews, where the E/N difference would also contain a change of projection or zone. For shifts of a few
+    hundred metres the omitted terms are below 10⁻⁶ m (checked against the geodesic in tests)."""
+    ell = get_ellipsoid(ellipsoid)
+    e2 = ell.f * (2.0 - ell.f)
+    phi = radians((lat1 + lat2) / 2.0)
+    w = sqrt(1.0 - e2 * sin(phi) ** 2)
+    n_rad = ell.a / w
+    m_rad = ell.a * (1.0 - e2) / w ** 3
+    dlon = (lon2 - lon1 + 180.0) % 360.0 - 180.0
+    return hypot(m_rad * radians(lat2 - lat1), n_rad * cos(phi) * radians(dlon))

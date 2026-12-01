@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from .exceptions import CtrlnetError
+from .geodesy import horizontal_shift_m
 from .helmert import (
     Helmert, HelmertError, estimate_transformation, geocentric_to_geodetic, geodetic_to_geocentric,
     snoop_transformation,
@@ -353,8 +354,8 @@ def transform_project(path: Any, helmert: Optional[Helmert] = None, *, out_path:
             else:
                 raise ValueError("无地心/经纬度坐标且工程 CRS 不是横轴墨卡托，无法转换")
             xt = fwd(xs)
+            lat_s, lon_s, _ = geocentric_to_geodetic(xs, src_ell)
             if entry is not None:
-                lat_s, lon_s, _ = geocentric_to_geodetic(xs, src_ell)
                 if not entry.contains(lat_s, lon_s):
                     outside.append(name)
             lat_t, lon_t, h_t = geocentric_to_geodetic(xt, dst_ell)
@@ -374,6 +375,8 @@ def transform_project(path: Any, helmert: Optional[Helmert] = None, *, out_path:
             rows.append({"name": name, "E": p.get("E"), "N": p.get("N"), "h": h, "E_new": e_t, "N_new": n_t, "h_new": h_t,
                          "dE_m": None if p.get("E") is None else e_t - float(p["E"]),
                          "dN_m": None if p.get("N") is None else n_t - float(p["N"]), "dh_m": h_t - float(h),
+                         "lat": lat_s, "lon": lon_s, "lat_new": lat_t, "lon_new": lon_t,
+                         "shift_m": horizontal_shift_m(lat_s, lon_s, lat_t, lon_t, dst_ell),
                          "X": float(xs[0]), "Y": float(xs[1]), "Z": float(xs[2]),
                          "X_new": float(xt[0]), "Y_new": float(xt[1]), "Z_new": float(xt[2])})
         except (ValueError, TypeError, HelmertError) as exc:
@@ -408,7 +411,9 @@ def transform_project(path: Any, helmert: Optional[Helmert] = None, *, out_path:
               "source_ellipsoid": _ell_name(src_ell), "target_ellipsoid": _ell_name(dst_ell), "points": len(new_points),
               "gnss3d_baselines": n_gnss, "source_project": str(path),
               "points_without_height": no_height, **({"library": library} if library else {})}
-    shifts = [math.hypot(r["dE_m"], r["dN_m"]) for r in rows if r["dE_m"] is not None]
+    # horizontal length of the change of geodetic position, not the E/N difference: with a target_crs in another
+    # zone / projection the E/N difference also holds the change of false easting and central meridian
+    shifts = [r["shift_m"] for r in rows]
     if outside:
         a = entry.data["area_of_use"]
         how = (f"EPSG 区域多边形 {a.get('extent_code')}" if entry.extent_polygon() is not None
