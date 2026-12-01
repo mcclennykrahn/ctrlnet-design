@@ -45,7 +45,7 @@ from .reliability import analyze_reliability
 
 SCHEMA_VERSION = "2.0"
 ENGINE_VERSION = __version__
-DESIGN_REVISION = 2  # design results carry a-priori error ellipses (older cached entries are recomputed)
+DESIGN_REVISION = 3  # design results carry a-priori error ellipses (older cached entries are recomputed)
 
 _SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -1480,7 +1480,7 @@ def _empty_planar_result(payload: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _planar_design_ellipses(result: Any, network: Any) -> Dict[str, Any]:
+def _planar_design_ellipses(result: Any, network: Any, confidence: Optional[float] = 0.95) -> Dict[str, Any]:
     """A-priori point and relative ellipses (σ0 = 1, χ² factors) from the design covariance, same routine as the
     measured adjustment (:func:`ctrlnet.ellipses.planar_ellipses`)."""
     import numpy as np
@@ -1503,7 +1503,8 @@ def _planar_design_ellipses(result: Any, network: Any) -> Dict[str, Any]:
                 pairs.append((ends[0], ends[1]))
     coords = {p.name: (float(p.E), float(p.N)) for p in result.network.points}
     ell = planar_ellipses([p.name for p in result.network.points], index, np.asarray(result.Cx, dtype=float), coords,
-                          pairs, dof=int(result.redundancy), posterior=False, confidence=0.95)
+                          pairs, dof=int(result.redundancy), posterior=False,
+                          confidence=float(confidence) if confidence else 0.95)
     ell["a_priori"] = True
     return ell
 
@@ -1533,7 +1534,7 @@ def _planar_result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
     result = solve(network, datum=datum_kind)
     precision = analyze_precision(result, confidence=confidence)
     reliability = analyze_reliability(result)
-    design_ellipses = _planar_design_ellipses(result, network)
+    design_ellipses = _planar_design_ellipses(result, network, confidence)
 
     model_ids: Dict[int, str] = {}
     for obs_model, record in zip(network.observations, enabled):

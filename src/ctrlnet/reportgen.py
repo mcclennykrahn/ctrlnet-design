@@ -539,6 +539,23 @@ def _build_suggestions(
     return suggestions
 
 
+def _confidence_arg(value: str) -> float:
+    import argparse
+    from .ellipses import parse_confidence
+    try:
+        return parse_confidence(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _design_k_text(confidence: Any) -> str:
+    """Design (a-priori) 2-D ellipse factor sentence at the report's confidence level."""
+    from .ellipses import conf_pct
+    c = float(confidence) if confidence else 0.95
+    a = 1.0 - c
+    return f"{conf_pct(c)}% 二维椭圆系数 `k=sqrt(-2ln{a:g})={math.sqrt(-2.0 * math.log(a)):.6f}`。"
+
+
 def _collect(
     project_path: Path | str,
     scenario: Optional[str],
@@ -612,7 +629,8 @@ def _collect(
     if not ((selected.get("summary") or {}).get("component_errors") or {}).get("planar"):
         # (a planar part without its own datum, e.g. oriented only through GNSS, has no design ellipses)
         _figure_network(project_path, selected_id, selected, options, network_path)
-        figures.append(("网图与 95% 误差椭圆", network_path))
+        from .ellipses import conf_pct
+        figures.append((f"网图与 {conf_pct(confidence)}% 误差椭圆", network_path))
 
     reliability_path = assets_dir / "design_reliability.png"
     try:
@@ -655,9 +673,9 @@ def _collect(
             hybrid_design_note = str(exc)
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta)
-    if measured_result is not None and measured_tolerance:
-        from .ellipses import apply_result_tolerance
-        measured_result = apply_result_tolerance(measured_result, measured_tolerance)
+    if measured_result is not None:  # ellipses at the report's confidence level, tolerance checked at that level
+        from .ellipses import apply_result_ellipse_options
+        measured_result = apply_result_ellipse_options(measured_result, confidence, measured_tolerance)
     if measured_result is not None:
         measured_path = assets_dir / "measured_statistics.png"
         try:
@@ -811,7 +829,7 @@ def _collect(
         except Exception:  # the figure is optional; the tables are still written
             ellipse_figure = None
     from .ellipse_report import design_sets as _design_sets, ellipse_svg as _ellipse_svg, report_coords as _report_coords
-    design_ellipse_sets = _design_sets(selected, hybrid_design, measured_tolerance)
+    design_ellipse_sets = _design_sets(selected, hybrid_design, measured_tolerance, confidence)
     design_figure, design_scale = None, 1.0
     if design_ellipse_sets:
         try:
@@ -823,6 +841,7 @@ def _collect(
         except Exception:  # optional figure
             design_figure = None
     return {
+        "confidence": float(confidence),
         "design_ellipse_sets": design_ellipse_sets,
         "design_ellipse_figure": design_figure,
         "design_ellipse_scale": design_scale,
@@ -1036,8 +1055,8 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         "固定点协方差为 0。"
     )
     lines.append(
-        f"- 置信水平：{_fmt(summary.get('confidence'), 3)}；"
-        f"95% 二维椭圆系数 `k=sqrt(-2ln0.05)={math.sqrt(5.991464547107979):.6f}`。"
+        f"- 置信水平：{_fmt(data.get('confidence') or summary.get('confidence'), 3)}；"
+        + _design_k_text(data.get("confidence") or summary.get("confidence"))
     )
     lines.append("")
 
@@ -1217,6 +1236,7 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         + (f" --measured-model hybrid --measured-zeta {data['measured'].get('zeta_model')}"
            if (data.get("measured") or {}).get("network_type") == "hybrid" else "")
         + _tolerance_arg(data.get("measured"))
+        + _repro_confidence(data)
     )
     lines.append("```")
     lines.append("")
@@ -1261,6 +1281,12 @@ def _component_design_lines(components: Mapping[str, Any]) -> List[str]:
                   f"多余观测 {gps['dof']}；最大三维中误差 {_fmt(gps.get('max_sigma_3d_mm'), 3)} mm。", "",
                   _md_table(["点", "角色", "σX/σY/σZ (mm)", "σE/σN/σU (mm)"], rows, ["---", "---", "---:", "---:"]), ""]
     return lines
+
+
+def _repro_confidence(data: Mapping[str, Any]) -> str:
+    from .ellipses import conf_pct
+    c = data.get("confidence") or ((data.get("selected") or {}).get("summary") or {}).get("confidence")
+    return f" --confidence {conf_pct(c)}" if c and abs(float(c) - 0.95) > 1e-12 else ""
 
 
 def _tolerance_arg(result: Optional[Mapping[str, Any]]) -> str:
@@ -1785,7 +1811,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("outputs/report"), help="输出目录")
     parser.add_argument("--scenario", default=None, help="方案 id 或名称（默认工程默认方案）")
     parser.add_argument("--title", default=None, help="报告标题")
-    parser.add_argument("--confidence", type=float, default=0.95, help="椭圆置信水平")
+    parser.add_argument("--confidence", type=_confidence_arg, default=0.95,
+                        help="设计精度与误差椭圆（设计先验 / 实测）的置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95")
     parser.add_argument("--no-docx", action="store_true", help="不调用 pandoc 生成 DOCX")
     parser.add_argument("--pdf", action="store_true", help="同时生成 PDF（封面、目录、页码；需要 Chrome/Chromium）")
     parser.add_argument("--basename", default="design_report", help="输出文件基名")
@@ -1795,7 +1822,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--measured-model", choices=("separate", "hybrid"), default="separate",
                         help="实测平差模型：separate（各网型分别，默认）/ hybrid（平面+水准+GNSS 联合）")
     parser.add_argument("--measured-tolerance", default=None,
-                        help="实测误差椭圆节的相对精度限差，如 20mm+50ppm（95%% 长半轴 ≤ c + ppm·D）")
+                        help="误差椭圆节的相对精度限差，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D，置信水平见 --confidence）")
     parser.add_argument("--measured-zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型")
     args = parser.parse_args(argv)

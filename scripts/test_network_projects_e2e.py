@@ -61,6 +61,71 @@ def run_hybrid(page, base):
     return page.evaluate('window.ctrlnetMeasured')
 
 
+def _ell_sets(data):
+    if data.get('network_type') == 'hybrid':
+        return [data['ellipses']]
+    top = [data['ellipses']] if data.get('ellipses') and ('planar' in (data.get('network_types') or ['planar'])
+                                                          or data.get('mode') == 'design') else []
+    return top + [c['ellipses'] for c in data.get('components') or [] if c.get('ellipses')]
+
+
+def check_confidence(page, kind):
+    """User-selected ellipse confidence (99 %): measured factors √(2F(0.01; 2, dof)) (χ² without redundancy),
+    √F(0.01; 1, dof) / √(3F(0.01; 3, dof)) for GNSS / hybrid, rescaled semi-axes, drawn size, labels, export header,
+    report link; a-priori factor √χ²(0.01; 2) = 3.0349 via the design button; then back to 95 %."""
+    from math import sqrt
+    from scipy.stats import chi2, f
+    page.select_option('#measured-confidence', '99')
+    page.evaluate('window.ctrlnetMeasured = null')
+    page.click('#measured-run')
+    page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+    data = page.evaluate('window.ctrlnetMeasured')
+    sets = _ell_sets(data)
+    assert sets, data.keys()
+    rec = {'measured': []}
+    for e in sets:
+        dof, post = e['dof'], e['posterior']
+        want = sqrt(2 * f.isf(0.01, 2, dof)) if post and dof >= 1 else sqrt(chi2.isf(0.01, 2))
+        assert e['confidence'] == 0.99 and abs(e['factor'] - want) < 1e-9, (e['factor'], want, dof)
+        if 'factor_3d' in e:
+            w1 = sqrt(f.isf(0.01, 1, dof)) if post and dof >= 1 else sqrt(chi2.isf(0.01, 1))
+            w3 = sqrt(3 * f.isf(0.01, 3, dof)) if post and dof >= 1 else sqrt(chi2.isf(0.01, 3))
+            assert abs(e['factor_1d'] - w1) < 1e-9 and abs(e['factor_3d'] - w3) < 1e-9, e
+        for r in e['points'] + e['relative']:
+            assert abs(r['a_conf_mm'] - r['a_mm'] * e['factor']) < 1e-9 * max(1.0, r['a_conf_mm'])
+        rec['measured'].append({'dof': dof, 'posterior': post, 'factor': e['factor'], 'method': e['method']})
+    info = page.evaluate('window.ctrlnetEllipses')
+    assert info['confidence'] == 0.99 and page.inner_text('#mell-level-conf') == '99%', info
+    first = sets[0]['points'][0]
+    far = page.evaluate("""(name) => { const pt = window.ctrlnetPointLatLngs()[name]; let far = 0, tip = '';
+        window.ctrlnetEllipseLayer.eachLayer(l => { const t = l.getTooltip().getContent(); if (!t.startsWith(name + ' ·')) return;
+          tip = t; l.getLatLngs()[0].forEach(c => { far = Math.max(far, Math.hypot(c.lat - pt.lat, c.lng - pt.lng)); }); });
+        return [far, tip]; }""", first['name'])
+    assert abs(far[0] - first['a_conf_mm'] / 1000 * info['scale']) < 1e-6 * max(1.0, far[0]) and '99% 椭圆' in far[1], far
+    href = page.get_attribute('#measured-ellipse-csv', 'href')
+    assert 'confidence=99' in href, href
+    csv = page.request.get('/'.join(page.url.split('/')[:3]) + href)
+    assert csv.ok and csv.text().split('\n')[0].split(',')[8] == 'a99_mm', csv.text()[:120]
+    assert 'confidence=99' in page.get_attribute('#report-html', 'href')
+    rec.update(first={'name': first['name'], 'a_mm': first['a_mm'], 'a99_mm': first['a_conf_mm'], 'drawn_m': far[0]},
+               scale=info['scale'])
+    page.locator('#map').screenshot(path=str(out / f'{kind}-ellipses-99-map.png'))
+    page.evaluate('window.ctrlnetMeasured = null')
+    page.click('#design-ellipse-run')
+    page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+    dsets = _ell_sets(page.evaluate('window.ctrlnetMeasured'))
+    assert dsets and all(abs(e['factor'] - sqrt(chi2.isf(0.01, 2))) < 1e-12 and e['confidence'] == 0.99 for e in dsets)
+    assert '最大 99% 长半轴' in page.inner_text('#measured-summary')
+    rec['design_factor'] = dsets[0]['factor']
+    page.select_option('#measured-confidence', '95')
+    page.evaluate('window.ctrlnetMeasured = null')
+    page.click('#measured-run')
+    page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+    assert all(e['confidence'] == 0.95 for e in _ell_sets(page.evaluate('window.ctrlnetMeasured')))
+    assert page.inner_text('#mell-level-conf') == '95%' and 'confidence=' not in page.get_attribute('#report-html', 'href')
+    return rec
+
+
 def check_design_ellipses(page, kind):
     """A-priori (design) ellipses via the panel button: σ0 = 1, χ² factor 2.4477 (95 %), drawn at true size × scale,
     design export links, a-priori tolerance check (fail at half the largest relative a95, pass at 20 mm + 50 ppm);
@@ -129,7 +194,7 @@ def check_ellipses(page, kind):
     n_pts, n_rel = sum(len(e['points']) for e in sets), sum(len(e['relative']) for e in sets)
     assert n_pts > 0 and not page.locator('#measured-ellipse-ctl').is_hidden()
     info = page.evaluate('window.ctrlnetEllipses')
-    assert info['points'] == n_pts and info['relative'] == n_rel and info['level'] == '95', (info, n_pts, n_rel)
+    assert info['points'] == n_pts and info['relative'] == n_rel and info['level'] == 'conf', (info, n_pts, n_rel)
     assert page.locator('path.mell-point').count() == n_pts and page.locator('path.mell-rel').count() == n_rel
     first = sets[0]['points'][0]
     geom = """([name, std]) => { const L0 = window.ctrlnetEllipseLayer; const pt = window.ctrlnetPointLatLngs()[name];
@@ -147,7 +212,7 @@ def check_ellipses(page, kind):
     assert page.evaluate('window.ctrlnetEllipses.scale') == 10 and '放大 10×' in page.inner_text('#mell-note')
     page.uncheck('#mell-rel')
     assert page.locator('path.mell-rel').count() == 0
-    page.check('#mell-rel'); page.select_option('#mell-scale', 'auto'); page.select_option('#mell-level', '95')
+    page.check('#mell-rel'); page.select_option('#mell-scale', 'auto'); page.select_option('#mell-level', 'conf')
     page.evaluate('window.ctrlnetFitEllipses()'); page.wait_for_timeout(400)
     page.locator('#map').screenshot(path=str(out / f'{kind}-ellipses-map.png'))
     rec = {'points': n_pts, 'relative': n_rel, 'auto_scale': scale,
@@ -238,6 +303,7 @@ def run_reduction(browser, temp):
         page.locator('#measured-panel').screenshot(path=str(out / 'reduction-measured-panel.png'))
         ellipses_planar = check_ellipses(page, 'planar')
         ellipses_planar['design'] = check_design_ellipses(page, 'planar')
+        ellipses_planar['confidence99'] = check_confidence(page, 'planar')
         helmert = run_helmert_panel(page)
         assert not errors, errors
         page.close()
@@ -615,7 +681,9 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             if kind == 'hybrid':  # header PDF button: real download through the browser
                 page.fill('#measured-tolerance', '5mm+0ppm')  # the report's ellipse section checks the panel tolerance
                 page.dispatch_event('#measured-tolerance', 'change')
+                page.select_option('#measured-confidence', '99')  # …at the panel's ellipse confidence level
                 href = page.get_attribute('#report-pdf', 'href')
+                assert 'confidence=99' in href, href
                 assert 'measured_model=hybrid' in href and 'measured_zeta=plane' in href, href
                 assert 'tolerance=5mm%2B0ppm' in href, href
                 with page.expect_download(timeout=180000) as dl:
@@ -661,6 +729,8 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                     md5 = flat.index('先验误差椭圆与相对精度')
                     dverdict = re.search(r'相对精度限差 5 mm \+ 0 ppm.*?检核 (\d+) 条.(全部通过|超限 (\d+) 条)', flat[md5:])
                     assert dverdict and flat.index(dverdict.group(0), md5) < m12.start(), 'a-priori verdict missing in §5'
+                    assert '（99% 长半轴' in verdict.group(0) and '（99% 长半轴' in dverdict.group(0), (verdict, dverdict)
+                    assert '99% 置信椭圆按验后' in flat and '99% 置信椭圆先验' in flat and '99% 二维椭圆系数' in flat
                     rec['pdf']['ellipses'] = {'section_page': ell_page, 'plot_page': plot_page, 'sec12': sec12,
                                               'sec13': sec13, 'verdict': verdict.group(0)}
                     rec['pdf']['design_ellipses'] = {'section_page': dsec_page, 'plot_page': dplot_page, 'sec5': sec5,
@@ -674,6 +744,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             if kind == 'hybrid':
                 page.fill('#measured-tolerance', '')
                 page.dispatch_event('#measured-tolerance', 'change')
+                page.select_option('#measured-confidence', '95')
             if kind == 'hybrid':  # geoid grid: upload a GTX through the panel, then zeta = grid
                 gtx = out / 'hybrid_plane_grid.gtx'
                 write_gtx(hyb_plane_grid(), gtx)
@@ -704,6 +775,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             if kind in ('gnss', 'mixed', 'hybrid'):
                 rec['ellipses'] = check_ellipses(page, kind)
                 rec['design_ellipses'] = check_design_ellipses(page, kind)
+                rec['confidence99'] = check_confidence(page, kind)
             page.locator('#measured-panel').screenshot(path=str(out / f'{kind}-measured-panel.png'))
             page.screenshot(path=str(out / f'{kind}-dashboard.png'), full_page=False)
             assert not errors, errors

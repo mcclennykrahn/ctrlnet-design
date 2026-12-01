@@ -185,23 +185,105 @@ def apply_tolerance(ell: Dict[str, Any], tolerance: Tuple[float, float]) -> Dict
     return ell
 
 
-def apply_result_tolerance(result: Dict[str, Any], spec: Any) -> Dict[str, Any]:
-    """Copy of an adjustment result with the relative tolerance check applied to every ellipse set
-    (planar / GNSS / hybrid, including the components of a mixed result)."""
+CONFIDENCE_CHOICES = (0.90, 0.95, 0.99)
+_POINT_CONF_KEYS = {"ellipse95_a_mm": ("ellipse{p}_a_mm", "a_conf_mm"), "ellipse95_b_mm": ("ellipse{p}_b_mm", "b_conf_mm"),
+                    "U95_mm": ("U{p}_mm", "U_conf_mm"), "h95_mm": ("h{p}_mm", "U_conf_mm")}
+
+
+def parse_confidence(spec: Any) -> float:
+    """``0.99`` / ``"99"`` / ``"99%"`` / ``"0.9"`` → probability in (0.5, 0.9999]; empty → 0.95 (default)."""
+    if spec is None or str(spec).strip() == "":
+        return 0.95
+    txt = str(spec).strip().rstrip("%").strip()
+    try:
+        v = float(txt)
+    except ValueError as exc:
+        raise ValueError(f"椭圆置信水平应为 90 / 95 / 99（或 0.9 / 0.95 / 0.99）：{spec!r}") from exc
+    if v > 1.0:
+        v /= 100.0
+    if not 0.5 < v <= 0.9999:
+        raise ValueError(f"椭圆置信水平须在 50%–99.99% 之间：{spec!r}")
+    return round(v, 6)
+
+
+def conf_pct(confidence: float) -> str:
+    """0.95 → ``"95"``, 0.999 → ``"99.9"`` (labels, column and layer names)."""
+    return f"{round(float(confidence) * 100.0, 4):g}"
+
+
+def rescale_confidence(ell: Dict[str, Any], confidence: float) -> Dict[str, Any]:
+    """Re-derive the confidence factors of an ellipse set (F a posteriori with its dof, χ² a priori; same rule as when
+    it was computed) and rescale every confidence quantity from the standard values (in place; returns ``ell``).
+    A tolerance verdict computed at the old level is dropped (apply the tolerance afterwards)."""
+    conf = parse_confidence(confidence)
+    dof, post = int(ell.get("dof") or 0), bool(ell.get("posterior"))
+    c2, m2 = confidence_factor(conf, dof, post)
+    ell.update(confidence=conf, factor=c2, method=m2)
+    c1 = c3 = None
+    if "factor_1d" in ell or "factor_3d" in ell:
+        c1, m1 = confidence_factor_k(conf, dof, post, 1)
+        c3, m3 = confidence_factor_k(conf, dof, post, 3)
+        ell.update(factor_1d=c1, method_1d=m1, factor_3d=c3, method_3d=m3)
+    for row in list(ell.get("points") or []) + list(ell.get("relative") or []):
+        row["a_conf_mm"], row["b_conf_mm"] = row["a_mm"] * c2, row["b_mm"] * c2
+        if c1 is not None and "sigma_U_mm" in row:
+            row["U_conf_mm"] = row["sigma_U_mm"] * c1
+        if c3 is not None and "axes3d_mm" in row:
+            row["axes3d_conf_mm"] = [v * c3 for v in row["axes3d_mm"]]
+        if "distance_m" in row:
+            d = float(row["distance_m"])
+            row["ppm"] = row["a_conf_mm"] / (d * 1e3) * 1e6 if d > 0 else None
+            row.pop("allowable_mm", None)
+            row.pop("passed", None)
+    ell.pop("tolerance", None)
+    return ell
+
+
+def _result_sets(out: Dict[str, Any]) -> List[Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]]:
+    """(ellipse set, point rows that mirror it) of a result: top level and every component (list or dict)."""
+    comps = out.get("components") or []
+    comps = list(comps.values()) if isinstance(comps, dict) else list(comps)
+    pairs = [(out.get("ellipses"), list(out.get("points") or []))]
+    pairs += [(c.get("ellipses"), list(c.get("points") or [])) for c in comps if isinstance(c, dict)]
+    return pairs
+
+
+def apply_result_ellipse_options(result: Dict[str, Any], confidence: Any = None, tolerance: Any = None) -> Dict[str, Any]:
+    """Copy of a result with every ellipse set at ``confidence`` (default 95 %) and the relative tolerance checked
+    at that level. Point-row mirrors (``ellipse95_a_mm`` … ``U95_mm`` / ``h95_mm``) are rescaled and renamed
+    (``ellipse99_a_mm`` …) when the level is not 95 %. Returns ``result`` itself when nothing changes."""
     import copy
 
-    tol = parse_tolerance(spec)
-    if tol is None:
-        return result
+    conf = parse_confidence(confidence)
+    tol = parse_tolerance(tolerance)
+    if tol is None and all(abs(float(ell.get("confidence", 0.95)) - conf) < 1e-12
+                           for ell, _rows in _result_sets(result) if ell):
+        return result  # already at the requested level, nothing to check
     out = copy.deepcopy(result)
-    comps = out.get("components") or []
-    comps = list(comps.values()) if isinstance(comps, dict) else list(comps)  # design results: dict by type
-    sets = [out.get("ellipses")] + [c.get("ellipses") for c in comps if isinstance(c, dict)]
-    for ell in sets:
-        if ell:
+    pct = conf_pct(conf)
+    for ell, rows in _result_sets(out):
+        if not ell:
+            continue
+        if abs(float(ell.get("confidence", 0.95)) - conf) > 1e-12:
+            rescale_confidence(ell, conf)
+            by_name = {e["name"]: e for e in ell.get("points") or []}
+            for row in rows:
+                e = by_name.get(row.get("name"))
+                for old, (new, src) in _POINT_CONF_KEYS.items():
+                    if old in row:
+                        val = row.pop(old)
+                        row[new.format(p=pct)] = e[src] if e is not None and src in e else val
+        if tol is not None:
             apply_tolerance(ell, tol)
     return out
 
 
-__all__ = ["f_critical_2", "confidence_factor", "confidence_factor_k", "ellipse", "outline", "planar_ellipses",
+def apply_result_tolerance(result: Dict[str, Any], spec: Any) -> Dict[str, Any]:
+    """Copy of an adjustment result with the relative tolerance check applied to every ellipse set
+    (planar / GNSS / hybrid, including the components of a mixed result)."""
+    return apply_result_ellipse_options(result, None, spec)
+
+
+__all__ = ["CONFIDENCE_CHOICES", "parse_confidence", "conf_pct", "rescale_confidence", "apply_result_ellipse_options",
+           "f_critical_2", "confidence_factor", "confidence_factor_k", "ellipse", "outline", "planar_ellipses",
            "enu_ellipses", "parse_tolerance", "apply_tolerance", "apply_result_tolerance"]

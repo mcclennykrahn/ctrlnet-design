@@ -88,7 +88,8 @@
         <label>稳健 <select id="measured-robust"><option value="none">无</option><option value="igg3">IGG-III</option><option value="huber">Huber</option></select></label>
         <label>模型 <select id="measured-model" title="分网：平面/水准/GNSS 各自平差；联合：同一组 E/N/h 未知数（需 UTM 或 CGCS2000 3° 带 CRS）"><option value="separate">分网</option><option value="hybrid">联合（平面+水准+GNSS）</option></select></label>
         <label>高程异常 <select id="measured-zeta" title="联合平差 H = h − ζ"><option value="none">ζ=0</option><option value="given">点给定 zeta_m</option><option value="constant">常数（估计）</option><option value="plane">平面（估计）</option><option value="grid">格网模型</option><option value="grid_offset">格网 + 常数（估计）</option></select></label>
-        <label title="相对误差椭圆限差：95% 长半轴 ≤ c + ppm·D，如 20mm+50ppm；留空不检核">相对限差 <input id="measured-tolerance" type="text" size="11" placeholder="20mm+50ppm" autocomplete="off"></label>
+        <label title="相对误差椭圆限差：置信长半轴 ≤ c + ppm·D，如 20mm+50ppm；留空不检核">相对限差 <input id="measured-tolerance" type="text" size="11" placeholder="20mm+50ppm" autocomplete="off"></label>
+        <label title="误差椭圆置信水平（实测按 F(α; k, dof)，设计先验按 χ²(α; k)）；限差按该水平的长半轴检核">置信 <select id="measured-confidence"><option value="90">90%</option><option value="95" selected>95%</option><option value="99">99%</option></select></label>
         <button id="measured-run" class="btn" type="button">运行实测平差</button>
         <button id="hybrid-design-run" class="btn btn-secondary" type="button" title="平面 + 水准 + GNSS 同一法方程的先验精度与可靠性；不需要观测值，用当前 ζ 模型">联合设计精度</button>
         <button id="design-ellipse-run" class="btn btn-secondary" type="button" title="设计（先验）误差椭圆：σ0 = 1、χ² 置信系数（95% 点位 2.4477），按上面的模型 / ζ / 相对限差；不需要观测值">设计（先验）椭圆</button>
@@ -181,7 +182,7 @@
         <dl id="measured-summary" class="measured-summary"></dl>
         <div class="measured-ellipse-ctl" id="measured-ellipse-ctl" hidden>
           <label><input type="checkbox" id="mell-show" checked> 地图显示误差椭圆</label>
-          <select id="mell-level" aria-label="椭圆置信水平"><option value="95">95%</option><option value="standard">标准（1σ）</option></select>
+          <select id="mell-level" aria-label="椭圆显示水平"><option value="conf" id="mell-level-conf">95%</option><option value="standard">标准（1σ）</option></select>
           <label><input type="checkbox" id="mell-rel" checked> 相对椭圆</label>
           <label>放大 <select id="mell-scale"><option value="auto">自动</option><option value="1">1×</option><option value="10">10×</option><option value="100">100×</option><option value="1000">1000×</option><option value="10000">10000×</option><option value="100000">100000×</option></select></label>
           <span id="mell-note" class="measured-hint"></span>

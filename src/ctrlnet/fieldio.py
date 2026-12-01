@@ -962,12 +962,13 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
     rows_by_id = {str(r.get("id")): r for r in payload.get("observations") or []}
     observations = list(result.get("observations") or [])
     if fmt == "csv":
+        pc = _pct([("planar", result.get("ellipses"))])
         header = ["name", "fixed", "E", "N", "dE_mm", "dN_mm", "sigma_E_mm", "sigma_N_mm", "cov_EN_mm2",
-                  "ellipse_a_mm", "ellipse_b_mm", "ellipse_t_deg", "ellipse95_a_mm", "ellipse95_b_mm"]
+                  "ellipse_a_mm", "ellipse_b_mm", "ellipse_t_deg", f"ellipse{pc}_a_mm", f"ellipse{pc}_b_mm"]
         return _csv([header] + [[p["name"], int(bool(p["fixed"])), p["E"], p["N"], p.get("dE_mm"), p.get("dN_mm"),
                                   p.get("sigma_E_mm"), p.get("sigma_N_mm"), p.get("cov_EN_mm2"), p.get("ellipse_a_mm"),
-                                  p.get("ellipse_b_mm"), p.get("ellipse_t_deg"), p.get("ellipse95_a_mm"),
-                                  p.get("ellipse95_b_mm")] for p in points]), "text/csv; charset=utf-8", "csv"
+                                  p.get("ellipse_b_mm"), p.get("ellipse_t_deg"), p.get(f"ellipse{pc}_a_mm"),
+                                  p.get(f"ellipse{pc}_b_mm")] for p in points]), "text/csv; charset=utf-8", "csv"
     if fmt == "ellipse-csv":
         return _ellipse_csv([("planar", result.get("ellipses"))]), "text/csv; charset=utf-8", "csv"
     if fmt == "obs-csv":
@@ -1008,14 +1009,22 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
     raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
 
 
+def _pct(sets: Sequence[Tuple[str, Optional[Mapping[str, Any]]]]) -> str:
+    """Confidence label of the exported ellipse sets ("95" by default; column / layer names follow it)."""
+    from .ellipses import conf_pct
+    conf = next((e.get("confidence") for _n, e in sets if e), None)
+    return conf_pct(conf if conf is not None else 0.95)
+
+
 _ELL_EXTRA = ("sigma_U_mm", "U_conf_mm", "axes3d_mm", "axes3d_conf_mm", "allowable_mm", "passed")
 
 
 def _ellipse_csv(sets: Sequence[Tuple[str, Optional[Mapping[str, Any]]]]) -> str:
     """Point + relative ellipses of one or more networks; vertical σ / 3-D ellipsoid axes when available,
     tolerance verdict when a relative tolerance was applied."""
-    header = ["type", "name", "from", "to", "distance_m", "a_mm", "b_mm", "t_deg", "a95_mm", "b95_mm", "ppm95",
-              "network", "sigma_U_mm", "U95_mm", "axes3d_mm", "axes3d95_mm", "allowable_mm", "passed"]
+    pc = _pct(sets)
+    header = ["type", "name", "from", "to", "distance_m", "a_mm", "b_mm", "t_deg", f"a{pc}_mm", f"b{pc}_mm", f"ppm{pc}",
+              "network", "sigma_U_mm", f"U{pc}_mm", "axes3d_mm", f"axes3d{pc}_mm", "allowable_mm", "passed"]
 
     def extra(e: Mapping[str, Any]) -> List[Any]:
         out: List[Any] = []
@@ -1043,7 +1052,7 @@ def _ellipse_features(ell: Optional[Mapping[str, Any]], coords: Mapping[str, Tup
         if e["name"] not in coords:
             continue
         E, N = coords[e["name"]]
-        for level, a, b in (("standard", e["a_mm"], e["b_mm"]), ("95", e["a_conf_mm"], e["b_conf_mm"])):
+        for level, a, b in (("standard", e["a_mm"], e["b_mm"]), (_pct([("", ell)]), e["a_conf_mm"], e["b_conf_mm"])):
             ring = outline(E, N, a / 1000.0, b / 1000.0, e["t_deg"])
             props: Dict[str, Any] = {"kind": "error_ellipse", "level": level, "name": e["name"], "a_mm": a,
                                      "b_mm": b, "t_deg": e["t_deg"]}
@@ -1228,9 +1237,10 @@ def _export_hybrid(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: s
     points = list(result.get("points") or [])
     coords = {str(p["name"]): (float(p["E"]), float(p["N"])) for p in points}
     if fmt == "csv":
+        pc = _pct([("hybrid", result.get("ellipses"))])
         cols = ["name", "fixed", "fixed_h", "fixed_3d", "E", "N", "sigma_E_mm", "sigma_N_mm", "H", "sigma_H_mm",
-                "h", "zeta_m", "X", "Y", "Z", "ellipse_a_mm", "ellipse_b_mm", "ellipse_t_deg", "ellipse95_a_mm",
-                "ellipse95_b_mm", "sigma_h_mm", "h95_mm"]
+                "h", "zeta_m", "X", "Y", "Z", "ellipse_a_mm", "ellipse_b_mm", "ellipse_t_deg", f"ellipse{pc}_a_mm",
+                f"ellipse{pc}_b_mm", "sigma_h_mm", f"h{pc}_mm"]
         data = [[(int(bool(p.get(c))) if c.startswith("fixed") else p.get(c)) for c in cols] for p in points]
         return _csv([cols] + data), "text/csv; charset=utf-8", "csv"
     ell = result.get("ellipses")
@@ -1341,8 +1351,10 @@ def _dxf(points, observations, rows_by_id, coords, ell=None) -> str:
     g(9, "$EXTMIN"); g(10, float(min(xs))); g(20, float(min(ys)))
     g(9, "$EXTMAX"); g(10, float(max(xs))); g(20, float(max(ys)))
     g(0, "ENDSEC")
-    g(0, "SECTION"); g(2, "TABLES"); g(0, "TABLE"); g(2, "LAYER"); g(70, len(_DXF_COLORS))
-    for name, color in _DXF_COLORS.items():
+    pc = _pct([("", ell)])  # confidence layers follow the level: ELLIPSE_95 / ELLIPSE_REL95 by default
+    colors = {(k.replace("95", pc) if k.startswith("ELLIPSE_") else k): v for k, v in _DXF_COLORS.items()}
+    g(0, "SECTION"); g(2, "TABLES"); g(0, "TABLE"); g(2, "LAYER"); g(70, len(colors))
+    for name, color in colors.items():
         g(0, "LAYER"); g(2, name); g(70, 0); g(62, color); g(6, "CONTINUOUS")
     g(0, "ENDTAB"); g(0, "ENDSEC")
     g(0, "SECTION"); g(2, "ENTITIES")
@@ -1373,12 +1385,12 @@ def _dxf(points, observations, rows_by_id, coords, ell=None) -> str:
                 continue
             E, N = coords[e["name"]]
             ring("ELLIPSE_STD", outline(E, N, e["a_mm"] / 1000.0, e["b_mm"] / 1000.0, e["t_deg"], scale))
-            ring("ELLIPSE_95", outline(E, N, e["a_conf_mm"] / 1000.0, e["b_conf_mm"] / 1000.0, e["t_deg"], scale))
+            ring(f"ELLIPSE_{pc}", outline(E, N, e["a_conf_mm"] / 1000.0, e["b_conf_mm"] / 1000.0, e["t_deg"], scale))
         for r in ell.get("relative") or []:
             if r["from"] not in coords or r["to"] not in coords:
                 continue
             (e1, n1), (e2, n2) = coords[r["from"]], coords[r["to"]]
-            ring("ELLIPSE_REL95", outline((e1 + e2) / 2, (n1 + n2) / 2, r["a_conf_mm"] / 1000.0, r["b_conf_mm"] / 1000.0,
+            ring(f"ELLIPSE_REL{pc}", outline((e1 + e2) / 2, (n1 + n2) / 2, r["a_conf_mm"] / 1000.0, r["b_conf_mm"] / 1000.0,
                                           r["t_deg"], scale))
         g(0, "TEXT"); g(8, "LABELS"); g(10, float(min(xs))); g(20, float(min(ys)) - 3 * height); g(30, 0.0)
         g(40, float(height)); g(1, _dxf_text(f"Error ellipses x{scale:g}: standard and {ell['confidence'] * 100:g}% "

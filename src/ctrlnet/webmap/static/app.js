@@ -889,6 +889,8 @@
     }
     const tol = document.getElementById("measured-tolerance");  // the report's ellipse section checks the same tolerance
     if (tol && tol.value.trim()) query += "&tolerance=" + encodeURIComponent(tol.value.trim());
+    const conf = document.getElementById("measured-confidence");  // …at the same ellipse confidence level
+    if (conf && conf.value !== "95") query += "&confidence=" + encodeURIComponent(conf.value);
     document.getElementById("report-html").href = "/api/report" + query + "&format=html";
     document.getElementById("report-md").href = "/api/report" + query + "&format=md";
     document.getElementById("report-docx").href = "/api/report" + query + "&format=docx";
@@ -1359,7 +1361,7 @@
     setupGeoid();
     setupGridshift();
     const run = document.getElementById("measured-run");
-    ["measured-model", "measured-zeta", "measured-tolerance"].forEach(id => {
+    ["measured-model", "measured-zeta", "measured-tolerance", "measured-confidence"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", updateReportLinks);
     });
@@ -1373,8 +1375,13 @@
         "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
         "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
         (document.getElementById("measured-tolerance").value.trim()
-          ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") + (extra || "");
+          ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") +
+        confQuery() + (extra || "");
     }
+    function confQuery() {
+      return "&confidence=" + encodeURIComponent(document.getElementById("measured-confidence").value);
+    }
+    const pctOf = e => String(Math.round(Number(e && e.confidence || 0.95) * 10000) / 100);
     // --- error ellipses of the measured result on the map (point + relative; standard / 95 %; exaggeration) ---
     let ellLayer = null;
     function ellipseSets(data) {
@@ -1404,7 +1411,10 @@
       const info = {points: 0, relative: 0, scale: null, level: document.getElementById("mell-level").value, failed: 0};
       window.ctrlnetEllipses = info;
       if (!data || !document.getElementById("mell-show").checked) return;
-      const sets = ellipseSets(data), ll = pointLatLngs(), conf = info.level === "95";
+      const sets = ellipseSets(data), ll = pointLatLngs(), conf = info.level === "conf";
+      const pct = sets.length ? pctOf(sets[0][1]) : "95";
+      info.confidence = sets.length ? sets[0][1].confidence : null;
+      document.getElementById("mell-level-conf").textContent = pct + "%";
       const names = Object.keys(ll);
       if (!sets.length || !names.length) return;
       let scale = document.getElementById("mell-scale").value;
@@ -1417,7 +1427,7 @@
       scale = Number(scale); info.scale = scale;
       ellLayer = L.layerGroup().addTo(map);
       window.ctrlnetEllipseLayer = ellLayer;
-      const lvl = (data.mode === "design" ? "先验 " : "") + (conf ? "95%" : "标准");
+      const lvl = (data.mode === "design" ? "先验 " : "") + (conf ? pct + "%" : "标准");
       sets.forEach(([net, e]) => {
         (e.points || []).forEach(p => {
           const c = ll[p.name]; if (!c) return;
@@ -1439,7 +1449,7 @@
             {pane: "ellipsePane", color: color, weight: 1.3, dashArray: "4 3", fillOpacity: 0.05,
               className: "mell-rel" + (r.passed === false ? " mell-fail" : "")})
             .bindTooltip(r.from + "–" + r.to + " · 相对 " + lvl + " a " + fmt(a, 1) + " mm，D " + fmt(r.distance_m, 1) + " m" +
-              (r.allowable_mm !== undefined ? "；限差 " + fmt(r.allowable_mm, 1) + " mm（95%）" + (r.passed ? "通过" : "超限") : ""))
+              (r.allowable_mm !== undefined ? "；限差 " + fmt(r.allowable_mm, 1) + " mm（" + pct + "%）" + (r.passed ? "通过" : "超限") : ""))
             .addTo(ellLayer);
           info.relative++;
         });
@@ -1457,7 +1467,7 @@
         const p = document.createElement("div");
         p.className = failed.length ? "fail" : "pass"; p.dataset.network = net;
         p.textContent = (sets.length > 1 ? net + "：" : "") + (data.mode === "design" ? "先验 " : "") + "相对限差 " + t.c_mm + " mm + " + t.ppm + " ppm（" +
-          Math.round(e.confidence * 100) + "% 长半轴），检核 " + n + " 条：" + (failed.length ? "超限 " + failed.length + " 条" : "全部通过");
+          pctOf(e) + "% 长半轴），检核 " + n + " 条：" + (failed.length ? "超限 " + failed.length + " 条" : "全部通过");
         box.append(p);
         if (failed.length) {
           const ul = document.createElement("ul");
@@ -1493,7 +1503,7 @@
       return "/api/design/ellipses?scenario=" + encodeURIComponent(state.selectedScenario) +
         "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
         "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
-        (tol ? "&tolerance=" + encodeURIComponent(tol) : "") + (extra || "");
+        (tol ? "&tolerance=" + encodeURIComponent(tol) : "") + confQuery() + (extra || "");
     }
     const designRun = document.getElementById("design-ellipse-run");
     designRun.addEventListener("click", async () => {
@@ -1515,7 +1525,7 @@
           row(dl, "置信系数", fmt(e.factor, 4) + "（" + e.method + "，σ0 = 1）" + (e.factor_3d ? "；1D " + fmt(e.factor_1d, 2) + " / 3D " + fmt(e.factor_3d, 4) : ""));
           row(dl, "椭圆", "点位 " + (e.points || []).length + "、相对 " + (e.relative || []).length + "；多余观测 " + e.dof);
           const big = (e.points || []).reduce((m, p) => (!m || p.a_conf_mm > m.a_conf_mm) ? p : m, null);
-          if (big) row(dl, "最大 95% 长半轴", big.name + " " + fmt(big.a_conf_mm, 2) + " mm");
+          if (big) row(dl, "最大 " + pctOf(e) + "% 长半轴", big.name + " " + fmt(big.a_conf_mm, 2) + " mm");
         });
         setSource("design");
         ["ellipse-csv", "geojson", "dxf"].forEach(f => { document.getElementById("measured-" + f).href = designQuery("&format=" + f); });

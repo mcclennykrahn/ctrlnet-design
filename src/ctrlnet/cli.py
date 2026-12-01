@@ -24,7 +24,9 @@ def adjust_main(argv=None):
                              "见 ctrlnet geoid）/ grid_offset（格网 + 待估常数）")
     parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "ellipse-csv", "geojson", "dxf"), default="json",
                         help="输出格式（md/csv/obs-csv 仅用于 --measured；设计模式下 ellipse-csv/geojson/dxf 导出先验误差椭圆）")
-    parser.add_argument("--tolerance", help="相对误差椭圆限差检核，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D；设计模式按先验 95%% χ² 椭圆）")
+    parser.add_argument("--tolerance", help="相对误差椭圆限差检核，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D；设计模式按先验 χ² 椭圆）")
+    parser.add_argument("--ellipse-confidence", default=None, metavar="P",
+                        help="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99；默认 95）。实测按 F(α; k, dof)，设计先验按 χ²(α; k)")
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
@@ -32,6 +34,11 @@ def adjust_main(argv=None):
     if args.format not in ("json", "md" if args.model == "hybrid" else "json") and not args.measured and not design_ell:
         parser.error(f"--format {args.format} 需要 --measured（联合设计 --model hybrid 可用 json / md；"
                      "设计模式可用 ellipse-csv / geojson / dxf 导出先验椭圆）")
+    from .ellipses import apply_result_ellipse_options, parse_confidence
+    try:
+        conf = parse_confidence(args.ellipse_confidence)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.tolerance and not args.measured:
         from .ellipses import parse_tolerance
         try:
@@ -41,7 +48,7 @@ def adjust_main(argv=None):
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
-        from .ellipses import apply_result_tolerance, parse_tolerance
+        from .ellipses import parse_tolerance
         if not 0.0 < args.alpha < 0.5:
             parser.error("--alpha 必须在 (0, 0.5) 内")
         try:
@@ -57,7 +64,7 @@ def adjust_main(argv=None):
         except AdjustmentError as exc:
             print(f"平差失败：{exc}", file=sys.stderr)
             return 2
-        result = apply_result_tolerance(result, args.tolerance)
+        result = apply_result_ellipse_options(result, conf, args.tolerance)
         if args.format in ("csv", "obs-csv", "ellipse-csv", "geojson", "dxf"):
             from .fieldio import export_measured
             from .store import load_project, snapshot
@@ -74,7 +81,7 @@ def adjust_main(argv=None):
         from .store import load_project, snapshot
         try:
             ell = design_ellipses(args.project, args.scenario, model=args.model, zeta=args.zeta,
-                                  tolerance=args.tolerance, force=args.force)
+                                  tolerance=args.tolerance, confidence=conf, force=args.force)
         except MeasuredDataError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -84,21 +91,20 @@ def adjust_main(argv=None):
         from .hybrid import hybrid_design_markdown
         from .measured import MeasuredDataError, run_hybrid_design
         try:
-            result = run_hybrid_design(args.project, args.scenario, zeta=args.zeta, force=args.force)
+            result = run_hybrid_design(args.project, args.scenario, zeta=args.zeta, confidence=conf, force=args.force)
         except MeasuredDataError as exc:
             print(str(exc), file=sys.stderr)
             return 2
         if args.format == "md":
             content = "\n".join(["# 联合设计精度（平面 + 水准 + GNSS 三维）", ""] + hybrid_design_markdown(result)) + "\n"
         else:
-            from .ellipses import apply_result_tolerance
-            result = apply_result_tolerance(result, args.tolerance)
+            result = apply_result_ellipse_options(result, conf, args.tolerance)
             content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     else:
-        from .ellipses import apply_result_tolerance
         from .store import get_or_compute_result
-        result = apply_result_tolerance(get_or_compute_result(args.project, args.scenario, force=args.force),
-                                        args.tolerance)
+        opts = None if abs(conf - 0.95) < 1e-12 else {"confidence": conf}  # planar design precision follows the level
+        result = apply_result_ellipse_options(get_or_compute_result(args.project, args.scenario, options=opts,
+                                                                    force=args.force), conf, args.tolerance)
         content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

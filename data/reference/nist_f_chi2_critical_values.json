@@ -1,0 +1,109 @@
+{
+ "source": "NIST/SEMATECH e-Handbook of Statistical Methods, \u00a71.3.6.7.3 (Upper critical values of the F distribution, one-sided 10/5/1 %) and \u00a71.3.6.7.4 (Critical values of the chi-square distribution, probability less than the critical value), https://www.itl.nist.gov/div898/handbook/eda/section3/eda3673.htm and eda3674.htm, fetched 2026-12-01; 3 decimals as published",
+ "F_upper": {
+  "description": "F[alpha][nu2] = [F(alpha;1,nu2), F(alpha;2,nu2), F(alpha;3,nu2)]",
+  "values": {
+   "0.05": {
+    "3": [
+     10.128,
+     9.552,
+     9.277
+    ],
+    "10": [
+     4.965,
+     4.103,
+     3.708
+    ],
+    "27": [
+     4.21,
+     3.354,
+     2.96
+    ],
+    "30": [
+     4.171,
+     3.316,
+     2.922
+    ],
+    "100": [
+     3.936,
+     3.087,
+     2.696
+    ]
+   },
+   "0.10": {
+    "3": [
+     5.538,
+     5.462,
+     5.391
+    ],
+    "10": [
+     3.285,
+     2.924,
+     2.728
+    ],
+    "27": [
+     2.901,
+     2.511,
+     2.299
+    ],
+    "30": [
+     2.881,
+     2.489,
+     2.276
+    ],
+    "100": [
+     2.756,
+     2.356,
+     2.139
+    ]
+   },
+   "0.01": {
+    "3": [
+     34.116,
+     30.816,
+     29.457
+    ],
+    "10": [
+     10.044,
+     7.559,
+     6.552
+    ],
+    "27": [
+     7.677,
+     5.488,
+     4.601
+    ],
+    "30": [
+     7.562,
+     5.39,
+     4.51
+    ],
+    "100": [
+     6.895,
+     4.824,
+     3.984
+    ]
+   }
+  }
+ },
+ "chi2": {
+  "description": "chi2[k][confidence] = chi-square quantile with k dof",
+  "values": {
+   "1": {
+    "0.90": 2.706,
+    "0.95": 3.841,
+    "0.99": 6.635
+   },
+   "2": {
+    "0.90": 4.605,
+    "0.95": 5.991,
+    "0.99": 9.21
+   },
+   "3": {
+    "0.90": 6.251,
+    "0.95": 7.815,
+    "0.99": 11.345
+   }
+  }
+ }
+}

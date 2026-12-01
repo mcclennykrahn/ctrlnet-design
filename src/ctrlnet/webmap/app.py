@@ -444,10 +444,12 @@ def create_app(
         measured_model: str = Query("separate", pattern="^(separate|hybrid)$", description="实测平差节的模型"),
         measured_zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差高程异常模型"),
         tolerance: Optional[str] = Query(None, max_length=40, description="误差椭圆节的相对精度限差，如 20mm+50ppm"),
+        confidence: Optional[str] = Query(None, max_length=8, description="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
-            content, media, filename = store.report_content(sid, format, measured_model, measured_zeta, tolerance)
+            content, media, filename = store.report_content(sid, format, measured_model, measured_zeta, tolerance,
+                                                            confidence)
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -491,19 +493,22 @@ def create_app(
         model: str = Query("separate", pattern="^(separate|hybrid)$", description="separate（各网型设计）| hybrid（联合设计）"),
         zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合设计高程异常模型"),
         format: str = Query("json", pattern="^(json|ellipse-csv|geojson|dxf)$"),
-        tolerance: Optional[str] = Query(None, max_length=40, description="相对精度限差，如 20mm+50ppm（先验 95% 长半轴 ≤ c + ppm·D）"),
+        tolerance: Optional[str] = Query(None, max_length=40, description="相对精度限差，如 20mm+50ppm（先验置信长半轴 ≤ c + ppm·D）"),
+        confidence: Optional[str] = Query(None, max_length=8, description="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95"),
     ) -> Response:
         from ..ellipse_report import design_ellipses
-        from ..ellipses import parse_tolerance
+        from ..ellipses import parse_confidence, parse_tolerance
         from ..measured import MeasuredDataError
         from ..exceptions import AdjustmentError
         sid = _scenario_or_404(scenario)
         try:
             parse_tolerance(tolerance)
+            parse_confidence(confidence)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
-            out = design_ellipses(store.project_path, sid, model=model, zeta=zeta, tolerance=tolerance)
+            out = design_ellipses(store.project_path, sid, model=model, zeta=zeta, tolerance=tolerance,
+                                  confidence=parse_confidence(confidence))
         except (MeasuredDataError, AdjustmentError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if format != "json":
@@ -529,13 +534,15 @@ def create_app(
         zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差的高程异常模型"),
         tolerance: Optional[str] = Query(None, max_length=40,
                                          description="相对误差椭圆限差，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D）"),
+        confidence: Optional[str] = Query(None, max_length=8, description="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95；验后按 F(α; k, dof)"),
     ) -> Response:
         from ..measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
-        from ..ellipses import apply_result_tolerance, parse_tolerance
+        from ..ellipses import apply_result_ellipse_options, parse_confidence, parse_tolerance
         from ..exceptions import AdjustmentError
         sid = _scenario_or_404(scenario)
         try:
             parse_tolerance(tolerance)
+            parse_confidence(confidence)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
@@ -545,7 +552,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:
             raise HTTPException(status_code=422, detail=f"平差失败：{exc}") from exc
-        result = apply_result_tolerance(result, tolerance)
+        result = apply_result_ellipse_options(result, confidence, tolerance)
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
         if format == "md":
             return Response(measured_report_markdown(result), media_type="text/markdown; charset=utf-8",

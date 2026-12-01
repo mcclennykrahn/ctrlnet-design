@@ -559,6 +559,7 @@ class ProjectStore:
     def report_content(
         self, scenario_id: Optional[str] = None, fmt: str = "html",
         measured_model: str = "separate", measured_zeta: str = "none", tolerance: Optional[str] = None,
+        confidence: Optional[str] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -576,7 +577,9 @@ class ProjectStore:
             tolerance = "%gmm+%gppm" % parse_tolerance(tolerance)  # ValueError → HTTP 400; canonical cache key
         else:
             tolerance = None
-        key = (sid, fmt, measured_model, measured_zeta, tolerance)
+        from ..ellipses import parse_confidence
+        conf = parse_confidence(confidence)  # ValueError → HTTP 400; canonical float in the cache key
+        key = (sid, fmt, measured_model, measured_zeta, tolerance, conf)
         with self._lock:
             if key in self._report_cache:
                 return self._report_cache[key]
@@ -596,7 +599,7 @@ class ProjectStore:
         if fmt == "html":
             text = render_html_report(self.project_path, scenario=sid, title=title,
                                       measured_model=measured_model, measured_zeta=measured_zeta,
-                                      measured_tolerance=tolerance)
+                                      measured_tolerance=tolerance, confidence=conf)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -612,6 +615,7 @@ class ProjectStore:
                     measured_model=measured_model,
                     measured_zeta=measured_zeta,
                     measured_tolerance=tolerance,
+                    confidence=conf,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):
