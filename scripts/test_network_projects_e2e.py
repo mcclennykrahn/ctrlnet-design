@@ -61,6 +61,67 @@ def run_hybrid(page, base):
     return page.evaluate('window.ctrlnetMeasured')
 
 
+def check_ellipses(page, kind):
+    """Measured error ellipses on the map: counts, true geometry × exaggeration, std/95 % toggle, manual scale,
+    and the panel's relative tolerance (fail at half the largest relative a95, pass with 20 mm + 50 ppm)."""
+    data = page.evaluate('window.ctrlnetMeasured')
+    if data.get('network_type') == 'hybrid':
+        sets = [data['ellipses']]
+    else:
+        sets = ([data['ellipses']] if 'planar' in (data.get('network_types') or ['planar']) and data.get('ellipses') else [])
+        sets += [c['ellipses'] for c in data.get('components') or [] if c.get('ellipses')]
+    n_pts, n_rel = sum(len(e['points']) for e in sets), sum(len(e['relative']) for e in sets)
+    assert n_pts > 0 and not page.locator('#measured-ellipse-ctl').is_hidden()
+    info = page.evaluate('window.ctrlnetEllipses')
+    assert info['points'] == n_pts and info['relative'] == n_rel and info['level'] == '95', (info, n_pts, n_rel)
+    assert page.locator('path.mell-point').count() == n_pts and page.locator('path.mell-rel').count() == n_rel
+    first = sets[0]['points'][0]
+    geom = """([name, std]) => { const L0 = window.ctrlnetEllipseLayer; const pt = window.ctrlnetPointLatLngs()[name];
+        let far = 0; L0.eachLayer(l => { const ll = l.getLatLngs()[0]; const tt = l.getTooltip().getContent();
+          if (!tt.startsWith(name + ' ·')) return;
+          ll.forEach(c => { far = Math.max(far, Math.hypot(c.lat - pt.lat, c.lng - pt.lng)); }); });
+        return far; }"""
+    scale = info['scale']
+    far95 = page.evaluate(geom, [first['name'], False])
+    assert abs(far95 - first['a_conf_mm'] / 1000 * scale) < 1e-6 * max(1.0, far95), (far95, first, scale)
+    page.select_option('#mell-level', 'standard')
+    far1 = page.evaluate(geom, [first['name'], True])
+    assert abs(far1 - first['a_mm'] / 1000 * scale) < 1e-6 * max(1.0, far1), (far1, first)
+    page.select_option('#mell-scale', '10')
+    assert page.evaluate('window.ctrlnetEllipses.scale') == 10 and '放大 10×' in page.inner_text('#mell-note')
+    page.uncheck('#mell-rel')
+    assert page.locator('path.mell-rel').count() == 0
+    page.check('#mell-rel'); page.select_option('#mell-scale', 'auto'); page.select_option('#mell-level', '95')
+    page.evaluate('window.ctrlnetFitEllipses()'); page.wait_for_timeout(400)
+    page.locator('#map').screenshot(path=str(out / f'{kind}-ellipses-map.png'))
+    rec = {'points': n_pts, 'relative': n_rel, 'auto_scale': scale,
+           'first': {'name': first['name'], 'a95_mm': first['a_conf_mm'], 'drawn_m': far95}}
+    tight = 0.5 * max(r['a_conf_mm'] for e in sets for r in e['relative'])  # half the largest relative a95: must fail
+    for spec, expect_fail in ((f'{tight:.4f}mm+0ppm', True), ('20mm+50ppm', False)):
+        page.fill('#measured-tolerance', spec)
+        page.evaluate('window.ctrlnetMeasured = null')
+        page.click('#measured-run')
+        page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+        box = page.locator('#measured-tolerance-result')
+        assert not box.is_hidden()
+        text = box.inner_text()
+        n_fail = page.locator('path.mell-fail').count()
+        assert ('超限' in text) == expect_fail and (n_fail > 0) == expect_fail, (spec, text, n_fail)
+        assert (page.locator('#measured-tolerance-result .fail').count() > 0) == expect_fail
+        rec[spec] = {'text': text.split('\n')[0], 'failed_drawn': n_fail}
+        if expect_fail:
+            page.locator('#measured-tolerance-result').screenshot(path=str(out / f'{kind}-tolerance-fail.png'))
+            page.evaluate('window.ctrlnetFitEllipses()'); page.wait_for_timeout(400)
+            page.locator('#map').screenshot(path=str(out / f'{kind}-tolerance-fail-map.png'))
+    assert 'tolerance=20mm%2B50ppm' in page.get_attribute('#measured-ellipse-csv', 'href')
+    page.fill('#measured-tolerance', '')
+    page.evaluate('window.ctrlnetMeasured = null')
+    page.click('#measured-run')
+    page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+    assert page.locator('#measured-tolerance-result').is_hidden()
+    return rec
+
+
 def run_reduction(browser, temp):
     from math import hypot
     from test_reduction import _network_files
@@ -119,6 +180,7 @@ def run_reduction(browser, temp):
         assert md.ok and '### 2.3 观测归算至投影面' in md.text() and '斜距+天顶距' in md.text()
         (out / 'reduction-report.md').write_text(md.text(), encoding='utf-8')
         page.locator('#measured-panel').screenshot(path=str(out / 'reduction-measured-panel.png'))
+        ellipses_planar = check_ellipses(page, 'planar')
         helmert = run_helmert_panel(page)
         assert not errors, errors
         page.close()
@@ -126,7 +188,7 @@ def run_reduction(browser, temp):
                 'reduction': {k: red[k] for k in ('crs', 'counts', 'line_scale_min', 'line_scale_max',
                                                   'max_distance_change_mm', 'max_angular_correction_arcsec')},
                 'zero_observation_notice': notice, 'status': status, 'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'],
-                'error_vs_true_grid_mm': err, 'page_errors': errors, 'helmert': helmert}
+                'error_vs_true_grid_mm': err, 'page_errors': errors, 'helmert': helmert, 'ellipses': ellipses_planar}
     finally:
         server.terminate()
         server.wait(timeout=20)
@@ -549,6 +611,8 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                                 'status': gstatus, 'dof': gd['dof'], 'sigma0_hat': gd['sigma0_hat'],
                                 'removed': gd['snooping']['removed']}
                 page.locator('#measured-panel').screenshot(path=str(out / 'hybrid-grid-measured-panel.png'))
+            if kind in ('gnss', 'mixed', 'hybrid'):
+                rec['ellipses'] = check_ellipses(page, kind)
             page.locator('#measured-panel').screenshot(path=str(out / f'{kind}-measured-panel.png'))
             page.screenshot(path=str(out / f'{kind}-dashboard.png'), full_page=False)
             assert not errors, errors

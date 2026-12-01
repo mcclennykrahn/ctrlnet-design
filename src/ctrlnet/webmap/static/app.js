@@ -408,6 +408,7 @@
     removeGroup("observations");
     removeGroup("ellipses");
     removeGroup("points");
+    if (window.ctrlnetClearEllipses) window.ctrlnetClearEllipses();  // measured ellipses belong to the previous scenario
     if (byId.observations) {
       state.groups.observations = makeObservationLayer(byId.observations.geojson);
     }
@@ -1368,8 +1369,113 @@
         "&test=" + encodeURIComponent(document.getElementById("measured-test").value) +
         "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) +
         "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
-        "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) + (extra || "");
+        "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
+        (document.getElementById("measured-tolerance").value.trim()
+          ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") + (extra || "");
     }
+    // --- error ellipses of the measured result on the map (point + relative; standard / 95 %; exaggeration) ---
+    let ellLayer = null;
+    function ellipseSets(data) {
+      if (data.network_type === "hybrid") return data.ellipses ? [["hybrid", data.ellipses]] : [];
+      const types = data.network_types || ["planar"];
+      const sets = types.includes("planar") && data.ellipses ? [["planar", data.ellipses]] : [];
+      (data.components || []).forEach(c => { if (c.ellipses) sets.push([c.network_type, c.ellipses]); });
+      return sets;
+    }
+    function pointLatLngs() {
+      const out = {};
+      const group = state.groups.points;
+      if (group) group.eachLayer(l => { if (l.feature && l.getLatLng) out[String(l.feature.properties.name)] = l.getLatLng(); });
+      return out;
+    }
+    function ring(E, N, a, b, tDeg, scale) {  // a, b in m; t azimuth of the major axis from north (clockwise)
+      const t = tDeg * Math.PI / 180, ue = Math.sin(t), un = Math.cos(t), ve = Math.cos(t), vn = -Math.sin(t), pts = [];
+      for (let k = 0; k < 72; k++) {
+        const th = 2 * Math.PI * k / 72, x = a * scale * Math.cos(th), y = b * scale * Math.sin(th);
+        pts.push([N + x * un + y * vn, E + x * ue + y * ve]);
+      }
+      return pts;
+    }
+    function drawEllipses() {
+      if (ellLayer) { map.removeLayer(ellLayer); ellLayer = null; }
+      const data = window.ctrlnetMeasured;
+      const info = {points: 0, relative: 0, scale: null, level: document.getElementById("mell-level").value, failed: 0};
+      window.ctrlnetEllipses = info;
+      if (!data || !document.getElementById("mell-show").checked) return;
+      const sets = ellipseSets(data), ll = pointLatLngs(), conf = info.level === "95";
+      const names = Object.keys(ll);
+      if (!sets.length || !names.length) return;
+      let scale = document.getElementById("mell-scale").value;
+      if (scale === "auto") {
+        const lat = names.map(n => ll[n].lat), lng = names.map(n => ll[n].lng);
+        const extent = Math.max(Math.max(...lat) - Math.min(...lat), Math.max(...lng) - Math.min(...lng), 1);
+        const amax = Math.max(0, ...sets.flatMap(([, e]) => (e.points || []).map(p => p.a_conf_mm))) / 1000;
+        scale = amax > 0 ? Math.pow(10, Math.floor(Math.log10(0.1 * extent / amax))) : 1;
+      }
+      scale = Number(scale); info.scale = scale;
+      ellLayer = L.layerGroup().addTo(map);
+      window.ctrlnetEllipseLayer = ellLayer;
+      const lvl = conf ? "95%" : "标准";
+      sets.forEach(([net, e]) => {
+        (e.points || []).forEach(p => {
+          const c = ll[p.name]; if (!c) return;
+          const a = (conf ? p.a_conf_mm : p.a_mm), b = (conf ? p.b_conf_mm : p.b_mm);
+          L.polygon(ring(c.lng, c.lat, a / 1000, b / 1000, p.t_deg, scale), {pane: "ellipsePane", color: "#f472b6", weight: 1.6,
+            fillColor: "#f9a8d4", fillOpacity: 0.12, className: "mell-point"})
+            .bindTooltip(p.name + " · " + lvl + " 椭圆 a " + fmt(a, 1) + " / b " + fmt(b, 1) + " mm，t " + fmt(p.t_deg, 1) + "°" +
+              (p.sigma_U_mm !== undefined ? "；σU " + fmt(conf ? p.U_conf_mm : p.sigma_U_mm, 1) + " mm" : "") + "（×" + scale + "）")
+            .addTo(ellLayer);
+          info.points++;
+        });
+        if (!document.getElementById("mell-rel").checked) return;
+        (e.relative || []).forEach(r => {
+          const c1 = ll[r.from], c2 = ll[r.to]; if (!c1 || !c2) return;
+          const a = (conf ? r.a_conf_mm : r.a_mm), b = (conf ? r.b_conf_mm : r.b_mm);
+          const color = r.passed === undefined ? "#38bdf8" : (r.passed ? "#22c55e" : "#ef4444");
+          if (r.passed === false) info.failed++;
+          L.polygon(ring((c1.lng + c2.lng) / 2, (c1.lat + c2.lat) / 2, a / 1000, b / 1000, r.t_deg, scale),
+            {pane: "ellipsePane", color: color, weight: 1.3, dashArray: "4 3", fillOpacity: 0.05,
+              className: "mell-rel" + (r.passed === false ? " mell-fail" : "")})
+            .bindTooltip(r.from + "–" + r.to + " · 相对 " + lvl + " a " + fmt(a, 1) + " mm，D " + fmt(r.distance_m, 1) + " m" +
+              (r.allowable_mm !== undefined ? "；限差 " + fmt(r.allowable_mm, 1) + " mm（95%）" + (r.passed ? "通过" : "超限") : ""))
+            .addTo(ellLayer);
+          info.relative++;
+        });
+      });
+      document.getElementById("mell-note").textContent = "放大 " + scale + "×；点位 " + info.points + "、相对 " + info.relative +
+        "（" + lvl + "，相对椭圆画在边中点）";
+    }
+    function showTolerance(data) {
+      const box = document.getElementById("measured-tolerance-result");
+      box.textContent = ""; box.hidden = true;
+      const sets = ellipseSets(data).filter(([, e]) => e.tolerance);
+      if (!sets.length) return;
+      sets.forEach(([net, e]) => {
+        const t = e.tolerance, failed = t.failed || [], n = (e.relative || []).length;
+        const p = document.createElement("div");
+        p.className = failed.length ? "fail" : "pass"; p.dataset.network = net;
+        p.textContent = (sets.length > 1 ? net + "：" : "") + "相对限差 " + t.c_mm + " mm + " + t.ppm + " ppm（" +
+          Math.round(e.confidence * 100) + "% 长半轴），检核 " + n + " 条：" + (failed.length ? "超限 " + failed.length + " 条" : "全部通过");
+        box.append(p);
+        if (failed.length) {
+          const ul = document.createElement("ul");
+          (e.relative || []).filter(r => r.passed === false).forEach(r => {
+            const li = document.createElement("li");
+            li.textContent = r.from + "–" + r.to + "：" + fmt(r.a_conf_mm, 1) + " mm > " + fmt(r.allowable_mm, 1) + " mm（D " + fmt(r.distance_m, 0) + " m）";
+            ul.append(li);
+          });
+          box.append(ul);
+        }
+      });
+      box.hidden = false;
+    }
+    window.ctrlnetPointLatLngs = pointLatLngs;
+    window.ctrlnetFitEllipses = () => {  // view the whole network with its ellipses (used for screenshots)
+      map.closePopup();
+      if (ellLayer && ellLayer.getLayers().length) map.fitBounds(L.featureGroup(ellLayer.getLayers()).getBounds().pad(0.15));
+    };
+    window.ctrlnetClearEllipses = () => { if (ellLayer) { map.removeLayer(ellLayer); ellLayer = null; } };
+    ["mell-show", "mell-level", "mell-rel", "mell-scale"].forEach(id => document.getElementById(id).addEventListener("change", drawEllipses));
     function row(dl, key, value, cls) {
       const dt = document.createElement("dt"), dd = document.createElement("dd");
       dt.textContent = key; dd.textContent = value; if (cls) dd.className = cls;
@@ -1380,8 +1486,12 @@
       ["csv", "obs-csv", "geojson", "dxf"].forEach(f => { document.getElementById("measured-" + f).href = query("&format=" + f); });
       status.textContent = "实测平差完成（" + (types.map(t => labels[t] || t).join(" + ")) + "；" + (data.snooping.test === "w" ? "Baarda w" : "Pope τ") + "，临界值 " + fmt(data.snooping.critical_value, 2) + "）" +
         (data.sigma0_hat < 1e-6 && data.dof > 0 ? "\n注意：残差≈0，观测值与工程坐标完全一致，可能是设计值而非外业实测值。" : "");
+      document.getElementById("measured-ellipse-csv").href = query("&format=ellipse-csv");
       box.hidden = false;
       window.ctrlnetMeasured = data;
+      document.getElementById("measured-ellipse-ctl").hidden = !ellipseSets(data).length;
+      showTolerance(data);
+      drawEllipses();
     }
     function renderHybrid(data, dl, body, labels) {
       const h = document.createElement("dt"); h.className = "measured-section"; h.textContent = labels.hybrid; h.dataset.network = "hybrid";
@@ -1424,6 +1534,7 @@
     }
     run.addEventListener("click", async () => {
       run.disabled = true; box.hidden = true; status.className = ""; status.textContent = "正在平差…";
+      window.ctrlnetClearEllipses();
       try {
         const response = await fetch(query(), {headers: {Accept: "application/json"}});
         const data = await response.json();
