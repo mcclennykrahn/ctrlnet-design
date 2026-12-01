@@ -106,6 +106,8 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "import": "导入外业观测（CSV/JSON/GSI）", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
+    from . import __version__
+    parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
     for name, description in descriptions.items():
         subparsers.add_parser(name, help=description, add_help=False)

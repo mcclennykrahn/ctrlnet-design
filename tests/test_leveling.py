@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from math import cos, degrees, pi, radians, sin, sqrt, tan
+from typing import Any
 
 import numpy as np
 import pytest

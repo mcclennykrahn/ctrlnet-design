@@ -176,9 +176,17 @@ cd /workspace/ctrlnet-design
   `/api/project`、`/api/scenarios`、`/api/scenario/{id}`、`/api/layers` 方案切换、
   `/api/report` HTML/MD/DOCX、晕渲 PNG、通视/遮挡剖面、配准演示与叠加 PNG。
 
-预期结果：`334 passed, 1 skipped, 2 xfailed`（pyproj 未安装时跳过 PROJ 对照；
+预期结果（2026-12-01，Python 3.13）：`1339 passed, 3 skipped, 2 xfailed`（pyproj、ezdxf、pandoc 未安装时各跳过一项；
 两条 xfail 为论文 19/27 角算例的已知不可复现项；FastAPI TestClient 会提示
 一条 httpx 弃用警告，不影响结果）。
+
+### 持续集成
+
+工作流文件放在 `ci/github-actions-ci.yml`（推送用的 token 没有 `workflow` 权限，暂不能直接写入
+`.github/workflows/`；有权限的账号把它复制到 `.github/workflows/ci.yml` 即启用）。启用后在 push/PR 时运行：ruff（`E9,F63,F7,F82`，仅 `src`、`tests`）、
+Python 3.10–3.13 的 `pytest`（`pip install -e ".[test,webmap]"` + ezdxf，并检查测试未改动
+`data/sample/demo_project.sqlite`）、wheel 构建与干净安装冒烟（`ctrlnet --version`）。
+手动触发（`workflow_dispatch`，勾选 `e2e`）时额外运行 Chromium 端到端冒烟脚本。
 
 ## 4. 运行演示
 

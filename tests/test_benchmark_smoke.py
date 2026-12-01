@@ -3,6 +3,7 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 import numpy as np
@@ -20,7 +21,7 @@ def test_benchmark_smoke(tmp_path):
     output = tmp_path/'benchmark.md'
     start = time.perf_counter()
     process = subprocess.run(
-        [str(ROOT/'.venv/bin/python'), str(ROOT/'scripts/benchmark.py'), '--sizes', '8',
+        [sys.executable, str(ROOT/'scripts/benchmark.py'), '--sizes', '8',
          '--io-count', '2', '--output', str(output)],
         cwd=ROOT, capture_output=True, text=True, timeout=9,
     )
