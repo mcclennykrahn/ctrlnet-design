@@ -78,6 +78,23 @@
         <span class="swatch swatch-gcp"></span><span>配准控制点 / 检查点</span></label>
     </section>
 
+    <section class="panel-section measured-panel" id="measured-panel">
+      <div class="section-kicker">Measured adjustment</div>
+      <h2>实测平差 · 粗差探测</h2>
+      <p class="measured-hint">用方案中存储的观测值做最小二乘平差、χ² 整体检验与数据探测。</p>
+      <div class="measured-controls">
+        <label>检验 <select id="measured-test"><option value="w">Baarda w</option><option value="tau">Pope τ</option></select></label>
+        <label>稳健 <select id="measured-robust"><option value="none">无</option><option value="igg3">IGG-III</option><option value="huber">Huber</option></select></label>
+        <button id="measured-run" class="btn" type="button">运行实测平差</button>
+      </div>
+      <div id="measured-status" role="status" aria-live="polite"></div>
+      <div id="measured-result" hidden>
+        <dl id="measured-summary" class="measured-summary"></dl>
+        <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>观测</th><th>残差</th><th>统计量</th><th>状态</th></tr></thead><tbody id="measured-obs"></tbody></table></div>
+        <a id="measured-md" class="report-btn" href="#" download>下载实测平差报告（MD）</a>
+      </div>
+    </section>
+
     <section class="panel-section legend">
       <div class="section-kicker">Legend</div>
       <div class="legend-grid">

@@ -1065,6 +1065,56 @@
     };
   }
 
+  function setupMeasured() {
+    const run = document.getElementById("measured-run");
+    const status = document.getElementById("measured-status");
+    const box = document.getElementById("measured-result");
+    const fmt = (v, d) => (v === null || v === undefined || !Number.isFinite(Number(v))) ? "—" : Number(v).toFixed(d);
+    function query(extra) {
+      return "/api/adjust/measured?scenario=" + encodeURIComponent(state.selectedScenario) +
+        "&test=" + encodeURIComponent(document.getElementById("measured-test").value) +
+        "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) + (extra || "");
+    }
+    function row(dl, key, value, cls) {
+      const dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = key; dd.textContent = value; if (cls) dd.className = cls;
+      dl.append(dt, dd);
+    }
+    run.addEventListener("click", async () => {
+      run.disabled = true; box.hidden = true; status.className = ""; status.textContent = "正在平差…";
+      try {
+        const response = await fetch(query(), {headers: {Accept: "application/json"}});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+        const dl = document.getElementById("measured-summary"); dl.textContent = "";
+        const g0 = data.global_test_initial, g = data.global_test;
+        row(dl, "观测 / 参与", data.n_observations + " / " + data.n_active + "，多余观测 " + data.dof);
+        row(dl, "验后 σ̂0", fmt(data.sigma0_hat, 3) + "（先验 1）" + (data.converged ? "" : "，未收敛"));
+        row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
+        row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
+        row(dl, "剔除粗差", data.snooping.removed.length ? data.snooping.removed.join(", ") : "无", data.snooping.removed.length ? "fail" : "pass");
+        if (data.robust) row(dl, "稳健 " + data.robust.method, "淘汰 " + (data.robust.outliers.join(", ") || "无"));
+        const body = document.getElementById("measured-obs"); body.textContent = "";
+        data.observations.forEach(o => {
+          const tr = document.createElement("tr"); tr.className = o.status;
+          const stat = o.statistic !== undefined ? o.statistic : o.statistic_at_removal;
+          [o.id, o.residual === undefined ? "—" : fmt(o.residual, 2) + " " + o.unit, fmt(stat, 2),
+           {ok: "正常", removed: "已剔除", flagged: "超限"}[o.status] || o.status].forEach(text => {
+            const td = document.createElement("td"); td.textContent = text; tr.append(td);
+          });
+          body.append(tr);
+        });
+        document.getElementById("measured-md").href = query("&format=md");
+        status.textContent = "实测平差完成（" + (data.snooping.test === "w" ? "Baarda w" : "Pope τ") + "，临界值 " + fmt(data.snooping.critical_value, 2) + "）" +
+          (data.sigma0_hat < 1e-6 && data.dof > 0 ? "\n注意：残差≈0，观测值与工程坐标完全一致，可能是设计值而非外业实测值。" : "");
+        box.hidden = false;
+        window.ctrlnetMeasured = data;
+      } catch (err) {
+        status.className = "error"; status.textContent = "实测平差失败：" + err.message;
+      } finally { run.disabled = false; }
+    });
+  }
+
   async function boot() {
     try {
       const project = await getJSON("/api/project");
@@ -1082,6 +1132,7 @@
       bindButtons();
       await setupDashboardBasemaps();
       setupVersionList();
+      setupMeasured();
       updateReportLinks();
       await loadRegistration();
       document.getElementById("loading").classList.add("hidden");

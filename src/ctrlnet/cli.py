@@ -13,12 +13,35 @@ def adjust_main(argv=None):
     parser.add_argument("--scenario")
     parser.add_argument("--out", type=Path, help="JSON 输出路径；默认标准输出")
     parser.add_argument("--force", action="store_true", help="重新计算缓存")
+    parser.add_argument("--measured", action="store_true", help="用观测值做实测平差 + 整体检验 + 粗差探测（默认为设计精度）")
+    parser.add_argument("--test", choices=("w", "tau"), default="w", help="粗差探测统计量：Baarda w（默认）或 Pope τ")
+    parser.add_argument("--alpha", type=float, default=0.001, help="粗差探测显著性（默认 0.001，|w|>3.29）")
+    parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计")
+    parser.add_argument("--format", choices=("json", "md"), default="json", help="输出格式（md 仅用于 --measured）")
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
-    from .store import get_or_compute_result
-    result = get_or_compute_result(args.project, args.scenario, force=args.force)
-    content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+    if args.format == "md" and not args.measured:
+        parser.error("--format md 需要 --measured")
+    if args.measured:
+        from .exceptions import AdjustmentError
+        from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
+        if not 0.0 < args.alpha < 0.5:
+            parser.error("--alpha 必须在 (0, 0.5) 内")
+        try:
+            result = run_measured_adjustment(args.project, args.scenario, test=args.test, alpha=args.alpha,
+                                             robust=args.robust, force=args.force)
+        except MeasuredDataError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        except AdjustmentError as exc:
+            print(f"平差失败：{exc}", file=sys.stderr)
+            return 2
+        content = measured_report_markdown(result) if args.format == "md" else json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+    else:
+        from .store import get_or_compute_result
+        result = get_or_compute_result(args.project, args.scenario, force=args.force)
+        content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(content, encoding="utf-8")

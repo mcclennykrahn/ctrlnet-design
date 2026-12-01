@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from math import isfinite
 from pathlib import Path
@@ -448,6 +449,28 @@ def create_app(
                 "Cache-Control": "no-store",
             },
         )
+
+    @app.get("/api/adjust/measured", summary="实测平差：最小二乘 + χ² 整体检验 + 数据探测（可选稳健估计）")
+    def adjust_measured(
+        scenario: Optional[str] = Query(None, description="方案 id 或名称"),
+        test: str = Query("w", pattern="^(w|tau)$", description="w（Baarda）或 tau（Pope）"),
+        robust: str = Query("none", pattern="^(none|huber|igg3)$"),
+        alpha: float = Query(0.001, gt=0.0, lt=0.5, description="数据探测显著性"),
+        format: str = Query("json", pattern="^(json|md)$"),
+    ) -> Response:
+        from ..measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
+        from ..exceptions import AdjustmentError
+        sid = _scenario_or_404(scenario)
+        try:
+            result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust)
+        except MeasuredDataError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except AdjustmentError as exc:
+            raise HTTPException(status_code=422, detail=f"平差失败：{exc}") from exc
+        if format == "md":
+            return Response(measured_report_markdown(result), media_type="text/markdown; charset=utf-8",
+                            headers={"Content-Disposition": 'attachment; filename="measured_%s.md"' % re.sub(r"[^A-Za-z0-9_.-]", "_", sid), "Cache-Control": "no-store"})
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/report.md", summary="下载 Markdown 设计报告")
     def report_md(scenario: Optional[str] = Query(None)) -> Response:

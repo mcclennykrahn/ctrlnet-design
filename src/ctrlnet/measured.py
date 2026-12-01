@@ -1,0 +1,288 @@
+"""Measured-observation adjustment for SQLite projects (planar networks).
+
+Takes the field values stored on a project's observations (``value_m`` for distances,
+``value_rad``/``value_deg`` for angles and directions), runs a Gauss-Newton least-squares
+adjustment from the stored (approximate) coordinates with the project's datum, then the
+chi-square global model test and iterative data snooping (Baarda w or Pope tau), and
+optionally a robust IRLS estimate (Huber / IGG-III).  Engine: :mod:`ctrlnet.robust`.
+
+Conventions
+-----------
+* Angle value = azimuth(station->foresight) - azimuth(station->backsight), in [0, 2*pi).
+* Direction value = azimuth from station to target plus an unknown per-station
+  orientation (solved), so any zero reference is fine.
+* A priori sigma0 = 1 (observation sigmas from the project's stochastic model).
+* Global test at ``global_alpha`` (default 0.05); data snooping at ``alpha``
+  (default 0.001, i.e. Baarda's |w| > 3.29).
+* Coordinate standard deviations are given a priori (sigma0=1) and a posteriori
+  (scaled by the estimated sigma0).
+"""
+from __future__ import annotations
+
+from math import isfinite, radians
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+import numpy as np
+
+from .exceptions import CtrlnetError
+from .model import Angle, Direction, Distance
+from .robust import (
+    DEFAULT_ALPHA,
+    ObservationDataset,
+    SimulatedObservation,
+    _planar_truth,
+    _wrap_positive,
+    data_snooping,
+    global_model_test,
+    robust_estimate,
+)
+
+RHO_ARCSEC = 206264.80624709636
+MODE = "measured"
+SUPPORTED = ("distance", "angle", "direction")
+
+
+class MeasuredDataError(CtrlnetError, ValueError):
+    """Project observations cannot be adjusted as measured data (missing/unsupported values)."""
+
+
+def _value_of(row: Mapping[str, Any]) -> Optional[float]:
+    kind = str(row.get("type") or row.get("kind") or "").lower()
+    if kind == "distance":
+        raw = row.get("value_m", row.get("value"))
+        return None if raw is None else float(raw)
+    if kind in ("angle", "direction"):
+        if row.get("value_rad") is not None:
+            return float(row["value_rad"])
+        if row.get("value_deg") is not None:
+            return radians(float(row["value_deg"]))
+        return None
+    return None
+
+
+def build_measured_dataset(payload: Mapping[str, Any]) -> ObservationDataset:
+    """Turn a store snapshot payload into an ObservationDataset carrying the measured values."""
+    from .store import _build_network
+
+    points = [
+        {"name": item["id"], "E": float(item["e"]), "N": float(item["n"]),
+         "fixed": item.get("role") == "fixed", "sigma_E": item.get("sigma_e"), "sigma_N": item.get("sigma_n")}
+        for item in payload["points"]
+    ]
+    rows = [row for row in payload["observations"] if bool(row.get("enabled", True))]
+    problems: List[str] = []
+    for row in rows:
+        kind = str(row.get("type") or row.get("kind") or "").lower()
+        ident = str(row.get("id") or "?")
+        if kind not in SUPPORTED:
+            problems.append(f"{ident}: 观测类型 {kind!r} 暂不支持实测平差（支持 {', '.join(SUPPORTED)}）")
+            continue
+        value = _value_of(row)
+        if value is None:
+            problems.append(f"{ident}: 缺少观测值（{'value_m' if kind == 'distance' else 'value_rad/value_deg'}）")
+        elif not isfinite(value) or (kind == "distance" and value <= 0.0):
+            problems.append(f"{ident}: 观测值无效 {value!r}")
+    if not rows:
+        problems.append("方案没有启用的观测")
+    if problems:
+        raise MeasuredDataError("实测平差输入不完整：\n" + "\n".join(problems))
+
+    network, enabled = _build_network(points, rows)
+    records: List[SimulatedObservation] = []
+    row_no = 0
+    for i, (obs, row) in enumerate(zip(network.observations, enabled)):
+        approx, sigma, is_angle = _planar_truth(network, obs)  # sigma from the stochastic model
+        value = np.array([_value_of(row)], dtype=float)
+        if is_angle:
+            value = _wrap_positive(value)
+        records.append(SimulatedObservation(
+            index=i, observation=obs, label=str(row.get("id") or obs.label), kind=obs.kind,
+            values=value, truth=np.asarray(approx, dtype=float), sigma=np.asarray(sigma, dtype=float),
+            blunder=np.zeros(1), rows=(row_no,)))
+        row_no += 1
+    coords = {p.name: (float(p.E), float(p.N)) for p in network.points}
+    return ObservationDataset(network=network, records=records, kind="planar", true_coordinates=coords,
+                              metadata={"source": "measured", "noise": False})
+
+
+def _datum_of(payload: Mapping[str, Any]) -> str:
+    options = dict(payload.get("engine", {}).get("options") or {})
+    return str(options.get("datum") or payload.get("network", {}).get("datum", {}).get("kind") or "fixed")
+
+
+def _unit(obs: Any) -> tuple:
+    return ("mm", 1000.0) if isinstance(obs, Distance) else ("arcsec", RHO_ARCSEC)
+
+
+def adjust_measured_payload(
+    payload: Mapping[str, Any],
+    *,
+    test: str = "w",
+    alpha: float = DEFAULT_ALPHA,
+    global_alpha: float = 0.05,
+    robust: Optional[str] = None,
+    max_remove: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Run LS + global test + data snooping (+ optional robust) on a snapshot payload; JSON result."""
+    test = str(test).lower()
+    if test not in ("w", "tau"):
+        raise ValueError("test 只能是 'w' 或 'tau'")
+    if robust not in (None, "none", "huber", "igg3"):
+        raise ValueError("robust 只能是 none/huber/igg3")
+    dataset = build_measured_dataset(payload)
+    datum = _datum_of(payload)
+    approx = dict(dataset.true_coordinates)
+    snoop = data_snooping(dataset, test=test, alpha=alpha, datum=datum, approximate=approx, max_remove=max_remove)
+    initial, final = snoop.initial_estimate, snoop.final_estimate
+    g_initial = global_model_test(initial, alpha=global_alpha)
+    g_final = global_model_test(final, alpha=global_alpha)
+
+    first_round = snoop.rounds[0] if snoop.rounds else None
+    first_stats = first_round.by_label if first_round else {}
+    removed_round = {rnd.removed_label: rnd for rnd in snoop.rounds if rnd.removed_label}
+    final_residual = {label: final.residuals[[j for j, l in enumerate(final.row_labels) if l == label]]
+                      for label in final.active_labels}
+    redundancy = np.clip(np.diag(final.Qv @ final.P), 0.0, 1.0) if final.n_rows else np.zeros(0)
+    r_by_label = {label: float(redundancy[j]) for j, label in enumerate(final.row_labels)}
+    w_final = final.w_by_label if test == "w" else {
+        k: (v / final.sigma0_hat if final.sigma0_hat > 0 else float("inf")) for k, v in final.w_by_label.items()}
+    critical = float(snoop.rounds[-1].critical_value) if snoop.rounds else float("nan")
+
+    observations = []
+    for rec in dataset.records:
+        unit, scale = _unit(rec.observation)
+        removed = rec.label in removed_round
+        item: Dict[str, Any] = {
+            "id": rec.label, "kind": rec.kind, "label": rec.observation.label,
+            "value": float(rec.values[0]), "sigma": float(rec.sigma[0] * scale), "unit": unit,
+            "status": "removed" if removed else "ok",
+            "initial_statistic": float(first_stats.get(rec.label, float("nan"))),
+        }
+        if removed:
+            rnd = removed_round[rec.label]
+            item["removed_in_round"] = int(rnd.iteration)
+            item["statistic_at_removal"] = float(rnd.max_abs_statistic)
+        else:
+            item["residual"] = float(final_residual[rec.label][0] * scale)
+            item["statistic"] = float(w_final.get(rec.label, float("nan")))
+            item["redundancy"] = r_by_label.get(rec.label)
+            if isfinite(item["statistic"]) and isfinite(critical) and abs(item["statistic"]) > critical:
+                item["status"] = "flagged"  # still above critical (removal limit reached)
+        observations.append(item)
+
+    names = list(final.parameter_names)
+    sig_post = final.sigma0_hat if final.dof > 0 else 1.0
+    points = []
+    for p in dataset.network.points:
+        E, N = final.coordinates.get(p.name, (p.E, p.N))
+        row = {"name": p.name, "fixed": bool(p.fixed), "E": float(E), "N": float(N),
+               "dE_mm": float((E - p.E) * 1000.0), "dN_mm": float((N - p.N) * 1000.0)}
+        if f"E_{p.name}" in names and f"N_{p.name}" in names:
+            ie, in_ = names.index(f"E_{p.name}"), names.index(f"N_{p.name}")
+            row["sigma_E_mm_prior"] = float(np.sqrt(max(final.Cx[ie, ie], 0.0)) * 1000.0)
+            row["sigma_N_mm_prior"] = float(np.sqrt(max(final.Cx[in_, in_], 0.0)) * 1000.0)
+            row["sigma_E_mm"] = row["sigma_E_mm_prior"] * sig_post
+            row["sigma_N_mm"] = row["sigma_N_mm_prior"] * sig_post
+        points.append(row)
+
+    def _gt(g: Any) -> Dict[str, Any]:
+        return {"statistic": None if not isfinite(g.statistic) else float(g.statistic), "dof": int(g.dof),
+                "critical_value": None if not isfinite(g.critical_value) else float(g.critical_value),
+                "p_value": float(g.p_value), "alpha": float(g.alpha), "passed": bool(g.passed),
+                "sigma0_hat": float(g.sigma0_hat)}
+
+    result: Dict[str, Any] = {
+        "mode": MODE, "engine": "ctrlnet.robust gauss-newton LS", "datum": datum,
+        "n_observations": dataset.n_observations, "n_active": final.n_observations,
+        "n_unknowns": int(final.rank), "dof": int(final.dof),
+        "converged": bool(final.converged and initial.converged), "iterations": int(final.iterations),
+        "sigma0_prior": 1.0, "sigma0_hat": float(final.sigma0_hat),
+        "global_test_initial": _gt(g_initial), "global_test": _gt(g_final),
+        "snooping": {"test": test, "alpha": float(alpha), "critical_value": critical,
+                     "removed": list(snoop.removed_labels), "rounds": len(snoop.rounds),
+                     "stopped_by_limit": bool(snoop.rounds and snoop.rounds[-1].stopped_by_limit)},
+        "points": points, "observations": observations,
+    }
+    if robust and robust != "none":
+        rob = robust_estimate(dataset, method=robust, datum=datum, approximate=approx)
+        result["robust"] = {
+            "method": robust, "converged": bool(rob.converged), "sigma0_hat": float(rob.sigma0_hat),
+            "outliers": list(rob.outlier_labels), "suspected": list(rob.suspected_labels),
+            "weights": {label: float(w) for label, w in zip(rob.active_labels, rob.observation_weight_factors)},
+            "points": [{"name": n, "E": float(v[0]), "N": float(v[1])} for n, v in rob.coordinates.items()],
+        }
+    return _finite_or_none(result)
+
+
+def _finite_or_none(value: Any) -> Any:
+    """JSON-safe: NaN/inf (e.g. undefined statistics) become null; the store rejects NaN."""
+    if isinstance(value, float):
+        return value if isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _finite_or_none(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_or_none(v) for v in value]
+    return value
+
+
+def run_measured_adjustment(
+    path: Path | str,
+    scenario_id: Optional[str] = None,
+    *,
+    test: str = "w",
+    alpha: float = DEFAULT_ALPHA,
+    robust: Optional[str] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Adjust a project scenario's measured values; cached by input hash like design results."""
+    from .store import get_or_compute_result
+
+    options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none"}
+    return get_or_compute_result(
+        path, scenario_id, options=options, force=force,
+        compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust),
+    )
+
+
+def _fmt(value: Any, digits: int = 2) -> str:
+    if value is None:
+        return "—"
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return "—" if not isfinite(v) else f"{v:.{digits}f}"
+
+
+def measured_report_markdown(result: Mapping[str, Any], title: str = "实测平差报告") -> str:
+    """Plain Markdown report of a measured adjustment result (inputs, statistics, blunders, coordinates)."""
+    g0, g = result["global_test_initial"], result["global_test"]
+    sn = result["snooping"]
+    lines = [f"# {title}", "",
+             f"- 引擎：{result['engine']}；基准：{result['datum']}；收敛：{'是' if result['converged'] else '否'}（{result['iterations']} 次迭代）",
+             f"- 观测 {result['n_observations']}（参与 {result['n_active']}），未知数 {result['n_unknowns']}，多余观测 {result['dof']}",
+             f"- 先验 σ0 = 1，验后 σ̂0 = {_fmt(result['sigma0_hat'], 3)}", "",
+             "## 整体检验（χ²）", "",
+             "| 阶段 | 统计量 | 自由度 | 临界值 | p | 结论 |", "|---|---|---|---|---|---|",
+             f"| 剔除前 | {_fmt(g0['statistic'])} | {g0['dof']} | {_fmt(g0['critical_value'])} | {_fmt(g0['p_value'], 4)} | {'通过' if g0['passed'] else '拒绝'} |",
+             f"| 最终 | {_fmt(g['statistic'])} | {g['dof']} | {_fmt(g['critical_value'])} | {_fmt(g['p_value'], 4)} | {'通过' if g['passed'] else '拒绝'} |",
+             "", f"## 粗差探测（{'Baarda w' if sn['test'] == 'w' else 'Pope τ'}，α={sn['alpha']}，临界值 {_fmt(sn['critical_value'])}）", ""]
+    lines.append("剔除：" + (", ".join(sn["removed"]) if sn["removed"] else "无") + ("（达到剔除上限）" if sn["stopped_by_limit"] else ""))
+    lines += ["", "## 观测残差", "", "| 观测 | 类型 | 观测值 | σ | 残差 | 统计量 | r | 状态 |", "|---|---|---|---|---|---|---|---|"]
+    for o in result["observations"]:
+        value = _fmt(o["value"], 4) if o["unit"] == "mm" else _fmt(o["value"] * 180 / 3.141592653589793, 6) + "°"
+        stat = o.get("statistic", o.get("statistic_at_removal"))
+        lines.append(f"| {o['id']} | {o['kind']} | {value} | {_fmt(o['sigma'])} {o['unit']} | {_fmt(o.get('residual'))} | "
+                     f"{_fmt(stat)} | {_fmt(o.get('redundancy'), 3)} | {o['status']} |")
+    lines += ["", "## 平差坐标", "", "| 点 | 固定 | E (m) | N (m) | ΔE (mm) | ΔN (mm) | σE (mm) | σN (mm) |", "|---|---|---|---|---|---|---|---|"]
+    for p in result["points"]:
+        lines.append(f"| {p['name']} | {'是' if p['fixed'] else ''} | {p['E']:.4f} | {p['N']:.4f} | {_fmt(p['dE_mm'])} | {_fmt(p['dN_mm'])} | "
+                     f"{_fmt(p.get('sigma_E_mm'))} | {_fmt(p.get('sigma_N_mm'))} |")
+    if result.get("robust"):
+        rb = result["robust"]
+        lines += ["", f"## 稳健估计（{rb['method']}）", "", f"淘汰：{', '.join(rb['outliers']) or '无'}；可疑：{', '.join(rb['suspected']) or '无'}；σ̂0 = {_fmt(rb['sigma0_hat'], 3)}"]
+    if result["dof"] > 0 and result["sigma0_hat"] < 1e-6:
+        lines += ["", "> 注意：残差≈0，观测值与工程坐标完全一致，可能是由坐标反算的设计值而非外业实测值。"]
+    lines += ["", "ΔE/ΔN = 平差坐标 − 工程中存储的近似坐标；σ 为验后（乘 σ̂0）。"]
+    return "\n".join(lines) + "\n"
