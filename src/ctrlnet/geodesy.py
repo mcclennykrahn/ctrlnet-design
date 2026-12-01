@@ -48,6 +48,12 @@ ELLIPSOIDS: Dict[str, Ellipsoid] = {
     "CGCS2000": Ellipsoid("CGCS2000", 6378137.0, 1.0 / 298.257222101),
     "WGS84": Ellipsoid("WGS84", 6378137.0, 1.0 / 298.257223563),
     "GRS80": Ellipsoid("GRS80", 6378137.0, 1.0 / 298.257222101),
+    "INTL1924": Ellipsoid("INTL1924", 6378388.0, 1.0 / 297.0),        # International 1924 (ED50, La Canoa)
+    "KRASS": Ellipsoid("KRASS", 6378245.0, 1.0 / 298.3),              # Krassowsky 1940 (Beijing 1954)
+    "IAG75": Ellipsoid("IAG75", 6378140.0, 1.0 / 298.257),            # IAG 1975 (Xian 1980)
+    "BESSEL": Ellipsoid("BESSEL", 6377397.155, 1.0 / 299.1528128),    # Bessel 1841
+    "CLARKE1866": Ellipsoid("CLARKE1866", 6378206.4, 1.0 / 294.9786982138982),
+    "AIRY": Ellipsoid("AIRY", 6377563.396, 1.0 / 299.3249646),        # Airy 1830 (OSGB36)
 }
 
 
@@ -64,6 +70,13 @@ def get_ellipsoid(name: Union[str, Ellipsoid] = "CGCS2000") -> Ellipsoid:
         "CGC2000": "CGCS2000",
         "WGS-84": "WGS84",
         "WGS1984": "WGS84",
+        "INTERNATIONAL1924": "INTL1924",
+        "INTL": "INTL1924",
+        "HAYFORD": "INTL1924",
+        "KRASSOWSKY": "KRASS",
+        "KRASOVSKY": "KRASS",
+        "XIAN80": "IAG75",
+        "IAG1975": "IAG75",
     }
     if key.upper() in aliases:
         return ELLIPSOIDS[aliases[key.upper()]]

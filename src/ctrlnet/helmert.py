@@ -104,3 +104,439 @@ def estimate(src, dst, weights=None):
     factor = vt.T / singular / scales[:, None]
     covariance = sigma0_sq * (factor @ factor.T)
     return HelmertResult(params, covariance, residuals, sigma0_sq)
+
+
+# ===========================================================================
+# EPSG-style datum transformations (IOGP Guidance Note 7-2 §4.2)
+# ===========================================================================
+#
+# ``Helmert`` carries parameters the way they are published: translations in metres, rotations in arc-seconds,
+# scale difference dS in ppm, an explicit rotation convention (EPSG 1033 Position Vector / 1032 Coordinate Frame),
+# an optional pivot point (Molodensky–Badekas, EPSG 1061 / 1034) and optional rates + reference epoch
+# (time-dependent, EPSG 1053 / 1056).  ``rx = ry = rz = ds = 0`` is the 3-parameter geocentric translation
+# (EPSG 1031).  The forward model is GN7-2's  V_T = M·R·(V_S − V_P) + V_P + T,  M = 1 + dS, with either the
+# small-angle R (the EPSG definition) or the exact compounded rotation (X, then Y, then Z; ``exact=True``).
+# Reverse: ``method="exact"`` solves the model (V_S = R⁻¹(V_T − V_P − T)/M + V_P); ``"approximate"`` is the
+# EPSG convention of applying the forward formula with all parameter signs changed (round-trip error stated by
+# GN7-2 as usually < 2 cm); ``"transpose"`` is PROJ's inverse V_S = Rᵀ(V_T − V_P − T)/M + V_P (identical to
+# ``exact`` for the exact rotation; for the small-angle R it differs by O(r²), a few mm for 5″ rotations).
+
+from dataclasses import dataclass, field, replace  # noqa: E402
+from math import cos, radians, sin, sqrt, atan2, degrees, hypot  # noqa: E402
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple  # noqa: E402
+
+ARCSEC = np.pi / (180.0 * 3600.0)
+CONVENTIONS = ("position_vector", "coordinate_frame")
+_CONV_ALIASES = {"pv": "position_vector", "position_vector": "position_vector", "position-vector": "position_vector",
+                 "1033": "position_vector", "cf": "coordinate_frame", "coordinate_frame": "coordinate_frame",
+                 "coordinate-frame": "coordinate_frame", "1032": "coordinate_frame", "bursa-wolf": "coordinate_frame"}
+PARAM_NAMES = ("tx", "ty", "tz", "rx", "ry", "rz", "ds")
+PARAM_UNITS = ("m", "m", "m", "arcsec", "arcsec", "arcsec", "ppm")
+
+
+class HelmertError(ValueError):
+    """Invalid transformation parameters or common points."""
+
+
+def _convention(value: Any) -> str:
+    key = str(value or "position_vector").strip().lower()
+    if key not in _CONV_ALIASES:
+        raise HelmertError(f"未知旋转约定 {value!r}（position_vector / coordinate_frame）")
+    return _CONV_ALIASES[key]
+
+
+def rotation_matrix(rx: float, ry: float, rz: float, convention: str = "position_vector", *,
+                    exact: bool = False) -> np.ndarray:
+    """R of GN7-2 §4.2.1 for rotations in **radians** in the given convention.
+
+    Coordinate Frame exact = R_Z·R_Y·R_X with GN7-2's frame-rotation matrices (rotations about X, then Y, then Z);
+    Position Vector exact is its transpose for the same angles (r_PV = −r_CF).  Small-angle forms as GN7-2.
+    """
+    conv = _convention(convention)
+    if exact:
+        cx, sx, cy, sy, cz, sz = cos(rx), sin(rx), cos(ry), sin(ry), cos(rz), sin(rz)
+        r_cf = np.array([
+            [cy * cz, cx * sz + sx * sy * cz, sx * sz - cx * sy * cz],
+            [-cy * sz, cx * cz - sx * sy * sz, sx * cz + cx * sy * sz],
+            [sy, -sx * cy, cx * cy]])
+        return r_cf if conv == "coordinate_frame" else r_cf.T
+    r_pv = np.array([[1.0, -rz, ry], [rz, 1.0, -rx], [-ry, rx, 1.0]])
+    return r_pv if conv == "position_vector" else r_pv.T
+
+
+@dataclass(frozen=True)
+class Helmert:
+    tx: float = 0.0
+    ty: float = 0.0
+    tz: float = 0.0
+    rx: float = 0.0  # arc-seconds
+    ry: float = 0.0
+    rz: float = 0.0
+    ds: float = 0.0  # ppm
+    convention: str = "position_vector"
+    pivot: Optional[Tuple[float, float, float]] = None
+    rates: Optional[Tuple[float, ...]] = None  # d(tx..tz) m/yr, d(rx..rz) arcsec/yr, d(ds) ppm/yr
+    epoch: Optional[float] = None              # parameter reference epoch t0 (decimal year)
+    name: str = ""
+
+    def __post_init__(self) -> None:
+        values = [self.tx, self.ty, self.tz, self.rx, self.ry, self.rz, self.ds]
+        if not all(np.isfinite(float(v)) for v in values):
+            raise HelmertError("参数必须为有限数")
+        object.__setattr__(self, "convention", _convention(self.convention))
+        if self.pivot is not None:
+            pv = tuple(float(v) for v in self.pivot)
+            if len(pv) != 3 or not all(np.isfinite(pv)):
+                raise HelmertError("pivot 需为 3 个有限坐标（m）")
+            object.__setattr__(self, "pivot", pv)
+        if self.rates is not None:
+            rt = tuple(float(v) for v in self.rates)
+            if len(rt) != 7 or not all(np.isfinite(rt)):
+                raise HelmertError("rates 需为 7 个有限数（m/yr、″/yr、ppm/yr）")
+            if self.epoch is None:
+                raise HelmertError("给出参数变化率时需给出参考历元 epoch")
+            object.__setattr__(self, "rates", rt)
+        if abs(self.ds) > 1e5:
+            raise HelmertError("尺度差 dS 超出 ±1e5 ppm")
+
+    # ---- construction / export ------------------------------------------------
+    @property
+    def values(self) -> np.ndarray:
+        return np.array([self.tx, self.ty, self.tz, self.rx, self.ry, self.rz, self.ds], dtype=float)
+
+    @classmethod
+    def from_values(cls, values: Sequence[float], **kwargs: Any) -> "Helmert":
+        v = [float(x) for x in values]
+        if len(v) != 7:
+            raise HelmertError("需要 7 个参数 tx ty tz (m) rx ry rz (″) ds (ppm)")
+        return cls(*v, **kwargs)
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> "Helmert":
+        """Accepts ``tx…tz`` (m), ``rx…rz`` (″; or ``rx_rad``…), ``ds``/``s``/``ds_ppm`` (ppm), ``convention``,
+        ``pivot`` [x, y, z] or ``px/py/pz``, ``rates`` (7 values or ``dtx…dds`` keys) and ``epoch``."""
+        if not isinstance(data, Mapping):
+            raise HelmertError("参数需为对象")
+        d = {str(k).lower(): v for k, v in data.items()}
+
+        def num(*keys: str, default: float = 0.0, scale: float = 1.0) -> float:
+            for k in keys:
+                if d.get(k) not in (None, ""):
+                    return float(d[k]) * scale
+            return default
+        rot = []
+        for axis in ("x", "y", "z"):
+            if d.get(f"r{axis}_rad") not in (None, ""):
+                rot.append(float(d[f"r{axis}_rad"]) / ARCSEC)
+            else:
+                rot.append(num(f"r{axis}", f"r{axis}_arcsec"))
+        pivot = d.get("pivot")
+        if pivot is None and any(d.get(k) not in (None, "") for k in ("px", "py", "pz")):
+            pivot = [num("px"), num("py"), num("pz")]
+        rates = d.get("rates")
+        if rates is None and any(d.get(k) not in (None, "") for k in ("dtx", "dty", "dtz", "drx", "dry", "drz", "dds")):
+            rates = [num("dtx"), num("dty"), num("dtz"), num("drx"), num("dry"), num("drz"), num("dds")]
+        if isinstance(rates, Mapping):
+            rates = [float(rates.get(k, 0.0)) for k in ("dtx", "dty", "dtz", "drx", "dry", "drz", "dds")]
+        return cls(num("tx", "x"), num("ty", "y"), num("tz", "z"), rot[0], rot[1], rot[2],
+                   num("ds", "ds_ppm", "s", "scale_ppm"), convention=d.get("convention") or "position_vector",
+                   pivot=None if pivot is None else tuple(pivot), rates=None if rates is None else tuple(rates),
+                   epoch=None if d.get("epoch") in (None, "") else float(d["epoch"]), name=str(d.get("name") or ""))
+
+    def as_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {k: float(v) for k, v in zip(PARAM_NAMES, self.values)}
+        out.update({"convention": self.convention, "units": dict(zip(PARAM_NAMES, PARAM_UNITS)),
+                    "method": self.method_name})
+        if self.pivot is not None:
+            out["pivot"] = list(self.pivot)
+        if self.rates is not None:
+            out["rates"] = dict(zip(("dtx", "dty", "dtz", "drx", "dry", "drz", "dds"), self.rates))
+            out["epoch"] = self.epoch
+        if self.name:
+            out["name"] = self.name
+        return out
+
+    @property
+    def is_translation_only(self) -> bool:
+        return not any(self.values[3:]) and self.pivot is None and (self.rates is None or not any(self.rates[3:]))
+
+    @property
+    def method_name(self) -> str:
+        if self.is_translation_only and self.rates is None:
+            return "Geocentric translations (EPSG 1031)"
+        base = {"position_vector": ("Position Vector", 1033, 1061, 1053),
+                "coordinate_frame": ("Coordinate Frame", 1032, 1034, 1056)}[self.convention]
+        if self.pivot is not None:
+            return f"Molodensky-Badekas ({'PV' if base[0][0] == 'P' else 'CF'}, EPSG {base[2]})"
+        if self.rates is not None:
+            return f"Time-dependent {base[0]} (EPSG {base[3]})"
+        return f"{base[0]} (EPSG {base[1]})"
+
+    def to_convention(self, convention: str) -> "Helmert":
+        conv = _convention(convention)
+        if conv == self.convention:
+            return self
+        rates = None if self.rates is None else self.rates[:3] + tuple(-r for r in self.rates[3:6]) + self.rates[6:]
+        return replace(self, rx=-self.rx, ry=-self.ry, rz=-self.rz, convention=conv, rates=rates)
+
+    def at_epoch(self, epoch: Optional[float]) -> "Helmert":
+        """Time-adjusted parameters p' = p + ṗ (t − t0) (GN7-2 §4.2.5); unchanged when there are no rates."""
+        if self.rates is None:
+            return self
+        if epoch is None:
+            raise HelmertError("时间相关参数需要坐标历元 epoch")
+        dt = float(epoch) - float(self.epoch)
+        v = self.values + np.asarray(self.rates) * dt
+        return replace(self, tx=v[0], ty=v[1], tz=v[2], rx=v[3], ry=v[4], rz=v[5], ds=v[6], rates=None, epoch=None)
+
+    def negated(self) -> "Helmert":
+        """All parameter signs changed (rates too, pivot and reference epoch kept): the EPSG approximate reverse."""
+        rates = None if self.rates is None else tuple(-r for r in self.rates)
+        return replace(self, tx=-self.tx, ty=-self.ty, tz=-self.tz, rx=-self.rx, ry=-self.ry, rz=-self.rz,
+                       ds=-self.ds, rates=rates)
+
+    # ---- application -----------------------------------------------------------
+    def matrix(self, *, exact: bool = False) -> np.ndarray:
+        """M·R (3×3)."""
+        return (1.0 + self.ds * 1e-6) * rotation_matrix(self.rx * ARCSEC, self.ry * ARCSEC, self.rz * ARCSEC,
+                                                        self.convention, exact=exact)
+
+    def apply(self, points: Any, *, exact: bool = False, epoch: Optional[float] = None) -> np.ndarray:
+        """Forward transform of (n, 3) or (3,) geocentric coordinates (m)."""
+        h = self.at_epoch(epoch)
+        pts = np.asarray(points, dtype=float)
+        single = pts.ndim == 1
+        v = _points(pts.reshape(1, 3) if single else pts)
+        pivot = np.zeros(3) if h.pivot is None else np.asarray(h.pivot)
+        out = (v - pivot) @ h.matrix(exact=exact).T + pivot + np.array([h.tx, h.ty, h.tz])
+        return out[0] if single else out
+
+    def reverse(self, points: Any, *, method: str = "exact", exact: bool = False,
+                epoch: Optional[float] = None) -> np.ndarray:
+        """Target -> source.  ``method``: ``exact`` (solve the model) or ``approximate`` (EPSG sign reversal)."""
+        if method == "approximate":
+            return self.negated().apply(points, exact=exact, epoch=epoch)
+        if method in ("transpose", "proj"):
+            # PROJ's inverse of +proj=helmert: V_S = Rᵀ(V_T − V_P − T)/M + V_P (exact when R is orthonormal)
+            h = self.at_epoch(epoch)
+            pts = np.asarray(points, dtype=float)
+            single = pts.ndim == 1
+            v = _points(pts.reshape(1, 3) if single else pts)
+            pivot = np.zeros(3) if h.pivot is None else np.asarray(h.pivot)
+            m = 1.0 + h.ds * 1e-6
+            r = rotation_matrix(h.rx * ARCSEC, h.ry * ARCSEC, h.rz * ARCSEC, h.convention, exact=exact)
+            out = (v - pivot - np.array([h.tx, h.ty, h.tz])) @ r / m + pivot
+            return out[0] if single else out
+        if method != "exact":
+            raise HelmertError("method 只能是 exact、approximate 或 transpose")
+        h = self.at_epoch(epoch)
+        pts = np.asarray(points, dtype=float)
+        single = pts.ndim == 1
+        v = _points(pts.reshape(1, 3) if single else pts)
+        pivot = np.zeros(3) if h.pivot is None else np.asarray(h.pivot)
+        out = np.linalg.solve(h.matrix(exact=exact), (v - pivot - np.array([h.tx, h.ty, h.tz])).T).T + pivot
+        return out[0] if single else out
+
+    def apply_vectors(self, vectors: Any, *, exact: bool = False, epoch: Optional[float] = None) -> np.ndarray:
+        """Baseline / difference vectors: translations cancel, ΔV_T = M·R·ΔV_S."""
+        v = np.asarray(vectors, dtype=float)
+        return v @ self.at_epoch(epoch).matrix(exact=exact).T
+
+    def apply_covariance(self, cov: Any, *, exact: bool = False, epoch: Optional[float] = None) -> np.ndarray:
+        m = self.at_epoch(epoch).matrix(exact=exact)
+        return m @ np.asarray(cov, dtype=float) @ m.T
+
+    def proj_string(self, *, exact: bool = False) -> str:
+        """Equivalent PROJ pipeline step (for cross-checking with ``cs2cs`` / ``pyproj``)."""
+        if self.pivot is not None:
+            raise HelmertError("Molodensky–Badekas 请用 +proj=molobadekas")
+        s = (f"+proj=helmert +x={self.tx!r} +y={self.ty!r} +z={self.tz!r} +rx={self.rx!r} +ry={self.ry!r} "
+             f"+rz={self.rz!r} +s={self.ds!r} +convention={self.convention}")
+        if self.rates is not None:
+            r = self.rates
+            s += (f" +dx={r[0]!r} +dy={r[1]!r} +dz={r[2]!r} +drx={r[3]!r} +dry={r[4]!r} +drz={r[5]!r}"
+                  f" +ds={r[6]!r} +t_epoch={self.epoch!r}")
+        return s + (" +exact" if exact else "")
+
+
+# ---------------------------------------------------------------------------
+# geodetic <-> geocentric on any ellipsoid (GN7-2 §4.1.1)
+# ---------------------------------------------------------------------------
+def geodetic_to_geocentric(lat_deg: float, lon_deg: float, h: float, ellipsoid: Any = "WGS84") -> np.ndarray:
+    from .geodesy import get_ellipsoid
+    e = get_ellipsoid(ellipsoid)
+    p, lam = radians(lat_deg), radians(lon_deg)
+    n = e.a / sqrt(1.0 - e.e2 * sin(p) ** 2)
+    return np.array([(n + h) * cos(p) * cos(lam), (n + h) * cos(p) * sin(lam), (n * (1.0 - e.e2) + h) * sin(p)])
+
+
+def geocentric_to_geodetic(xyz: Any, ellipsoid: Any = "WGS84") -> Tuple[float, float, float]:
+    """Bowring start + Newton iteration on latitude; returns (lat°, lon°, h m)."""
+    from .geodesy import get_ellipsoid
+    e = get_ellipsoid(ellipsoid)
+    x, y, z = (float(v) for v in xyz)
+    lon = atan2(y, x)
+    p = hypot(x, y)
+    b = e.b
+    ep2 = (e.a ** 2 - b ** 2) / b ** 2
+    th = atan2(z * e.a, p * b)
+    lat = atan2(z + ep2 * b * sin(th) ** 3, p - e.e2 * e.a * cos(th) ** 3)
+    for _ in range(5):
+        n = e.a / sqrt(1.0 - e.e2 * sin(lat) ** 2)
+        h = p / cos(lat) - n if abs(cos(lat)) > 1e-12 else abs(z) - b
+        new = atan2(z, p * (1.0 - e.e2 * n / (n + h)))
+        if abs(new - lat) < 1e-15:
+            lat = new
+            break
+        lat = new
+    n = e.a / sqrt(1.0 - e.e2 * sin(lat) ** 2)
+    h = p / cos(lat) - n if abs(cos(lat)) > 1e-12 else abs(z) - b
+    return degrees(lat), degrees(lon), h
+
+
+def enu_rotation(lat_deg: float, lon_deg: float) -> np.ndarray:
+    p, lam = radians(lat_deg), radians(lon_deg)
+    return np.array([[-sin(lam), cos(lam), 0.0],
+                     [-sin(p) * cos(lam), -sin(p) * sin(lam), cos(p)],
+                     [cos(p) * cos(lam), cos(p) * sin(lam), sin(p)]])
+
+
+# ---------------------------------------------------------------------------
+# estimation from common points
+# ---------------------------------------------------------------------------
+@dataclass
+class HelmertEstimate:
+    helmert: Helmert
+    model: str
+    exact: bool
+    sigma: np.ndarray          # per estimated parameter, units of PARAM_UNITS
+    covariance: np.ndarray     # of estimated parameters (estimated order)
+    estimated: Tuple[str, ...]
+    residuals: np.ndarray      # (n, 3) dst − T(src), m
+    residuals_enu: Optional[np.ndarray]
+    sigma0: float
+    dof: int
+    iterations: int
+    names: List[str] = field(default_factory=list)
+
+    @property
+    def correlation(self) -> np.ndarray:
+        d = np.sqrt(np.diag(self.covariance))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            c = self.covariance / np.outer(d, d)
+        return np.nan_to_num(c)
+
+    def as_dict(self) -> Dict[str, Any]:
+        sig = dict(zip(self.estimated, (float(v) for v in self.sigma)))
+        rows = []
+        for i, v in enumerate(self.residuals):
+            row: Dict[str, Any] = {"name": self.names[i] if i < len(self.names) else str(i + 1),
+                                   "vx_mm": float(v[0] * 1000), "vy_mm": float(v[1] * 1000), "vz_mm": float(v[2] * 1000),
+                                   "v3d_mm": float(np.linalg.norm(v) * 1000)}
+            if self.residuals_enu is not None:
+                e = self.residuals_enu[i]
+                row.update({"ve_mm": float(e[0] * 1000), "vn_mm": float(e[1] * 1000), "vu_mm": float(e[2] * 1000)})
+            rows.append(row)
+        v3 = [r["v3d_mm"] for r in rows]
+        return {"model": self.model, "exact_rotation": self.exact, "parameters": self.helmert.as_dict(),
+                "sigma": sig, "estimated": list(self.estimated),
+                "correlation": self.correlation.round(6).tolist(), "sigma0_mm": self.sigma0 * 1000.0,
+                "dof": self.dof, "iterations": self.iterations, "n_points": len(self.residuals),
+                "rms_3d_mm": float(np.sqrt(np.mean(np.square(v3)))) if v3 else None,
+                "max_3d_mm": max(v3) if v3 else None, "residuals": rows}
+
+
+def _weights(weights: Any, n: int) -> np.ndarray:
+    if weights is None:
+        return np.ones(3 * n)
+    w = np.asarray(weights, dtype=float)
+    if w.shape == (n,):
+        w = np.repeat(w, 3)
+    elif w.shape == (n, 3):
+        w = w.ravel()
+    if w.shape != (3 * n,) or not np.all(np.isfinite(w)) or np.any(w <= 0):
+        raise HelmertError("weights 必须为正的有限每点或每分量权")
+    return w
+
+
+def estimate_transformation(src: Any, dst: Any, *, model: str = "7p", convention: str = "position_vector",
+                            exact: bool = False, pivot: Any = None, weights: Any = None,
+                            names: Optional[Sequence[str]] = None, enu_ellipsoid: Any = "WGS84",
+                            max_iter: int = 10) -> HelmertEstimate:
+    """Least-squares Helmert parameters from common points (source coordinates treated as error-free).
+
+    ``model``: ``"7p"`` (tx..ds) or ``"3p"`` (translations only).  ``pivot``: None, ``"centroid"`` (Molodensky–
+    Badekas with the source centroid as pivot; 7 parameters, much lower correlations) or explicit [x, y, z].
+    The non-linear model (M·R with small-angle or exact R) is solved by Gauss–Newton from zero; the parameter
+    covariance is σ0²(JᵀWJ)⁻¹, σ0² = vᵀWv / (3n − u).  Residuals are also given in local E/N/U (mm).
+    """
+    s, t = _points(src), _points(dst)
+    if s.shape != t.shape:
+        raise HelmertError("src 与 dst 点数必须相同")
+    n = len(s)
+    model = str(model).lower().replace("-", "")
+    if model in ("3", "3p", "translation", "1031"):
+        est = (0, 1, 2)
+        model = "3p"
+    elif model in ("7", "7p", "helmert"):
+        est = tuple(range(7))
+        model = "7p"
+    else:
+        raise HelmertError("model 只能是 7p 或 3p")
+    u = len(est)
+    need = 1 if model == "3p" else 3
+    if n < need:
+        raise HelmertError(f"{model} 至少需要 {need} 个公共点")
+    if pivot is not None and model == "3p":
+        raise HelmertError("三参数模型不使用 pivot")
+    piv = None
+    if isinstance(pivot, str):
+        if pivot != "centroid":
+            raise HelmertError("pivot 只能是 centroid 或 [x, y, z]")
+        piv = tuple(float(v) for v in s.mean(axis=0))
+    elif pivot is not None:
+        piv = tuple(float(v) for v in pivot)
+    w = _weights(weights, n)
+    conv = _convention(convention)
+    values = np.zeros(7)
+
+    def make(v: np.ndarray) -> Helmert:
+        return Helmert.from_values(v, convention=conv, pivot=piv)
+
+    steps = np.array([1e-3, 1e-3, 1e-3, 1e-3, 1e-3, 1e-3, 1e-3])
+    it = 0
+    sw = np.sqrt(w)
+    for it in range(1, max_iter + 1):
+        f0 = make(values).apply(s, exact=exact)
+        resid = (t - f0).ravel()
+        jac = np.zeros((3 * n, u))
+        for j, k in enumerate(est):
+            dv = np.zeros(7)
+            dv[k] = steps[k]
+            jac[:, j] = (make(values + dv).apply(s, exact=exact) - make(values - dv).apply(s, exact=exact)).ravel() / (2 * steps[k])
+        a = jac * sw[:, None]
+        scales = np.linalg.norm(a, axis=0)
+        if np.any(scales == 0):
+            raise HelmertError("公共点几何退化")
+        un, sv, vt = np.linalg.svd(a / scales, full_matrices=False)
+        if sv[-1] <= np.finfo(float).eps * max(a.shape) * sv[0] * 1e3:
+            raise HelmertError("公共点几何退化（共线或重合），无法估计七参数")
+        delta = (vt.T @ ((un.T @ (resid * sw)) / sv)) / scales
+        values[list(est)] += delta
+        if np.max(np.abs(delta)) < 1e-7:  # m, ″, ppm
+            break
+    final = make(values)
+    residuals = t - final.apply(s, exact=exact)
+    dof = 3 * n - u
+    vtpv = float(np.dot(residuals.ravel() ** 2, w))
+    sigma0 = sqrt(vtpv / dof) if dof > 0 else 0.0
+    factor = vt.T / sv / scales[:, None]
+    cov = (sigma0 ** 2 if dof > 0 else 1.0) * (factor @ factor.T)
+    enu = None
+    try:
+        enu = np.array([enu_rotation(*geocentric_to_geodetic(p, enu_ellipsoid)[:2]) @ v for p, v in zip(t, residuals)])
+    except Exception:  # pragma: no cover - degenerate coordinates (e.g. near the geocentre)
+        enu = None
+    return HelmertEstimate(final, model, bool(exact), np.sqrt(np.diag(cov)), cov,
+                           tuple(PARAM_NAMES[k] for k in est), residuals, enu, sigma0, dof, it,
+                           list(names) if names is not None else [])

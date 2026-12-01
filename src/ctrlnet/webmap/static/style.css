@@ -843,3 +843,7 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .measured-import .reduce-opts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .measured-import .reduce-opts[hidden] { display: none; }
 .measured-import .reduce-opts input[type=number] { width: 6em; }
+#helmert-text { width: 100%; box-sizing: border-box; font: 11px ui-monospace, monospace; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; }
+#helmert-status.error { color: #fca5a5; }
+#helmert-block select { max-width: 100%; }
+#helmert-block a { color: #7dd3fc; }

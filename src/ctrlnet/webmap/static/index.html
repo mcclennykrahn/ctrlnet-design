@@ -118,6 +118,29 @@
         </div>
         <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…。外业斜距可加 zenith,hi,ht 列（distance_type=slope），勾选“归算至投影面”后按 斜距→椭球面→线尺度比、方向加 t−T 改正（需 UTM / CGCS2000 3° / MGA 工程 CRS）。详见 docs/field_io.md、docs/grid_reduction.md。</p>
       </details>
+      <details class="measured-import" id="helmert-block">
+        <summary>坐标基准转换（七参数 / 三参数）</summary>
+        <div class="measured-controls">
+          <input id="helmert-file" type="file" accept=".csv,.txt,.tsv" aria-label="公共点文件">
+          <label>模型 <select id="helmert-model"><option value="7p">七参数（Helmert）</option><option value="3p">三参数（平移）</option></select></label>
+          <label>旋转约定 <select id="helmert-convention"><option value="position_vector">位置矢量 PV（EPSG 1033）</option><option value="coordinate_frame">坐标框架 CF / Bursa-Wolf（EPSG 1032）</option></select></label>
+          <label><input id="helmert-exact" type="checkbox"> 严密旋转矩阵</label>
+          <label><input id="helmert-pivot" type="checkbox"> 以重心为旋转中心（Molodensky–Badekas）</label>
+          <button id="helmert-run" class="btn" type="button">估计参数</button>
+          <button id="helmert-apply" class="btn" type="button" disabled>应用到本工程（预览）</button>
+        </div>
+        <textarea id="helmert-text" rows="4" spellcheck="false" aria-label="公共点 CSV" placeholder="name,xs,ys,zs,xt,yt,zt（地心坐标 m）或 name,lat_s,lon_s,h_s,lat_t,lon_t,h_t；可选 w / sigma_mm"></textarea>
+        <div id="helmert-status" role="status" aria-live="polite"></div>
+        <div id="helmert-result" hidden>
+          <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>参数</th><th>值</th><th>中误差</th></tr></thead><tbody id="helmert-params"></tbody></table></div>
+          <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>vE/vN/vU mm</th><th>|v| mm</th></tr></thead><tbody id="helmert-resid"></tbody></table></div>
+          <p class="measured-links"><a id="helmert-md" download="helmert_report.md">下载报告（Markdown）</a> · <a id="helmert-json" download="helmert_parameters.json">下载参数（JSON）</a></p>
+        </div>
+        <div id="helmert-preview" hidden>
+          <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>ΔE/ΔN mm</th><th>Δh mm</th></tr></thead><tbody id="helmert-preview-rows"></tbody></table></div>
+        </div>
+        <p class="measured-hint">参数按 EPSG/IOGP GN7-2 定义：平移 m、旋转 ″、尺度 ppm；写入新工程请用 <code>ctrlnet helmert project 工程.sqlite --params 参数.json --out 新工程.sqlite</code>。详见 docs/helmert.md。</p>
+      </details>
       <div id="measured-status" role="status" aria-live="polite"></div>
       <div id="hybrid-design-result" class="hybrid-design" hidden>
         <dl id="hybrid-design-summary" class="measured-summary"></dl>

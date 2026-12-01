@@ -1453,6 +1453,80 @@
     });
   }
 
+  function setupHelmert() {
+    const run = document.getElementById("helmert-run");
+    if (!run) return;
+    const apply = document.getElementById("helmert-apply");
+    const status = document.getElementById("helmert-status");
+    const text = document.getElementById("helmert-text");
+    const file = document.getElementById("helmert-file");
+    const fmt = (v, d) => (v === null || v === undefined) ? "—" : Number(v).toFixed(d);
+    let last = null;
+    file.addEventListener("change", async () => { if (file.files[0]) text.value = await file.files[0].text(); });
+    const post = async (url, body) => {
+      const response = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
+        body: JSON.stringify(body)});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+      return data;
+    };
+    run.addEventListener("click", async () => {
+      status.className = ""; status.textContent = "估计中…"; run.disabled = true;
+      try {
+        const data = await post("/api/helmert/estimate", {text: text.value, model: document.getElementById("helmert-model").value,
+          convention: document.getElementById("helmert-convention").value, exact: document.getElementById("helmert-exact").checked,
+          pivot: document.getElementById("helmert-pivot").checked ? "centroid" : null});
+        last = data;
+        const p = data.parameters, sig = data.sigma || {};
+        const digits = {m: 4, arcsec: 5, ppm: 5};
+        const body = document.getElementById("helmert-params"); body.textContent = "";
+        ["tx", "ty", "tz", "rx", "ry", "rz", "ds"].forEach(k => {
+          const tr = document.createElement("tr"); const u = p.units[k];
+          [k + " (" + (u === "arcsec" ? "″" : u) + ")", fmt(p[k], digits[u]), k in sig ? fmt(sig[k], digits[u]) : "—"].forEach(t => {
+            const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+          body.append(tr);
+        });
+        const rb = document.getElementById("helmert-resid"); rb.textContent = "";
+        data.residuals.forEach(r => {
+          const tr = document.createElement("tr");
+          [r.name, fmt(r.ve_mm, 1) + " / " + fmt(r.vn_mm, 1) + " / " + fmt(r.vu_mm, 1), fmt(r.v3d_mm, 1)].forEach(t => {
+            const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+          rb.append(tr);
+        });
+        document.getElementById("helmert-md").href = URL.createObjectURL(new Blob([data.markdown], {type: "text/markdown"}));
+        document.getElementById("helmert-json").href = URL.createObjectURL(new Blob([JSON.stringify({helmert: p}, null, 2)], {type: "application/json"}));
+        document.getElementById("helmert-result").hidden = false;
+        status.textContent = p.method + "：公共点 " + data.n_points + "，多余观测 " + data.dof + "，σ0 = " + fmt(data.sigma0_mm, 2) +
+          " mm，三维残差 RMS " + fmt(data.rms_3d_mm, 2) + " mm、最大 " + fmt(data.max_3d_mm, 2) + " mm。";
+        apply.disabled = false;
+        window.ctrlnetHelmert = data;
+      } catch (err) {
+        status.className = "error"; status.textContent = "估计失败：" + err.message;
+      } finally { run.disabled = false; }
+    });
+    apply.addEventListener("click", async () => {
+      if (!last) return;
+      apply.disabled = true;
+      try {
+        const data = await post("/api/helmert/preview", {helmert: last.parameters, exact: last.exact_rotation});
+        const body = document.getElementById("helmert-preview-rows"); body.textContent = "";
+        data.rows.forEach(r => {
+          const tr = document.createElement("tr");
+          [r.name, fmt(r.dE_m * 1000, 1) + " / " + fmt(r.dN_m * 1000, 1), fmt(r.dh_m * 1000, 1)].forEach(t => {
+            const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+          body.append(tr);
+        });
+        document.getElementById("helmert-preview").hidden = false;
+        status.textContent += " 预览：" + data.rows.length + " 点，最大平面位移 " + fmt(data.max_horizontal_shift_m, 3) + " m（未写入工程）。" +
+          (data.warnings.length ? " ⚠ " + data.warnings.join("；") : "");
+        window.ctrlnetHelmertPreview = data;
+      } catch (err) {
+        status.className = "error"; status.textContent = "预览失败：" + err.message;
+      } finally { apply.disabled = false; }
+    });
+    window.ctrlnetHelmertBound = true;
+  }
+
   async function boot() {
     try {
       const project = await getJSON("/api/project");
@@ -1471,6 +1545,7 @@
       await setupDashboardBasemaps();
       setupVersionList();
       setupMeasured();
+      setupHelmert();
       updateReportLinks();
       await loadRegistration();
       document.getElementById("loading").classList.add("hidden");

@@ -9,7 +9,9 @@ project (UTM 50N, seeded noise, +30 mm on levelling run L34) is run with the com
 the hybrid section, the height-anomaly rows, the grouped rows and the removed blunder are checked.
 A fifth project (CGCS2000 3° EPSG:4547, synthetic raw slope distances + zenith angles + directions at
 300–900 m) is imported through the panel with “归算至投影面” ticked; the measured panel must then reproduce
-the true grid coordinates (< 1 mm) and the Markdown report must carry the reduction section.
+the true grid coordinates (< 1 mm) and the Markdown report must carry the reduction section; on the same
+page the Helmert block estimates CF seven parameters from seeded common points (3 mm noise) and previews them
+on the project.
 """
 import json
 import re
@@ -108,16 +110,60 @@ def run_reduction(browser, temp):
         assert md.ok and '### 2.3 观测归算至投影面' in md.text() and '斜距+天顶距' in md.text()
         (out / 'reduction-report.md').write_text(md.text(), encoding='utf-8')
         page.locator('#measured-panel').screenshot(path=str(out / 'reduction-measured-panel.png'))
+        helmert = run_helmert_panel(page)
         assert not errors, errors
         page.close()
         return {'import': {k: imp[k] for k in ('imported', 'updated', 'added', 'version')},
                 'reduction': {k: red[k] for k in ('crs', 'counts', 'line_scale_min', 'line_scale_max',
                                                   'max_distance_change_mm', 'max_angular_correction_arcsec')},
                 'status': status, 'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'],
-                'error_vs_true_grid_mm': err, 'page_errors': errors}
+                'error_vs_true_grid_mm': err, 'page_errors': errors, 'helmert': helmert}
     finally:
         server.terminate()
         server.wait(timeout=20)
+
+
+def run_helmert_panel(page):
+    """Helmert block: seeded common points (CF parameters, 3 mm noise) -> estimate -> preview on the project."""
+    import numpy as np
+    from ctrlnet.helmert import Helmert, geodetic_to_geocentric
+
+    rng = np.random.default_rng(42)
+    true = Helmert(-12.5, 85.3, 40.2, 1.2, -0.8, 2.1, 3.4, convention='coordinate_frame')
+    src = np.array([geodetic_to_geocentric(lat, lon, h, 'CGCS2000') for lat, lon, h in
+                    ((23.0, 115.2, 50), (23.3, 115.6, 400), (22.9, 115.7, 120), (23.4, 115.1, 900), (23.15, 115.4, 300), (22.8, 115.3, 30))])
+    dst = true.apply(src) + rng.normal(0, 0.003, src.shape)
+    text = 'name,xs,ys,zs,xt,yt,zt\n' + ''.join(f'H{i + 1},{a[0]:.4f},{a[1]:.4f},{a[2]:.4f},{b[0]:.4f},{b[1]:.4f},{b[2]:.4f}\n'
+                                                  for i, (a, b) in enumerate(zip(src, dst)))
+    (out / 'helmert_common_points.csv').write_text(text, encoding='utf-8')
+    page.wait_for_function('window.ctrlnetHelmertBound')
+    page.click('#helmert-block summary')
+    page.fill('#helmert-text', text)
+    page.select_option('#helmert-convention', 'coordinate_frame')
+    page.evaluate('window.ctrlnetHelmert = null')
+    page.click('#helmert-run')
+    page.wait_for_function('window.ctrlnetHelmert')
+    est = page.evaluate('window.ctrlnetHelmert')
+    p = est['parameters']
+    assert p['method'] == 'Coordinate Frame (EPSG 1032)' and est['dof'] == 11, est['dof']
+    z = [abs(p[k] - v) / est['sigma'][k] for k, v in zip(('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds'), true.values)]
+    assert max(z) < 4 and 1.0 < est['sigma0_mm'] < 6.0, (z, est['sigma0_mm'])
+    rows = page.eval_on_selector_all('#helmert-params tr', 'els => els.map(e => [...e.children].map(c => c.textContent))')
+    assert len(rows) == 7 and rows[3][0] == 'rx (″)', rows
+    assert page.get_attribute('#helmert-md', 'href').startswith('blob:')
+    page.evaluate('window.ctrlnetHelmertPreview = null')
+    page.click('#helmert-apply')
+    page.wait_for_function('window.ctrlnetHelmertPreview')
+    prev = page.evaluate('window.ctrlnetHelmertPreview')
+    assert prev['dry_run'] and len(prev['rows']) == 4, prev
+    assert page.eval_on_selector_all('#helmert-preview-rows tr', 'els => els.length') == 4
+    status = page.inner_text('#helmert-status')
+    assert '未写入工程' in status, status
+    page.locator('#helmert-block').screenshot(path=str(out / 'helmert-panel.png'))
+    return {'parameters': {k: p[k] for k in ('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds')}, 'sigma': est['sigma'],
+            'true': dict(zip(('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds'), true.values.tolist())),
+            'sigma0_mm': est['sigma0_mm'], 'dof': est['dof'], 'max_z': max(z),
+            'preview_max_shift_m': prev['max_horizontal_shift_m'], 'status': status}
 
 
 def exports(page, base, kind):

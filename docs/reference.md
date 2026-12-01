@@ -2229,3 +2229,9 @@ map coordinates are not automatically converted. Arbitrary CRS and 3D web
 editor integration remain outside this workflow.
 
 未打标签的候选包构建、SHA256 校验和源码目录外全新 venv 安装验证，见 [离线安装说明](offline_install.md#未打标签的候选分发验证)。不代表生产部署认证。
+
+### EPSG Helmert 七参数 / 三参数基准转换
+
+PV/CF/三参数、严密旋转矩阵、时间相关参数、Molodensky–Badekas、公共点估计（含精度与 ENU 残差）、
+工程坐标与 GNSS 转换，以及 CLI/API/面板/报告入口，见 [Helmert 基准转换](helmert.md)。
+上文第 23 节与 JSON 工作流描述的旧版弧度一阶接口保持不变。

@@ -618,6 +618,41 @@ def create_app(
         store.reload()
         return JSONResponse(summary, headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/helmert/estimate", summary="由公共点估计七参数 / 三参数（PV/CF，小角/严密，残差与精度）")
+    def helmert_estimate(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..datum_transform import DatumTransformError, estimate_from_text
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(status_code=422, detail="缺少公共点 CSV 内容 text")
+        if len(text) > 2_000_000:
+            raise HTTPException(status_code=413, detail="公共点文件过大（上限 2 MB）")
+        try:
+            result = estimate_from_text(
+                text, model=str(payload.get("model") or "7p"), convention=str(payload.get("convention") or "position_vector"),
+                exact=bool(payload.get("exact", False)), pivot="centroid" if payload.get("pivot") == "centroid" else None,
+                src_ellipsoid=str(payload.get("src_ellipsoid") or "WGS84"), dst_ellipsoid=str(payload.get("dst_ellipsoid") or "WGS84"))
+        except (DatumTransformError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/helmert/preview", summary="把转换参数应用到本工程点位（只预览，不写入）")
+    def helmert_preview(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..datum_transform import DatumTransformError, transform_project
+        from ..helmert import Helmert, HelmertError
+        params = payload.get("helmert")
+        if not isinstance(params, dict):
+            raise HTTPException(status_code=422, detail="缺少转换参数 helmert（tx…ds、convention …）")
+        try:
+            h = Helmert.from_mapping(params)
+            epoch = payload.get("epoch")
+            summary = transform_project(store.project_path, h, reverse=bool(payload.get("reverse", False)),
+                                        method=str(payload.get("method") or "exact"), exact=bool(payload.get("exact", False)),
+                                        epoch=None if epoch in (None, "") else float(epoch),
+                                        target_crs=payload.get("target_crs") or None, dry_run=True)
+        except (DatumTransformError, HelmertError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+
     @app.post("/api/observations/reduce", summary="把方案中尚未归算的外业观测归算至投影面（dry_run 只预览）")
     def reduce_scenario_observations(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         from ..reduction import ReductionError, ReductionOptions, reduce_project_observations
