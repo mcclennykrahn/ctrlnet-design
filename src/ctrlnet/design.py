@@ -18,6 +18,7 @@ import numpy as np
 from .exceptions import InvalidGeometryError, InvalidPrecisionError
 from .model import (
     Angle,
+    Azimuth,
     CoordinateConstraint,
     Direction,
     Distance,
@@ -295,6 +296,19 @@ def build_design(
                     f"方向观测 {obs.label} 的测站缺少定向未知数"
                 )
             A[row, omega_col] = -1.0
+            Ql[row, row] = sigma * sigma
+            block = ObservationBlock(obs, row, 1, obs.label, obs.kind, "rad")
+            blocks.append(block)
+            observation_blocks.append(block)
+            row += 1
+
+        elif isinstance(obs, Azimuth):
+            if obs.frm == obs.to:
+                raise InvalidGeometryError(f"方位角观测 {obs.label} 的两端点不能相同")
+            g_from, g_to = _direction_gradient(network, obs.frm, obs.to)
+            sigma = _positive(obs.sigma_rad, f"{obs.label} 的 σ")
+            _write(A, index, obs.frm, row, g_from[0], g_from[1])
+            _write(A, index, obs.to, row, g_to[0], g_to[1])
             Ql[row, row] = sigma * sigma
             block = ObservationBlock(obs, row, 1, obs.label, obs.kind, "rad")
             blocks.append(block)

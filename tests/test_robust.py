@@ -290,3 +290,38 @@ def test_gnss_2d_and_direction_observation_support() -> None:
     assert direction.converged
     assert "omega_A" in direction.parameter_names
     assert direction.point_deviation_mm("C") < 5.0
+
+
+def test_pope_tau_critical_value():
+    from math import sqrt
+    from ctrlnet.robust import student_t_sf, tau_critical
+    # definition: tau_c = t * sqrt(r) / sqrt(r - 1 + t^2), t = t_{1-alpha/2, r-1}
+    t = t_critical(9, 0.05)
+    assert tau_critical(10, 0.05) == pytest.approx(t * sqrt(10) / sqrt(9 + t * t), rel=1e-12)
+    # bounded by sqrt(r) and below the Student-t quantile; tends to the normal quantile
+    for r in (2, 3, 5, 13, 50):
+        assert tau_critical(r, 0.001) < sqrt(r)
+        assert tau_critical(r, 0.001) < t_critical(r, 0.001)
+    assert tau_critical(10 ** 6, 0.001) == pytest.approx(3.2905, abs=1e-3)
+    assert tau_critical(10 ** 6, 0.05) == pytest.approx(1.95996, abs=1e-3)
+    # exact tail: P(|tau| > tau_c) == P(|t_{r-1}| > t) == alpha
+    assert 2 * student_t_sf(t, 9) == pytest.approx(0.05, abs=1e-9)
+    assert tau_critical(1, 0.05) == float("inf")
+
+
+def test_azimuth_observation_in_design_and_truth():
+    import numpy as np
+    from ctrlnet import Azimuth, Distance, Network, Point
+    from ctrlnet.design import build_design, build_parameter_index
+    from ctrlnet.robust import _planar_truth
+    net = Network([Point("A", 0.0, 0.0, fixed=True), Point("B", 100.0, 100.0)],
+                  [Azimuth("A", "B", sigma_arcsec=2.0), Distance("A", "B", a=0.002, b_ppm=0.0)])
+    value, sigma, is_angle = _planar_truth(net, net.observations[0])
+    assert is_angle and value[0] == pytest.approx(np.pi / 4) and sigma[0] == pytest.approx(2.0 / 206264.806, rel=1e-6)
+    design = build_design(net, build_parameter_index(net))
+    assert design.A.shape == (2, 2)  # no orientation unknown for an azimuth
+    assert np.linalg.matrix_rank(design.A) == 2
+    from ctrlnet.exceptions import InvalidGeometryError
+    with pytest.raises(InvalidGeometryError):
+        bad = Network([Point("A", 0, 0, fixed=True), Point("B", 1, 1)], [Azimuth("A", "A"), Distance("A", "B")])
+        build_design(bad, build_parameter_index(bad))

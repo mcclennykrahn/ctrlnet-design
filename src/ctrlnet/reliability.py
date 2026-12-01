@@ -142,7 +142,7 @@ class ReliabilityResult:
 def _display_unit(kind: str) -> str:
     if kind in ("distance", "gnss", "constraint", "leveling", "height", "trig_height"):
         return "mm"
-    if kind in ("angle", "direction"):
+    if kind in ("angle", "direction", "azimuth"):
         return "arcsec"
     return "m"
 

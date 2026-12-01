@@ -1,7 +1,7 @@
 """Measured-observation adjustment for SQLite projects (planar networks).
 
 Takes the field values stored on a project's observations (``value_m`` for distances,
-``value_rad``/``value_deg`` for angles and directions), runs a Gauss-Newton least-squares
+``value_rad``/``value_deg`` for angles, directions and azimuths), runs a Gauss-Newton least-squares
 adjustment from the stored (approximate) coordinates with the project's datum, then the
 chi-square global model test and iterative data snooping (Baarda w or Pope tau), and
 optionally a robust IRLS estimate (Huber / IGG-III).  Engine: :mod:`ctrlnet.robust`.
@@ -11,6 +11,7 @@ Conventions
 * Angle value = azimuth(station->foresight) - azimuth(station->backsight), in [0, 2*pi).
 * Direction value = azimuth from station to target plus an unknown per-station
   orientation (solved), so any zero reference is fine.
+* Azimuth value = grid azimuth from -> to (clockwise from north), no orientation unknown.
 * A priori sigma0 = 1 (observation sigmas from the project's stochastic model).
 * Global test at ``global_alpha`` (default 0.05); data snooping at ``alpha``
   (default 0.001, i.e. Baarda's |w| > 3.29).
@@ -40,7 +41,7 @@ from .robust import (
 
 RHO_ARCSEC = 206264.80624709636
 MODE = "measured"
-SUPPORTED = ("distance", "angle", "direction")
+SUPPORTED = ("distance", "angle", "direction", "azimuth")
 
 
 class MeasuredDataError(CtrlnetError, ValueError):
@@ -52,7 +53,7 @@ def _value_of(row: Mapping[str, Any]) -> Optional[float]:
     if kind == "distance":
         raw = row.get("value_m", row.get("value"))
         return None if raw is None else float(raw)
-    if kind in ("angle", "direction"):
+    if kind in ("angle", "direction", "azimuth"):
         if row.get("value_rad") is not None:
             return float(row["value_rad"])
         if row.get("value_deg") is not None:

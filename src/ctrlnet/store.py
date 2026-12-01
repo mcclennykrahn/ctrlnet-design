@@ -32,6 +32,7 @@ from .adjustment import solve
 from .design import build_parameter_index
 from .model import (
     Angle,
+    Azimuth,
     Direction,
     Distance,
     GnssBaseline2D,
@@ -259,6 +260,17 @@ def _observation_model_data(row: Mapping[str, Any]) -> Dict[str, Any]:
         value = pick("value_rad", "value_deg", "value")
         if value is not None:
             data["value_rad" if "value_rad" in row else "value_deg"] = float(value)
+    elif kind == "azimuth":
+        data.update(
+            {
+                "from": str(pick("from", "frm", "station")),
+                "to": str(pick("to", "target")),
+                "sigma_arcsec": float(pick("sigma_arcsec", "sigma", default=1.0)),
+            }
+        )
+        value = pick("value_rad", "value_deg", "value")
+        if value is not None:
+            data["value_rad" if "value_rad" in row else "value_deg"] = float(value)
     elif kind == "gnss":
         data.update(
             {
@@ -308,6 +320,12 @@ def observation_to_model(data: Mapping[str, Any]) -> Any:
             data["target"],
             sigma_arcsec=float(data.get("sigma_arcsec", 1.0)),
         )
+    if kind == "azimuth":
+        return Azimuth(
+            data.get("from", data.get("frm")),
+            data["to"],
+            sigma_arcsec=float(data.get("sigma_arcsec", 1.0)),
+        )
     if kind == "gnss":
         return GnssBaseline2D(
             data.get("from", data.get("frm")),
@@ -316,7 +334,7 @@ def observation_to_model(data: Mapping[str, Any]) -> Any:
             sigma_N=float(data["sigma_N"]),
             correlation=float(data.get("correlation", 0.0)),
         )
-    raise ValueError(f"观测类型 {kind!r} 不能直接构建设计矩阵（仅支持 distance/angle/direction/gnss）")
+    raise ValueError(f"观测类型 {kind!r} 不能直接构建设计矩阵（仅支持 distance/angle/direction/azimuth/gnss）")
 
 
 def _point_row(point: Mapping[str, Any]) -> Dict[str, Any]:

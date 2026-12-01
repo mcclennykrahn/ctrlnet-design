@@ -80,11 +80,12 @@ def test_blunder_detected_and_coordinates_recovered(tmp_path: Path):
 
 def test_tau_test_and_robust_option(tmp_path: Path):
     path = _simulated_project(tmp_path / "m.sqlite")
-    # NB: the engine's tau critical value is a Student-t quantile (conservative vs. Pope's tau
-    # distribution); at alpha=0.001 it misses this blunder, at 0.01 it finds it.
+    # Pope tau critical value from the tau distribution (not a Student-t quantile): the 80 mm
+    # blunder is found at the default alpha=0.001 as well.
     strict = run_measured_adjustment(path, test="tau")
-    assert strict["snooping"]["removed"] == [] and strict["snooping"]["critical_value"] > 4
-    tau = run_measured_adjustment(path, test="tau", alpha=0.01, robust="igg3")
+    assert strict["snooping"]["removed"] == ["d3"]
+    assert strict["snooping"]["critical_value"] < 4
+    tau = run_measured_adjustment(path, test="tau", robust="igg3")
     assert tau["snooping"]["test"] == "tau" and tau["snooping"]["removed"] == ["d3"]
     assert "d3" in tau["robust"]["outliers"] and tau["robust"]["weights"]["d3"] == 0.0
 
@@ -185,3 +186,15 @@ def test_zero_redundancy_is_json_safe(tmp_path: Path):
     assert result["global_test"]["statistic"] is None  # undefined -> null, never NaN
     json.dumps(result, allow_nan=False)
     assert "## 平差坐标" in measured_report_markdown(result)
+
+
+def test_azimuth_across_north_wraps():
+    from ctrlnet.measured import adjust_measured_payload
+    pts = [{"id": "A", "e": 0.0, "n": 0.0, "role": "fixed"}, {"id": "B", "e": 0.01, "n": 1000.0, "role": "free"}]
+    obs = [{"type": "azimuth", "id": "az", "from": "A", "to": "B", "sigma_arcsec": 1.0, "value_deg": 359.9995},
+           {"type": "distance", "id": "d1", "from": "A", "to": "B", "a_m": 0.002, "b_ppm": 0.0, "value_m": 1000.0},
+           {"type": "distance", "id": "d2", "from": "A", "to": "B", "a_m": 0.002, "b_ppm": 0.0, "value_m": 1000.001}]
+    result = adjust_measured_payload({"points": pts, "observations": obs})
+    b = {p["name"]: p for p in result["points"]}["B"]
+    assert result["converged"] and b["E"] == pytest.approx(-1000.0005 * 0.0005 * 3.141592653589793 / 180, abs=1e-6)
+    assert b["N"] == pytest.approx(1000.0005, abs=1e-6)

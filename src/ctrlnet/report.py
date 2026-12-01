@@ -78,7 +78,7 @@ def format_reliability_table(reliability: ReliabilityResult) -> str:
     for row in reliability.records:
         if row.kind in ("distance", "gnss", "constraint"):
             sigma = f"{row.sigma * 1000.0:.3f} mm"
-        elif row.kind in ("angle", "direction"):
+        elif row.kind in ("angle", "direction", "azimuth"):
             sigma = f"{row.sigma * (180.0 * 3600.0 / 3.141592653589793):.3f}″"
         else:
             sigma = f"{row.sigma:.6g}"

@@ -27,6 +27,7 @@ from .exceptions import AdjustmentError, InvalidPrecisionError, RankDeficientErr
 from .leveling import LevelingNetwork, LevelingPoint
 from .model import (
     Angle,
+    Azimuth,
     CoordinateConstraint,
     Direction,
     Distance,
@@ -270,6 +271,20 @@ def t_critical(dof: int, alpha: float = 0.05) -> float:
     return 0.5 * (lo + hi)
 
 
+def tau_critical(dof: int, alpha: float = 0.05) -> float:
+    """Pope τ 检验的双侧临界值（Pope 1976, NOAA Tech. Rep. NOS 65 NGS 1）。
+
+    τ 分布与 t 分布的关系：若 ``t ~ t(r-1)``，则 ``τ = t·√r / √(r-1+t²)``，
+    故 ``τ_c = t_{1-α/2, r-1}·√r / √(r-1+t²)``，恒小于 ``√r``；r→∞ 时趋于正态分位数。
+    r < 2 时 τ 检验无定义（|τ| 恒 ≤ √r），返回 inf（不剔除）。
+    """
+    dof = int(dof)
+    if dof < 2:
+        return float("inf")
+    t = t_critical(dof - 1, alpha)
+    return float(t * sqrt(dof) / sqrt(dof - 1 + t * t))
+
+
 # ---------------------------------------------------------------------------
 # 模拟观测
 # ---------------------------------------------------------------------------
@@ -412,6 +427,11 @@ def _planar_truth(network: Network, obs: Any) -> Tuple[np.ndarray, np.ndarray, b
             np.array([obs.sigma_rad]),
             True,
         )
+    if isinstance(obs, Azimuth):
+        p1 = network.point(obs.frm)
+        p2 = network.point(obs.to)
+        alpha = atan2(p2.E - p1.E, p2.N - p1.N)
+        return _wrap_positive([alpha]), np.array([obs.sigma_rad]), True
     if isinstance(obs, Angle):
         ps = network.point(obs.station)
         pb = network.point(obs.backsight)
@@ -1652,7 +1672,7 @@ def data_snooping(
 
     ``test='w'`` 使用 σ0 已知的 Baarda w 检验，默认临界值 3.29
     （α0=0.001 双侧）；``test='tau'`` 使用 Pope τ 检验，σ0 由残差估计，
-    默认临界值取相应自由度的 t 分布分位数。阈值可用 ``threshold`` 覆盖。
+    默认临界值取 Pope τ 分布分位数（见 tau_critical）。阈值可用 ``threshold`` 覆盖。
     """
     if not isinstance(dataset, ObservationDataset):
         raise TypeError("dataset 必须是 ObservationDataset")
@@ -1688,7 +1708,7 @@ def data_snooping(
         elif test == "w":
             critical = DEFAULT_W_CRITICAL
         else:
-            critical = t_critical(max(estimate.dof, 1), alpha)
+            critical = tau_critical(estimate.dof, alpha)
         if stats.size:
             best_pos = int(np.argmax(stats))
             max_abs = float(stats[best_pos])

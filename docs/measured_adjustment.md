@@ -8,7 +8,7 @@ Inputs per enabled observation: distance `value_m` (m); angle `value_deg` or `va
 (an orientation unknown per station is solved). Point coordinates in the project are used
 as fixed coordinates (role `fixed`) and as approximate coordinates for the unknown points.
 Observation sigmas come from the project's stochastic model (distance a + b·ppm, angle/direction
-arcsec). GNSS baselines and coordinate constraints are not yet supported in this mode and are
+arcsec, azimuth arcsec). GNSS baselines and coordinate constraints are not yet supported in this mode and are
 reported as errors, as are missing or invalid values (all problems are listed at once).
 
 Pipeline (engine `ctrlnet.robust`): Gauss-Newton least squares from the stored coordinates
@@ -27,11 +27,52 @@ ctrlnet adjust --project proj.sqlite --measured --test tau --alpha 0.01 --robust
 
 Web: dashboard panel **实测平差 · 粗差探测**, API `GET /api/adjust/measured?scenario=&test=w|tau&robust=none|huber|igg3&alpha=&format=json|md`.
 
-Validation so far is synthetic only (`tests/test_measured.py`: simulated noisy observations
-with an 80 mm blunder, approximate coordinates 0.5 m off; the blunder is removed, the final
-global test passes, coordinates recover within 10 mm). No published textbook dataset has
-been reproduced yet. Note: the engine's tau critical value is a Student-t quantile, which
-is more conservative than Pope's tau distribution.
+## Validation against a published example
+
+`tests/test_textbook_ghilani.py` reproduces **Ghilani & Wolf, *Adjustment Computations:
+Spatial Data Analysis*, 4th ed. (Wiley, 2006), Example 16.2** — a 4-station trilateration/
+triangulation network (Q fixed, azimuth QR held with σ 0.001″, 6 distances, 12 angles;
+Table 16.2 p. 293) — and its readjustment after removing the blundered angle QTR
+(Figure 25.3, p. 495). Input and published numbers are transcribed in
+`data/reference/ghilani_example_16_2.json` (X = E, Y = N, US survey feet).
+
+| Quantity | Published | ctrlnet |
+|---|---|---|
+| Full adjustment: redundancy / reference variance | 13 / 2.20 | 13 / 2.1959 |
+| Full adjustment: residual of angle QTR | 18.52″ | 18.52″ |
+| Full adjustment: R, S, T coordinates | 1003.06, 2639.97 / 2323.07, 2638.45 / 2661.75, 1096.06 | 1003.057, 2639.975 / 2323.075, 2638.448 / 2661.754, 1096.056 |
+| Data snooping | "data snooping confirms that angle QTR is a detectable blunder" (§25.2) | Baarda w removes QTR (initial w 5.20 > 3.29); Pope τ also removes it (τ 3.51 > 2.81) |
+| After removal: redundancy / reference variance | 12 / 0.1243 | 12 / 0.1243 |
+| After removal: R, S, T coordinates | 1003.06, 2640.01 / 2323.06, 2638.47 / 2661.74, 1096.09 | 1003.057, 2640.005 / 2323.063, 2638.474 / 2661.739, 1096.087 |
+| After removal: Sx, Sy (a posteriori) | R 0.000, 0.006; S 0.005, 0.007; T 0.006, 0.007 | R 0.000, 0.006; S 0.005, 0.007; T 0.006, 0.007 |
+
+All 18 published residuals of both adjustments, the 17 redundancy numbers and standardized
+residuals of Figure 25.3 agree to the published rounding (tests assert half a unit of the
+last printed digit). Ghilani's residual is adjusted − observed; ctrlnet reports
+observed − adjusted (sign flipped in the comparison). Differences that remain: ctrlnet
+reports 3 Gauss-Newton iterations where the book reports 2 (different convergence
+criterion). The book's χ² test is two-tailed (Example 16.2 at 99 %: bounds 3.57–29.82, χ² =
+13 × 2.20 passes; Figure 25.3 at 95 %: bounds 4.40–23.34, χ² = 12 × 0.1243 = 1.49 "fails" as
+too small). ctrlnet's `chi2_critical` reproduces those four bounds, but its global test is the
+one-sided upper test at α = 0.05: the full adjustment is rejected (28.55 > 22.36) and the
+readjustment passes (1.49 < 21.03). A too-small variance factor is not flagged by ctrlnet.
+
+Supporting this example required a new observation type, **azimuth** (`Azimuth(frm, to,
+sigma_arcsec)`, project kind `azimuth`, values `value_deg`/`value_rad`, no orientation
+unknown), which is now accepted in projects, design results and measured adjustment.
+
+## Pope τ critical value
+
+`test='tau'` now uses the critical value of Pope's τ distribution,
+`τc = t·√r / √(r − 1 + t²)` with `t = t_{1−α/2, r−1}` (Pope 1976, NOAA Technical Report
+NOS 65 NGS 1), instead of the Student-t quantile `t_{1−α/2, r}` used before, which was too
+conservative (r = 13, α = 0.001: 4.22 → 2.81; the old value missed QTR in the example above
+and an 80 mm blunder in the synthetic test). For r < 2 the τ test is undefined and nothing is
+rejected. α is applied per test as given (no Bonferroni correction).
+
+Synthetic validation (`tests/test_measured.py`) remains: simulated noisy observations with an
+80 mm blunder, approximate coordinates 0.5 m off; the blunder is removed, the final global
+test passes, coordinates recover within 10 mm.
 
 The bundled demo project stores observation values computed from its coordinates, so it
 adjusts with residuals ≈ 0; the UI and report say so.

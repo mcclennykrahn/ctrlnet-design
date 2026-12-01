@@ -34,6 +34,7 @@ from .design import (
 from .examples import section13_added, section13_base
 from .model import (
     Angle,
+    Azimuth,
     CoordinateConstraint,
     Direction,
     Distance,
@@ -197,6 +198,7 @@ __all__ = [
     "Distance",
     "Direction",
     "Angle",
+    "Azimuth",
     "GnssBaseline2D",
     "CoordinateConstraint",
     "Network",

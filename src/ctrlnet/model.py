@@ -156,6 +156,36 @@ class Direction(Observation):
 
 
 @dataclass
+class Azimuth(Observation):
+    """测站至目标的（网格）方位角观测，无定向未知数；常用于固定网的方向基准。
+
+    观测方程：``alpha(frm, to) = atan2(dE, dN)``，自北顺时针，弧度。
+    """
+
+    frm: PointRef
+    to: PointRef
+    sigma_arcsec: float = 1.0
+
+    kind = "azimuth"
+
+    def __post_init__(self) -> None:
+        self.frm = point_name(self.frm)
+        self.to = point_name(self.to)
+        self.sigma_arcsec = float(self.sigma_arcsec)
+
+    @property
+    def label(self) -> str:
+        return f"方位角 {self.frm}-{self.to}"
+
+    def referenced_points(self) -> Tuple[str, ...]:
+        return (self.frm, self.to)
+
+    @property
+    def sigma_rad(self) -> float:
+        return self.sigma_arcsec * ARCSEC_TO_RAD
+
+
+@dataclass
 class Angle(Observation):
     """水平角观测：后视 backsight、测站 station、前视 foresight。
 

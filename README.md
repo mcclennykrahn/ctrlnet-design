@@ -13,7 +13,7 @@
 - 平面基准：固定基准、加权基准、自由网/最小约束与秩亏诊断；
 - 设计矩阵解析偏导、Cholesky 白化、SVD 求协方差；
 - 点位中误差、标准/置信误差椭圆、边长相对精度；
-- 实测平差：观测值最小二乘、χ² 整体检验、Baarda w / Pope τ 数据探测、可选 IGG-III/Huber 稳健估计，CLI `ctrlnet adjust --measured`、网页面板与 Markdown 报告，见 [`docs/measured_adjustment.md`](docs/measured_adjustment.md)；
+- 实测平差：观测值最小二乘、χ² 整体检验、Baarda w / Pope τ 数据探测、可选 IGG-III/Huber 稳健估计，CLI `ctrlnet adjust --measured`、网页面板与 Markdown 报告；已用 Ghilani & Wolf《Adjustment Computations》第 4 版例 16.2 / 图 25.3 验证（参考方差 2.20→0.1243、剔除 QTR、坐标与全部残差在公布精度内一致），支持方位角观测，见 [`docs/measured_adjustment.md`](docs/measured_adjustment.md)；
 - 网页地图底图：离线 DEM（默认）/ 实景影像（Esri World Imagery）/ OSM 道路 / 本地 MBTiles，可叠加半透明 DEM 晕渲、按工程记住选择、瓦片失败自动回退，见 [`docs/basemaps.md`](docs/basemaps.md)；
 - 可靠性：多余观测分量 `r_i`、MDB、外部可靠性、w 检验；
 - 模拟观测与实测平差：按先验 σ 生成距离/方向/角度/GNSS 2D/水准观测，可注入
@@ -1052,7 +1052,7 @@ ctrlnet-design/
   仍采用 Krüger n⁶ 局部级数与局部球面高程近似，未做跨带分区平差、
   坐标变形/历元改正与 geoid 改正，远离中央经线或高精度成果仍需 PROJ/GeographicLib 复核。
 - C1 实测模块以“先验 σ 已知、σ0=1”为默认；w 检验临界值 3.29 对应
-  α0=0.001 双侧，τ 检验默认 t 分位数。稳健估计使用先验权下的标准化残差
+  α0=0.001 双侧，τ 检验临界值取 Pope τ 分布分位数 τc = t·√r/√(r−1+t²)（t 取 r−1 自由度）。稳健估计使用先验权下的标准化残差
   与 MAD 尺度；IGG-III 淘汰的观测权因子为 0，但其结果仍不能替代 MDB 报告。
 - C2 精确优化仅面向候选数 ≤ 20 的小规模组合，并要求所选方案满秩；
   自由网/最小约束的伪逆协方差不适合直接进入正规矩阵分支定界。

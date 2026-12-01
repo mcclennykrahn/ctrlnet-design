@@ -73,6 +73,7 @@ KIND_LABELS = {
     "distance": "距离",
     "angle": "水平角",
     "direction": "方向",
+    "azimuth": "方位角",
     "gnss": "GNSS 基线",
 }
 
@@ -159,6 +160,8 @@ def _observation_text(row: Mapping[str, Any]) -> str:
         return f"∠{rear}-{row.get('station')}-{front}"
     if kind == "direction":
         return f"{row.get('station')} → {row.get('target')}"
+    if kind == "azimuth":
+        return f"α {row.get('from', row.get('frm'))} → {row.get('to')}"
     if kind == "gnss":
         return f"{row.get('from', row.get('frm'))} – {row.get('to')}"
     return str(row.get("id") or kind)
@@ -169,7 +172,7 @@ def _observation_prior(row: Mapping[str, Any]) -> str:
     if kind == "distance":
         a_m = float(row.get("a_m", row.get("a", 0.002)) or 0.002)
         return f"a={_fmt(a_m * 1000.0, 3)} mm, b={_fmt(row.get('b_ppm'), 2)} ppm"
-    if kind in ("angle", "direction"):
+    if kind in ("angle", "direction", "azimuth"):
         return f"σ={_fmt(row.get('sigma_arcsec', row.get('sigma')), 2)}″"
     if kind == "gnss":
         return f"σE={_fmt(row.get('sigma_E'), 3)} m, σN={_fmt(row.get('sigma_N'), 3)} m"
