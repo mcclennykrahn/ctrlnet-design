@@ -1,0 +1,597 @@
+"""Measured-mode adjustment of levelling networks and 3-D GNSS baseline networks.
+
+Complements :mod:`ctrlnet.measured` (planar SQLite projects) for the two linear network types
+that projects do not store yet.  Inputs are plain dicts (JSON) or CSV files; results are
+JSON-safe dicts in the same shape as the planar measured result (``global_test_initial``,
+``global_test``, ``snooping``, ``points``, ``observations``) so the Markdown report and the
+web panel conventions carry over.
+
+Levelling
+    Height differences ``dh = H(to) - H(from)`` with per-line sigma (``sigma_mm``, or
+    ``length_km`` + ``sigma_per_km_mm``, or ``n_stations`` + ``sigma_per_station_mm``).
+    Estimation, global test and data snooping reuse :mod:`ctrlnet.robust`
+    (``kind='leveling'``), i.e. exactly the engine used for simulated levelling networks.
+
+GNSS 3-D baselines
+    ECEF baseline vectors ``(dX, dY, dZ) = X(to) - X(from)`` with their full 3x3 covariance
+    (m^2).  Linear Gauss-Markov model with block weights ``P = Sigma^-1``; fixed points are
+    held exactly.  Per-component test statistics for correlated observations
+    ``w_i = (P v)_i / sqrt((P Qv P)_ii)`` (sigma0 = 1 known; Baarda) or ``tau_i = w_i / s0``
+    (Pope); the baseline holding the largest |statistic| above the critical value is removed
+    as a whole and the network re-adjusted, up to ``max_remove`` baselines.
+
+Conventions shared with :mod:`ctrlnet.measured`: a priori sigma0 = 1; residual = observed -
+adjusted (Ghilani prints adjusted - observed, i.e. the opposite sign); chi-square global test at
+``global_alpha``; w critical value 3.29 at the default alpha 0.001 (else the two-sided normal
+quantile); tau critical from :func:`ctrlnet.robust.tau_critical`; a posteriori standard deviations
+are scaled by the estimated sigma0.
+"""
+from __future__ import annotations
+
+import csv
+import io
+from collections import deque
+from math import erfc, isfinite, sqrt
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .exceptions import CtrlnetError
+from .robust import (
+    DEFAULT_ALPHA,
+    DEFAULT_W_CRITICAL,
+    ObservationDataset,
+    SimulatedObservation,
+    chi2_critical,
+    chi2_sf,
+    data_snooping,
+    global_model_test,
+    tau_critical,
+)
+
+__all__ = [
+    "MeasuredNetworkError",
+    "adjust_leveling_measured",
+    "adjust_gnss3d_measured",
+    "adjust_network_measured",
+    "load_network_input",
+    "network_report_markdown",
+]
+
+
+REDUNDANCY_EPS = 1e-6
+
+
+class MeasuredNetworkError(CtrlnetError, ValueError):
+    """Levelling / GNSS input cannot be adjusted (missing values, bad geometry, singular model)."""
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+def _f(row: Mapping[str, Any], *names: str) -> Optional[float]:
+    for name in names:
+        if name in row and row[name] not in (None, ""):
+            value = float(row[name])
+            if not isfinite(value):
+                raise MeasuredNetworkError(f"{name} 不是有限值：{row[name]!r}")
+            return value
+    return None
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "y", "fixed", "是")
+    return bool(value)
+
+
+def _w_critical(alpha: float) -> float:
+    if abs(alpha - DEFAULT_ALPHA) < 1e-15:
+        return DEFAULT_W_CRITICAL
+    lo, hi = 0.0, 40.0  # two-sided standard normal quantile by bisection on erfc
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if erfc(mid / sqrt(2.0)) > alpha:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _global(stat: float, dof: int, alpha: float) -> Dict[str, Any]:
+    if dof <= 0:
+        return {"statistic": None, "dof": 0, "critical_value": None, "p_value": None,
+                "alpha": alpha, "passed": True, "sigma0_hat": None}
+    crit = chi2_critical(dof, alpha)
+    return {"statistic": float(stat), "dof": int(dof), "critical_value": float(crit),
+            "p_value": float(chi2_sf(stat, dof)), "alpha": float(alpha), "passed": bool(stat <= crit),
+            "sigma0_hat": float(sqrt(stat / dof))}
+
+
+def _finite_or_none(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _finite_or_none(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_or_none(v) for v in value]
+    return value
+
+
+def _propagate(names: Sequence[str], fixed: Mapping[str, Any], known: Dict[str, Any],
+               edges: Iterable[Tuple[str, str, Any]]) -> Dict[str, Any]:
+    """Approximate values for points without one: walk observations outward from known points."""
+    adj: Dict[str, List[Tuple[str, Any]]] = {n: [] for n in names}
+    for frm, to, delta in edges:
+        adj[frm].append((to, delta))
+        adj[to].append((frm, -delta))
+    values = dict(known)
+    queue = deque(values)
+    while queue:
+        cur = queue.popleft()
+        for nxt, delta in adj[cur]:
+            if nxt not in values:
+                values[nxt] = values[cur] + delta
+                queue.append(nxt)
+    missing = [n for n in names if n not in values]
+    if missing:
+        raise MeasuredNetworkError("以下点既无近似值也未与已知点连通：" + ", ".join(missing))
+    return values
+
+
+# ---------------------------------------------------------------------------
+# levelling
+# ---------------------------------------------------------------------------
+
+def adjust_leveling_measured(
+    points: Sequence[Mapping[str, Any]],
+    observations: Sequence[Mapping[str, Any]],
+    *,
+    test: str = "w",
+    alpha: float = DEFAULT_ALPHA,
+    global_alpha: float = 0.05,
+    max_remove: Optional[int] = None,
+    datum: Any = None,
+) -> Dict[str, Any]:
+    """Least-squares levelling adjustment of measured height differences + global test + snooping."""
+    from .leveling import HeightDifference, LevelingNetwork, LevelingPoint
+
+    test = _check_test(test)
+    problems: List[str] = []
+    names = [str(p.get("name") or p.get("id") or "") for p in points]
+    if not names or any(not n for n in names):
+        raise MeasuredNetworkError("每个点都需要 name")
+    fixed = {n for n, p in zip(names, points) if _truthy(p.get("fixed"))}
+    known = {n: _f(p, "H", "h", "height") for n, p in zip(names, points)}
+    rows = []
+    for k, row in enumerate(observations):
+        ident = str(row.get("id") or row.get("label") or f"L{k + 1}")
+        frm, to = str(row.get("from") or row.get("frm") or ""), str(row.get("to") or "")
+        dh = _f(row, "dh", "delta_h", "value_m", "value")
+        if frm not in names or to not in names:
+            problems.append(f"{ident}: 端点 {frm!r}/{to!r} 不在点表中")
+        if dh is None:
+            problems.append(f"{ident}: 缺少高差 dh")
+        sigma_mm = _f(row, "sigma_mm")
+        length_km = _f(row, "length_km")
+        n_stations = _f(row, "n_stations")
+        if sigma_mm is None and length_km is None and n_stations is None:
+            problems.append(f"{ident}: 需要 sigma_mm、length_km 或 n_stations 之一")
+        rows.append((ident, frm, to, dh, sigma_mm, length_km, n_stations, row))
+    if not rows:
+        problems.append("没有观测")
+    ids = [r[0] for r in rows]
+    dups = sorted({i for i in ids if ids.count(i) > 1})
+    if dups:
+        problems.append("观测编号重复：" + ", ".join(dups))
+    if not fixed and datum in (None, "fixed"):
+        problems.append("固定基准至少需要一个 fixed 点")
+    for n in fixed:
+        if known[n] is None:
+            problems.append(f"固定点 {n} 缺少高程 H")
+    if problems:
+        raise MeasuredNetworkError("水准实测平差输入不完整：\n" + "\n".join(problems))
+
+    approx = _propagate(names, fixed, {n: v for n, v in known.items() if v is not None},
+                        [(r[1], r[2], r[3]) for r in rows])
+    lpoints = [LevelingPoint(n, approx[n], n in fixed, _f(p, "sigma_H")) for n, p in zip(names, points)]
+    hds = []
+    for ident, frm, to, dh, sigma_mm, length_km, n_st, row in rows:
+        kwargs: Dict[str, Any] = {"label": ident}
+        if sigma_mm is not None:
+            kwargs["sigma_mm"] = sigma_mm
+        if length_km is not None:
+            kwargs["length_km"] = length_km
+            kwargs["sigma_per_km_mm"] = _f(row, "sigma_per_km_mm") or 1.0
+        if n_st is not None:
+            kwargs["n_stations"] = int(n_st)
+            kwargs["sigma_per_station_mm"] = _f(row, "sigma_per_station_mm") or 1.0
+        hds.append(HeightDifference(frm, to, dh, **kwargs))
+    network = LevelingNetwork(lpoints, hds)
+    records = [SimulatedObservation(
+        index=i, observation=o, label=o.label, kind="leveling", values=np.array([o.delta_h]),
+        truth=np.array([approx[o.to] - approx[o.frm]]), sigma=np.array([float(o.sigma)]),
+        blunder=np.zeros(1), rows=(i,)) for i, o in enumerate(hds)]
+    dataset = ObservationDataset(network=network, records=records, kind="leveling",
+                                 true_coordinates={n: (approx[n],) for n in names},
+                                 metadata={"source": "measured", "noise": False})
+    datum_used = "fixed" if datum is None else datum
+    snoop = data_snooping(dataset, test=test, alpha=alpha, datum=datum_used,
+                          approximate=dict(approx), max_remove=max_remove)
+    initial, final = snoop.initial_estimate, snoop.final_estimate
+    g0, g1 = global_model_test(initial, alpha=global_alpha), global_model_test(final, alpha=global_alpha)
+
+    first = snoop.rounds[0].by_label if snoop.rounds else {}
+    removed_round = {r.removed_label: r for r in snoop.rounds if r.removed_label}
+    critical = float(snoop.rounds[-1].critical_value) if snoop.rounds else float("nan")
+    red = np.clip(np.diag(final.Qv @ final.P), 0.0, 1.0) if final.n_rows else np.zeros(0)
+    by_row = {label: j for j, label in enumerate(final.row_labels)}
+    stats = final.w_by_label if test == "w" else {
+        k: (v / final.sigma0_hat if final.sigma0_hat > 0 else float("inf")) for k, v in final.w_by_label.items()}
+    obs_out = []
+    for rec in records:
+        o = rec.observation
+        item: Dict[str, Any] = {"id": rec.label, "kind": "leveling", "from": o.frm, "to": o.to,
+                                "dh_m": float(o.delta_h), "sigma_mm": float(o.sigma) * 1000.0,
+                                "status": "ok", "initial_statistic": float(first.get(rec.label, float("nan")))}
+        if rec.label in removed_round:
+            rnd = removed_round[rec.label]
+            item.update(status="removed", removed_in_round=int(rnd.iteration),
+                        statistic_at_removal=float(rnd.max_abs_statistic))
+        else:
+            j = by_row[rec.label]
+            item["residual_mm"] = float(final.residuals[j]) * 1000.0
+            item["adjusted_dh_m"] = float(o.delta_h - final.residuals[j])
+            item["statistic"] = float(stats.get(rec.label, float("nan")))
+            item["redundancy"] = float(red[j])
+            if isfinite(item["statistic"]) and isfinite(critical) and abs(item["statistic"]) > critical:
+                item["status"] = "flagged"
+        obs_out.append(item)
+
+    s0 = final.sigma0_hat if final.dof > 0 else 1.0
+    pnames = list(final.parameter_names)
+    pts_out = []
+    for p in lpoints:
+        H = float(final.coordinates[p.name][0])
+        row = {"name": p.name, "fixed": p.fixed, "H": H}
+        if known[p.name] is not None:
+            row["dH_mm"] = (H - float(known[p.name])) * 1000.0
+        if p.name in pnames:
+            i = pnames.index(p.name)
+            row["sigma_H_mm_prior"] = float(sqrt(max(final.Cx[i, i], 0.0))) * 1000.0
+            row["sigma_H_mm"] = row["sigma_H_mm_prior"] * s0
+        pts_out.append(row)
+
+    def gt(g: Any) -> Dict[str, Any]:
+        return {"statistic": float(g.statistic), "dof": int(g.dof), "critical_value": float(g.critical_value),
+                "p_value": float(g.p_value), "alpha": float(g.alpha), "passed": bool(g.passed),
+                "sigma0_hat": float(g.sigma0_hat)}
+
+    return _finite_or_none({
+        "mode": "measured", "network_type": "leveling", "engine": "ctrlnet.robust leveling LS",
+        "datum": datum_used, "n_observations": len(records), "n_active": final.n_observations,
+        "n_unknowns": int(final.rank), "dof": int(final.dof), "sigma0_prior": 1.0,
+        "sigma0_hat": float(final.sigma0_hat), "vtpv": float(final.sigma0_hat ** 2 * final.dof),
+        "global_test_initial": gt(g0), "global_test": gt(g1),
+        "snooping": {"test": test, "alpha": float(alpha), "critical_value": critical,
+                     "removed": list(snoop.removed_labels), "rounds": len(snoop.rounds),
+                     "stopped_by_limit": bool(snoop.rounds and snoop.rounds[-1].stopped_by_limit)},
+        "points": pts_out, "observations": obs_out,
+    })
+
+
+def _check_test(test: str) -> str:
+    test = str(test).lower()
+    if test not in ("w", "tau"):
+        raise ValueError("test 只能是 'w' 或 'tau'")
+    return test
+
+
+# ---------------------------------------------------------------------------
+# GNSS 3-D baselines
+# ---------------------------------------------------------------------------
+
+def _covariance(row: Mapping[str, Any], ident: str) -> np.ndarray:
+    cov = row.get("covariance") or row.get("cov")
+    if cov is None and all(_f(row, k) is not None for k in ("sxx", "sxy", "sxz", "syy", "syz", "szz")):
+        cov = [_f(row, k) for k in ("sxx", "sxy", "sxz", "syy", "syz", "szz")]
+    if cov is None and all(_f(row, k) is not None for k in ("sigma_x", "sigma_y", "sigma_z")):
+        cov = np.diag([_f(row, "sigma_x") ** 2, _f(row, "sigma_y") ** 2, _f(row, "sigma_z") ** 2])
+    if cov is None:
+        raise MeasuredNetworkError(f"{ident}: 缺少协方差（covariance 3x3 / 6 个上三角元素 / sigma_x,y,z）")
+    arr = np.asarray(cov, dtype=float)
+    if arr.shape == (6,):
+        a = arr
+        arr = np.array([[a[0], a[1], a[2]], [a[1], a[3], a[4]], [a[2], a[4], a[5]]])
+    if arr.shape != (3, 3) or not np.all(np.isfinite(arr)):
+        raise MeasuredNetworkError(f"{ident}: 协方差须为 3x3 或 6 元素（m²）")
+    arr = 0.5 * (arr + arr.T)
+    if np.linalg.eigvalsh(arr).min() <= 0.0:
+        raise MeasuredNetworkError(f"{ident}: 协方差不是正定矩阵")
+    return arr
+
+
+def _xyz(p: Mapping[str, Any]) -> Optional[np.ndarray]:
+    x, y, z = _f(p, "X", "x"), _f(p, "Y", "y"), _f(p, "Z", "z")
+    if x is not None and y is not None and z is not None:
+        return np.array([x, y, z])
+    lat, lon = _f(p, "lat", "lat_deg"), _f(p, "lon", "lon_deg")
+    if lat is not None and lon is not None:
+        from .gnss import geodetic_to_ecef
+        return np.asarray(geodetic_to_ecef(lat, lon, _f(p, "h", "height") or 0.0), dtype=float)
+    return None
+
+
+def _solve_gnss_lsq(unknown: List[str], ctrl: Mapping[str, np.ndarray], base: List[Dict[str, Any]],
+                    active: List[int]) -> Dict[str, Any]:
+    idx = {n: i for i, n in enumerate(unknown)}
+    m, u = 3 * len(active), 3 * len(unknown)
+    A, L, P = np.zeros((m, u)), np.zeros(m), np.zeros((m, m))
+    for r, k in enumerate(active):
+        b = base[k]
+        rows = slice(3 * r, 3 * r + 3)
+        L[rows] = b["delta"]
+        for name, sign in ((b["to"], 1.0), (b["from"], -1.0)):
+            if name in idx:
+                A[rows, 3 * idx[name]:3 * idx[name] + 3] += sign * np.eye(3)
+            else:
+                L[rows] -= sign * ctrl[name]
+        P[rows, rows] = np.linalg.inv(b["cov"])
+    N = A.T @ P @ A
+    if u and np.linalg.matrix_rank(N) < u:
+        raise MeasuredNetworkError("法方程秩亏：有未知点未通过有效基线与固定点连通")
+    Q = np.linalg.inv(N) if u else np.zeros((0, 0))
+    x = Q @ A.T @ P @ L if u else np.zeros(0)
+    v = L - A @ x  # observed - adjusted (ctrlnet convention)
+    dof = m - u
+    vtpv = float(v @ P @ v)
+    Qv = np.linalg.inv(P) - A @ Q @ A.T
+    PQvP = P @ Qv @ P
+    red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
+    denom = np.sqrt(np.clip(np.diag(PQvP), 0.0, None))
+    Pv = P @ v
+    testable = (red > REDUNDANCY_EPS) & (denom > 0.0)  # r ~ 0 (e.g. a spur baseline): untestable
+    w = np.full(m, np.nan)
+    w[testable] = Pv[testable] / denom[testable]
+    return {"x": x, "Q": Q, "v": v, "w": w, "dof": dof, "vtpv": vtpv, "red": red, "active": list(active)}
+
+
+def adjust_gnss3d_measured(
+    points: Sequence[Mapping[str, Any]],
+    baselines: Sequence[Mapping[str, Any]],
+    *,
+    test: str = "w",
+    alpha: float = DEFAULT_ALPHA,
+    global_alpha: float = 0.05,
+    max_remove: Optional[int] = None,
+) -> Dict[str, Any]:
+    """3-D ECEF baseline network adjustment (full covariance) + global test + data snooping."""
+    test = _check_test(test)
+    names = [str(p.get("name") or p.get("id") or "") for p in points]
+    if not names or any(not n for n in names):
+        raise MeasuredNetworkError("每个点都需要 name")
+    if len(set(names)) != len(names):
+        raise MeasuredNetworkError("点名重复")
+    fixed = [n for n, p in zip(names, points) if _truthy(p.get("fixed"))]
+    coords = {n: _xyz(p) for n, p in zip(names, points)}
+    problems: List[str] = []
+    if not fixed:
+        problems.append("至少需要一个 fixed 点（ECEF 坐标或经纬度+大地高）")
+    for n in fixed:
+        if coords[n] is None:
+            problems.append(f"固定点 {n} 缺少坐标")
+    base: List[Dict[str, Any]] = []
+    for k, row in enumerate(baselines):
+        ident = str(row.get("id") or row.get("label") or f"BL{k + 1}")
+        frm, to = str(row.get("from") or row.get("frm") or ""), str(row.get("to") or "")
+        d = [_f(row, "dX", "dx"), _f(row, "dY", "dy"), _f(row, "dZ", "dz")]
+        if frm not in names or to not in names or frm == to:
+            problems.append(f"{ident}: 端点 {frm!r}/{to!r} 无效")
+            continue
+        if any(v is None for v in d):
+            problems.append(f"{ident}: 缺少 dX/dY/dZ")
+            continue
+        try:
+            cov = _covariance(row, ident)
+        except MeasuredNetworkError as exc:
+            problems.append(str(exc))
+            continue
+        base.append({"id": ident, "from": frm, "to": to, "delta": np.array(d, dtype=float), "cov": cov})
+    ids = [b["id"] for b in base]
+    dups = sorted({i for i in ids if ids.count(i) > 1})
+    if dups:
+        problems.append("基线编号重复：" + ", ".join(dups))
+    if not base and not problems:
+        problems.append("没有基线")
+    if problems:
+        raise MeasuredNetworkError("GNSS 实测平差输入不完整：\n" + "\n".join(problems))
+
+    ctrl = {n: coords[n] for n in fixed}
+    unknown = [n for n in names if n not in ctrl]
+    approx = _propagate(names, ctrl, {n: c for n, c in coords.items() if c is not None},
+                        [(b["from"], b["to"], b["delta"]) for b in base])
+    critical_w = _w_critical(alpha)
+    active = list(range(len(base)))
+    sol0 = _solve_gnss_lsq(unknown, ctrl, base, active)
+    if max_remove is None:
+        max_remove = max(1, sol0["dof"] // 3)
+    sol, rounds, removed = sol0, [], []
+    while True:
+        s0 = sqrt(sol["vtpv"] / sol["dof"]) if sol["dof"] > 0 else float("nan")
+        stat = sol["w"] if test == "w" else sol["w"] / s0
+        crit = critical_w if test == "w" else (tau_critical(sol["dof"], alpha) if sol["dof"] > 1 else float("inf"))
+        absstat = np.abs(np.nan_to_num(stat, nan=0.0))
+        j = int(np.argmax(absstat)) if absstat.size else -1
+        worst = float(absstat[j]) if j >= 0 else 0.0
+        bl = sol["active"][j // 3] if j >= 0 else None
+        rnd = {"round": len(rounds) + 1, "critical_value": float(crit), "max_abs_statistic": worst,
+               "candidate": base[bl]["id"] if bl is not None else None,
+               "component": "XYZ"[j % 3] if j >= 0 else None, "removed": None, "stopped_by_limit": False}
+        rounds.append(rnd)
+        if j < 0 or worst <= crit:
+            break
+        if len(removed) >= max_remove or sol["dof"] - 3 <= 0:
+            rnd["stopped_by_limit"] = True
+            break
+        rest = [k for k in sol["active"] if k != bl]
+        try:
+            nxt = _solve_gnss_lsq(unknown, ctrl, base, rest)
+        except MeasuredNetworkError:
+            rnd["stopped_by_limit"] = True  # removing it would disconnect a point
+            break
+        rnd["removed"] = base[bl]["id"]
+        removed.append(bl)
+        sol = nxt
+    first_stats = sol0["w"] if test == "w" else sol0["w"] / (sqrt(sol0["vtpv"] / sol0["dof"]) if sol0["dof"] > 0 else float("nan"))
+    s0_final = sqrt(sol["vtpv"] / sol["dof"]) if sol["dof"] > 0 else float("nan")
+    final_stats = sol["w"] if test == "w" else sol["w"] / s0_final
+    crit_final = rounds[-1]["critical_value"]
+    pos = {k: r for r, k in enumerate(sol["active"])}
+    pos0 = {k: r for r, k in enumerate(sol0["active"])}
+
+    obs_out = []
+    for k, b in enumerate(base):
+        sig = np.sqrt(np.diag(b["cov"])) * 1000.0
+        item: Dict[str, Any] = {
+            "id": b["id"], "kind": "gnss3d", "from": b["from"], "to": b["to"],
+            "dX_m": float(b["delta"][0]), "dY_m": float(b["delta"][1]), "dZ_m": float(b["delta"][2]),
+            "sigma_mm": [float(s) for s in sig], "status": "ok",
+            "initial_statistic": [float(first_stats[3 * pos0[k] + c]) for c in range(3)],
+        }
+        if k in removed:
+            rnd = next(r for r in rounds if r["removed"] == b["id"])
+            item.update(status="removed", removed_in_round=rnd["round"], statistic_at_removal=rnd["max_abs_statistic"])
+        else:
+            r = pos[k]
+            item["residual_mm"] = [float(sol["v"][3 * r + c]) * 1000.0 for c in range(3)]
+            item["statistic"] = [float(final_stats[3 * r + c]) for c in range(3)]
+            item["redundancy"] = [float(sol["red"][3 * r + c]) for c in range(3)]
+            if any(isfinite(s) and abs(s) > crit_final for s in item["statistic"]):
+                item["status"] = "flagged"
+        obs_out.append(item)
+
+    from .gnss import covariance_ecef_to_enu, ecef_to_geodetic
+    scale = s0_final if sol["dof"] > 0 else 1.0
+    idx = {n: i for i, n in enumerate(unknown)}
+    pts_out = []
+    for n in names:
+        xyz = ctrl[n] if n in ctrl else sol["x"][3 * idx[n]:3 * idx[n] + 3]
+        lat, lon, h = ecef_to_geodetic(xyz)
+        row: Dict[str, Any] = {"name": n, "fixed": n in ctrl, "X": float(xyz[0]), "Y": float(xyz[1]),
+                               "Z": float(xyz[2]), "lat_deg": float(lat), "lon_deg": float(lon), "h": float(h)}
+        if coords[n] is not None and n not in ctrl:
+            row["dXYZ_mm"] = [float(v) for v in (xyz - coords[n]) * 1000.0]
+        if n in idx:
+            Qp = sol["Q"][3 * idx[n]:3 * idx[n] + 3, 3 * idx[n]:3 * idx[n] + 3]
+            row["sigma_XYZ_mm_prior"] = [float(v) for v in np.sqrt(np.diag(Qp)) * 1000.0]
+            row["sigma_XYZ_mm"] = [float(v) * scale for v in row["sigma_XYZ_mm_prior"]]
+            enu = covariance_ecef_to_enu(Qp * scale ** 2, lat, lon)
+            row["sigma_ENU_mm"] = [float(v) for v in np.sqrt(np.clip(np.diag(enu), 0.0, None)) * 1000.0]
+        pts_out.append(row)
+    _ = approx  # approximations only validate connectivity (the model is linear)
+
+    return _finite_or_none({
+        "mode": "measured", "network_type": "gnss3d", "engine": "ctrlnet.measured_networks linear LS (full baseline covariance)",
+        "datum": "fixed", "n_observations": len(base), "n_active": len(sol["active"]),
+        "n_unknowns": 3 * len(unknown), "dof": int(sol["dof"]), "sigma0_prior": 1.0,
+        "sigma0_hat": float(s0_final), "vtpv": float(sol["vtpv"]),
+        "global_test_initial": _global(sol0["vtpv"], sol0["dof"], global_alpha),
+        "global_test": _global(sol["vtpv"], sol["dof"], global_alpha),
+        "snooping": {"test": test, "alpha": float(alpha), "critical_value": float(crit_final),
+                     "removed": [base[k]["id"] for k in removed], "rounds": len(rounds),
+                     "stopped_by_limit": bool(rounds[-1]["stopped_by_limit"]), "history": rounds},
+        "points": pts_out, "observations": obs_out,
+    })
+
+
+# ---------------------------------------------------------------------------
+# I/O, dispatch, report
+# ---------------------------------------------------------------------------
+
+def _read_csv(path: Path) -> List[Dict[str, str]]:
+    text = path.read_text(encoding="utf-8-sig")
+    sample = text[:2048]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    return [{(k or "").strip(): (v or "").strip() for k, v in row.items()}
+            for row in csv.DictReader(io.StringIO(text), dialect=dialect)]
+
+
+def load_network_input(path: Path | str, observations: Optional[Path | str] = None,
+                       network_type: Optional[str] = None) -> Dict[str, Any]:
+    """Read a JSON network file, or a points CSV + observations CSV pair."""
+    import json
+    path = Path(path)
+    if path.suffix.lower() == ".json":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if network_type:
+            data["type"] = network_type
+        return data
+    if observations is None:
+        raise MeasuredNetworkError("CSV 输入需要点文件和观测文件两个 CSV")
+    if not network_type:
+        raise MeasuredNetworkError("CSV 输入需要 --type leveling|gnss3d")
+    pts = _read_csv(path)
+    obs = _read_csv(Path(observations))
+    key = "baselines" if network_type == "gnss3d" else "observations"
+    return {"type": network_type, "points": pts, key: obs}
+
+
+def adjust_network_measured(data: Mapping[str, Any], **kwargs: Any) -> Dict[str, Any]:
+    kind = str(data.get("type") or data.get("network_type") or "").lower()
+    if kind in ("leveling", "levelling", "level"):
+        return adjust_leveling_measured(data.get("points") or [], data.get("observations") or [], **kwargs)
+    if kind in ("gnss3d", "gnss", "gps"):
+        kwargs.pop("datum", None)
+        return adjust_gnss3d_measured(data.get("points") or [], data.get("baselines") or data.get("observations") or [], **kwargs)
+    raise MeasuredNetworkError(f"未知网类型 {kind!r}（leveling 或 gnss3d）")
+
+
+def _n(v: Any, d: int = 2) -> str:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    return f"{x:.{d}f}" if isfinite(x) else "—"
+
+
+def network_report_markdown(result: Mapping[str, Any], title: Optional[str] = None) -> str:
+    kind = result.get("network_type")
+    title = title or ("水准网实测平差报告" if kind == "leveling" else "GNSS 三维基线网实测平差报告")
+    g0, g = result.get("global_test_initial") or {}, result.get("global_test") or {}
+    sn = result.get("snooping") or {}
+    out = [f"# {title}", "",
+           f"- 观测 {result.get('n_observations')}（有效 {result.get('n_active')}），未知数 {result.get('n_unknowns')}，"
+           f"多余观测 {result.get('dof')}",
+           f"- 验后单位权中误差 σ̂0 = {_n(result.get('sigma0_hat'), 4)}（先验 1），vᵀPv = {_n(result.get('vtpv'), 5)}",
+           f"- 整体检验（初始）χ² = {_n(g0.get('statistic'), 3)}，临界 {_n(g0.get('critical_value'), 3)}，"
+           f"{'通过' if g0.get('passed') else '未通过'}；最终 χ² = {_n(g.get('statistic'), 3)}，{'通过' if g.get('passed') else '未通过'}",
+           f"- 数据探测：{sn.get('test')} 检验，临界值 {_n(sn.get('critical_value'), 2)}，剔除 "
+           f"{', '.join(sn.get('removed') or []) or '无'}", ""]
+    if kind == "leveling":
+        out += ["## 高程", "", "| 点 | 固定 | H (m) | σH (mm) |", "|---|---|---|---|"]
+        for p in result.get("points", []):
+            out.append(f"| {p['name']} | {'是' if p['fixed'] else ''} | {p['H']:.4f} | {_n(p.get('sigma_H_mm'))} |")
+        out += ["", "## 观测", "", "| 观测 | 自 | 至 | dh (m) | σ (mm) | 残差 (mm) | 统计量 | r | 状态 |",
+                "|---|---|---|---|---|---|---|---|---|"]
+        for o in result.get("observations", []):
+            out.append(f"| {o['id']} | {o['from']} | {o['to']} | {o['dh_m']:.4f} | {_n(o['sigma_mm'])} | "
+                       f"{_n(o.get('residual_mm'))} | {_n(o.get('statistic'))} | {_n(o.get('redundancy'))} | {o['status']} |")
+    else:
+        out += ["## 坐标（ECEF）", "", "| 点 | 固定 | X (m) | Y (m) | Z (m) | σX/σY/σZ (mm) | σE/σN/σU (mm) |",
+                "|---|---|---|---|---|---|---|"]
+        for p in result.get("points", []):
+            sx = "/".join(_n(v) for v in p.get("sigma_XYZ_mm", [])) or "—"
+            se = "/".join(_n(v) for v in p.get("sigma_ENU_mm", [])) or "—"
+            out.append(f"| {p['name']} | {'是' if p['fixed'] else ''} | {p['X']:.4f} | {p['Y']:.4f} | {p['Z']:.4f} | {sx} | {se} |")
+        out += ["", "## 基线", "", "| 基线 | 自 | 至 | 残差 X/Y/Z (mm) | 统计量 X/Y/Z | 状态 |", "|---|---|---|---|---|---|"]
+        for o in result.get("observations", []):
+            res = "/".join(_n(v) for v in o.get("residual_mm", [])) or "—"
+            st = "/".join(_n(v) for v in o.get("statistic", [])) or "—"
+            out.append(f"| {o['id']} | {o['from']} | {o['to']} | {res} | {st} | {o['status']} |")
+    out += ["", "残差 = 观测值 − 平差值；σ 为验后（乘 σ̂0）。", ""]
+    return "\n".join(out)

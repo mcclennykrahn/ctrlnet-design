@@ -425,6 +425,33 @@ for row in result.observation_records:    # 不含加权约束行
   **不**把 GNSS 大地高换算为正常高。C3 的 `fit_height_anomaly` 提供局部
   ζ 平面近似，可做转换并传播拟合参数协方差，但不是高精度 geoid 模型。
 
+### 7.3 水准网与 GNSS 三维基线网实测平差
+
+`ctrlnet network` / `ctrlnet.measured_networks` 对**实测**高差或 ECEF 基线向量做最小二乘平差、
+χ² 整体检验与迭代数据探测（Baarda w，σ0 已知，默认临界 3.29；或 Pope τ），约定与平面工程的
+`ctrlnet adjust --measured` 相同（残差 = 观测 − 平差，验后中误差乘 σ̂0）。工程库暂不存储这两类网，
+输入为独立的 JSON 或「点 CSV + 观测 CSV」：
+
+```bash
+ctrlnet network data/reference/ghilani_example_12_1.json --format md          # 水准
+ctrlnet network data/reference/ghilani_section_17_8_gps.json --test tau       # GNSS 三维
+ctrlnet network points.csv baselines.csv --type gnss3d --out result.json
+```
+
+- 水准：`dh = H(to) − H(from)`，σ 取 `sigma_mm` 或 `length_km`+`sigma_per_km_mm` 或
+  `n_stations`+`sigma_per_station_mm`；估计/检验复用 `ctrlnet.robust`（与模拟水准网同一引擎）。
+- GNSS：`(dX,dY,dZ) = X(to) − X(from)`（ECEF，m），完整 3×3 协方差（`cov` 6 个上三角元素
+  sxx,sxy,sxz,syy,syz,szz 或 3×3，m²）；固定点可给 ECEF 或经纬度+大地高。相关观测的分量统计量
+  `w_i = (Pv)_i / sqrt((P Qv P)_ii)`，超限时整条基线剔除后重算。输出含 ECEF 与 ENU 点位中误差。
+- 验证（Ghilani & Wolf, *Adjustment Computations*, 4th ed., 2006）：
+  - 例 12.1（pp. 213–216）：B/C/D 高程与书中 448.1087/453.4685/444.9436 差 ≤0.03 mm，残差差
+    ≤0.05 mm；vᵀPv = 1.27212（书 1.26976），σ̂0 = 0.6512（书印 0.6575，但 √(1.26976/3)=0.6506，
+    书内自相矛盾）。r=3 时 |τ| ≤ √3，τ 检验在此网中无法剔除任何观测。
+  - §17.8 GPS 网（Table 17.1 p. 323，输出 pp. 330–331）：参考方差 0.6135、自由度 27、四个未知点坐标
+    （差 ≤0.005 mm）、12 个坐标中误差与 39 个残差分量（差 ≤0.005 mm）全部与书一致。书中 Table 17.1/17.3
+    的 FA ΔZ = −4355.9062 为印误：平差输入（p. 330）用 −4355.8962，只有后者能复现 0.6135
+    （前者得 0.5005）。
+
 ## 8. DEM 通视与地形渲染（B2）
 
 ### 8.1 数据与快速开始

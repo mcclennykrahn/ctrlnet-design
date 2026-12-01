@@ -142,9 +142,37 @@ def tiles_main(argv=None):
     return 0
 
 
+def network_main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="ctrlnet network",
+        description="水准网 / GNSS 三维基线网实测平差（整体检验 + 粗差探测），输入 JSON 或 点CSV + 观测CSV")
+    parser.add_argument("file", type=Path, help="网 JSON（含 type/points/observations|baselines）或点 CSV")
+    parser.add_argument("observations", type=Path, nargs="?", help="观测/基线 CSV（点文件为 CSV 时必填）")
+    parser.add_argument("--type", choices=("leveling", "gnss3d"), help="网类型（CSV 输入必填；JSON 中可省）")
+    parser.add_argument("--test", choices=("w", "tau"), default="w", help="粗差探测：Baarda w 或 Pope τ")
+    parser.add_argument("--alpha", type=float, default=0.001, help="数据探测显著性（默认 0.001 → w 临界 3.29）")
+    parser.add_argument("--max-remove", type=int, help="最多剔除观测/基线数")
+    parser.add_argument("--format", choices=("json", "md"), default="json")
+    parser.add_argument("--out", type=Path, help="写入文件（默认标准输出）")
+    args = parser.parse_args(argv)
+    from .measured_networks import MeasuredNetworkError, adjust_network_measured, load_network_input, network_report_markdown
+    try:
+        data = load_network_input(args.file, args.observations, args.type)
+        result = adjust_network_measured(data, test=args.test, alpha=args.alpha, max_remove=args.max_remove)
+    except (MeasuredNetworkError, OSError, ValueError) as exc:
+        print(f"ctrlnet network: {exc}", file=sys.stderr)
+        return 2
+    content = network_report_markdown(result) if args.format == "md" else json.dumps(result, ensure_ascii=False, indent=2)
+    if args.out:
+        args.out.write_text(content + ("" if content.endswith("\n") else "\n"), encoding="utf-8")
+    else:
+        print(content)
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "import": "导入外业观测（CSV/JSON/GSI）", "new": "由通用点/观测文件新建工程", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "import": "导入外业观测（CSV/JSON/GSI）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -164,6 +192,8 @@ def main(argv=None):
         return new_main(argv[1:])
     if args.command == "tiles":
         return tiles_main(argv[1:])
+    if args.command == "network":
+        return network_main(argv[1:])
     if args.command == "report":
         from .report import main as run
     elif args.command == "package":

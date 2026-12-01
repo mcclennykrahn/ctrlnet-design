@@ -1,0 +1,89 @@
+{
+ "source": "C. D. Ghilani and P. R. Wolf, Adjustment Computations: Spatial Data Analysis, 4th ed., Wiley, 2006. Example 12.1 (statement and Figure 12.3 p. 213, solution pp. 214-216, Eqs. 12.23-12.26).",
+ "units": "metres; sigma in mm (book gives metres)",
+ "type": "leveling",
+ "points": [
+  {
+   "name": "A",
+   "H": 437.596,
+   "fixed": true
+  },
+  {
+   "name": "B"
+  },
+  {
+   "name": "C"
+  },
+  {
+   "name": "D"
+  }
+ ],
+ "observations": [
+  {
+   "id": "AB",
+   "from": "A",
+   "to": "B",
+   "dh": 10.509,
+   "sigma_mm": 6
+  },
+  {
+   "id": "BC",
+   "from": "B",
+   "to": "C",
+   "dh": 5.36,
+   "sigma_mm": 4
+  },
+  {
+   "id": "CD",
+   "from": "C",
+   "to": "D",
+   "dh": -8.523,
+   "sigma_mm": 5
+  },
+  {
+   "id": "DA",
+   "from": "D",
+   "to": "A",
+   "dh": -7.348,
+   "sigma_mm": 3
+  },
+  {
+   "id": "BD",
+   "from": "B",
+   "to": "D",
+   "dh": -3.167,
+   "sigma_mm": 4
+  },
+  {
+   "id": "AC",
+   "from": "A",
+   "to": "C",
+   "dh": 15.881,
+   "sigma_mm": 12
+  }
+ ],
+ "expected": {
+  "H": {
+   "B": 448.1087,
+   "C": 453.4685,
+   "D": 444.9436
+  },
+  "residuals_book_m": {
+   "AB": 0.0037,
+   "BC": -0.0002,
+   "CD": -0.0019,
+   "DA": 0.0004,
+   "BD": 0.0019,
+   "AC": -0.0085
+  },
+  "residual_sign": "book V = AX - L (adjusted - observed); ctrlnet residual = observed - adjusted, i.e. negated",
+  "vtwv": 1.26976,
+  "dof": 3,
+  "S0": 0.6575
+ },
+ "notes": [
+  "Heights and residuals reproduce to the book's 0.1 mm rounding.",
+  "Book inconsistency: sqrt(1.26976/3) = 0.6506, not the printed 0.6575; the book's own 4-decimal residuals give V'WV = 1.27232. ctrlnet (full precision) gives V'WV = 1.27212, S0 = 0.6512.",
+  "With r = 3 the Pope tau statistic is bounded by sqrt(3) = 1.73, so tau snooping cannot reject anything in this network; Baarda w (sigma0 known) can."
+ ]
+}
