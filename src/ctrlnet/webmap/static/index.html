@@ -70,7 +70,7 @@
       <label class="layer-row"><input type="checkbox" id="lyr-observations" checked>
         <span class="swatch swatch-obs"></span><span>观测线（距离/角度 · 通视/遮挡）</span></label>
       <label class="layer-row"><input type="checkbox" id="lyr-ellipses" checked>
-        <span class="swatch swatch-ellipse"></span><span>95% 误差椭圆（放大）</span></label>
+        <span class="swatch swatch-ellipse"></span><span id="lyr-ellipses-label">95% 误差椭圆（放大）</span></label>
       <label class="layer-row"><input type="checkbox" id="lyr-points" checked>
         <span class="swatch swatch-point"></span><span>控制点（固定 / 待定）</span></label>
       <label class="layer-row"><input type="checkbox" id="lyr-scan" checked>
@@ -207,7 +207,7 @@
         <span><i class="lg-unknown"></i>待定点</span>
         <span><i class="lg-visible"></i>通视</span>
         <span><i class="lg-blocked"></i>遮挡</span>
-        <span><i class="lg-ellipse"></i>95% 椭圆</span>
+        <span><i class="lg-ellipse"></i><span id="legend-ellipse-label">95% 椭圆</span></span>
         <span><i class="lg-gcp"></i>配准点</span>
       </div>
     </section>

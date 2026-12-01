@@ -113,12 +113,12 @@ class ProjectStore:
         self.project = load_project(self.project_path)
         self._lock = threading.RLock()
         self._dem: Optional[DEM] = None
-        self._layers: dict[tuple[str, bool], dict] = {}
+        self._layers: dict[tuple[str, bool, Optional[float]], dict] = {}
         self._hillshade: Optional[bytes] = None
         self._registration: Optional[dict] = None
         self._registration_overlay: Optional[bytes] = None
         self._scenario_cache: dict[str, dict] = {}
-        self._result_cache: dict[str, dict] = {}
+        self._result_cache: dict[tuple[str, float], dict] = {}
         self._report_cache: dict[tuple[str, str], tuple[bytes, str, str]] = {}
 
     def reload(self) -> None:
@@ -246,23 +246,27 @@ class ProjectStore:
                     raise KeyError(sid)
             return self._scenario_cache[sid]
 
-    def result(self, scenario_id: Optional[str] = None) -> dict:
+    def result(self, scenario_id: Optional[str] = None, confidence: Optional[float] = None) -> dict:
+        """Design result of a scenario at ``confidence`` (default: the scenario's metadata level, else 95 %);
+        cached per (scenario, level) so the dashboard's confidence dropdown can switch levels."""
         sid = self.resolve_scenario_id(scenario_id)
         with self._lock:
-            if sid not in self._result_cache:
-                item = self.scenario(sid)
+            item = self.scenario(sid)
+            if confidence is None:
                 confidence = float(item.get("metadata", {}).get("confidence", 0.95))
+            key = (sid, round(float(confidence), 6))
+            if key not in self._result_cache:
                 try:
-                    self._result_cache[sid] = get_or_compute_result(
+                    self._result_cache[key] = get_or_compute_result(
                         self.project_path,
                         sid,
-                        options={"confidence": confidence},
+                        options={"confidence": key[1]},
                     )
                 except AdjustmentError as exc:
                     # no / too few observations (rank deficiency): the dashboard must still load so the
                     # user can import or design observations; the reason is shown instead of precision
-                    self._result_cache[sid] = _unsolved_result(item, str(exc))
-            return self._result_cache[sid]
+                    self._result_cache[key] = _unsolved_result(item, str(exc))
+            return self._result_cache[key]
 
     def _scenario_points(self, scenario: dict) -> list[dict]:
         names = scenario.get("metadata", {}).get("points") or scenario.get(
@@ -280,10 +284,10 @@ class ProjectStore:
             lookup[key] = row
         return lookup
 
-    def scenario_payload(self, scenario_id: Optional[str] = None) -> dict:
+    def scenario_payload(self, scenario_id: Optional[str] = None, confidence: Optional[float] = None) -> dict:
         sid = self.resolve_scenario_id(scenario_id)
         scenario = self.scenario(sid)
-        result = self.result(sid)
+        result = self.result(sid, confidence)
         base_points = self._scenario_points(scenario)
         result_points = {row["name"]: row for row in result.get("points") or []}
         network_kind = str((result.get("summary") or {}).get("network_kind") or "planar")
@@ -432,6 +436,9 @@ class ProjectStore:
         )
         analysis["ellipse_scale"] = _nice_scale(max_a, extent)
         analysis.setdefault("confidence", 0.95)
+        level = next((p["ellipse_95"]["confidence"] for p in points if p["ellipse_95"].get("a_m")), None)
+        if confidence is not None or level is not None:  # the level the design ellipses were computed at
+            analysis["confidence"] = float(confidence if confidence is not None else level)
         summary = dict(result.get("summary") or {})
         summary.update(
             {
@@ -482,12 +489,13 @@ class ProjectStore:
         }
 
     # ---- 图层 -----------------------------------------------------
-    def layers(self, scenario_id: Optional[str] = None, *, include_contours: bool = True) -> dict:
+    def layers(self, scenario_id: Optional[str] = None, *, include_contours: bool = True,
+               confidence: Optional[float] = None) -> dict:
         sid = self.resolve_scenario_id(scenario_id)
         with self._lock:
-            key = (sid, include_contours)
+            key = (sid, include_contours, None if confidence is None else round(float(confidence), 6))
             if key not in self._layers:
-                payload = self.scenario_payload(sid)
+                payload = self.scenario_payload(sid, confidence)
                 render_project = self._render_project(payload)
                 if self.has_dem:
                     dem = self.dem.overview() if include_contours else self.dem
@@ -502,8 +510,8 @@ class ProjectStore:
             return self._layers[key]
 
     # ---- 摘要 / 工程载荷 -----------------------------------------
-    def summary(self, scenario_id: Optional[str] = None) -> dict:
-        payload = self.scenario_payload(scenario_id)
+    def summary(self, scenario_id: Optional[str] = None, confidence: Optional[float] = None) -> dict:
+        payload = self.scenario_payload(scenario_id, confidence)
         summary = dict(payload["summary"])
         summary["schema"] = "ctrlnet.project/2"
         if self.has_dem:
@@ -520,9 +528,9 @@ class ProjectStore:
         summary["snapshot_hash"] = payload["snapshot_hash"]
         return summary
 
-    def project_payload(self, scenario_id: Optional[str] = None) -> dict:
+    def project_payload(self, scenario_id: Optional[str] = None, confidence: Optional[float] = None) -> dict:
         sid = self.resolve_scenario_id(scenario_id)
-        payload = self.scenario_payload(sid)
+        payload = self.scenario_payload(sid, confidence)
         return {
             "schema": "ctrlnet.project/2",
             "id": self.project.get("id"),

@@ -267,6 +267,15 @@ def create_app(
             "selected_scenario": store.default_scenario_id(),
         }
 
+    def _confidence_or_422(value: Optional[str]) -> Optional[float]:
+        if value is None or str(value).strip() == "":
+            return None
+        from ..ellipses import parse_confidence
+        try:
+            return parse_confidence(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @app.get("/api/scenarios", summary="方案列表")
     def scenarios() -> JSONResponse:
         return JSONResponse(
@@ -278,28 +287,33 @@ def create_app(
         )
 
     @app.get("/api/scenario/{scenario_id}", summary="方案详情（点/观测/椭圆/统计）")
-    def scenario(scenario_id: str) -> JSONResponse:
+    def scenario(scenario_id: str, confidence: Optional[str] = Query(None, max_length=8, description="设计误差椭圆置信水平：90 / 95 / 99，默认方案设定或 95")) -> JSONResponse:
         sid = _scenario_or_404(scenario_id)
+        conf = _confidence_or_422(confidence)
         try:
-            return JSONResponse(store.scenario_payload(sid))
+            return JSONResponse(store.scenario_payload(sid, conf))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.get("/api/project", summary="工程详情（可指定方案）")
-    def project(scenario: Optional[str] = Query(None, description="方案 id 或名称")) -> JSONResponse:
+    def project(scenario: Optional[str] = Query(None, description="方案 id 或名称"),
+                confidence: Optional[str] = Query(None, max_length=8, description="设计误差椭圆置信水平：90 / 95 / 99，默认方案设定或 95")) -> JSONResponse:
         sid = _scenario_or_404(scenario)
+        conf = _confidence_or_422(confidence)
         try:
-            return JSONResponse(store.project_payload(sid))
+            return JSONResponse(store.project_payload(sid, conf))
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.get("/api/layers", summary="图层清单与 GeoJSON（可指定方案）")
-    def layers(scenario: Optional[str] = Query(None, description="方案 id 或名称"), terrain: bool = True) -> JSONResponse:
+    def layers(scenario: Optional[str] = Query(None, description="方案 id 或名称"), terrain: bool = True,
+               confidence: Optional[str] = Query(None, max_length=8, description="设计误差椭圆置信水平：90 / 95 / 99，默认方案设定或 95")) -> JSONResponse:
         sid = _scenario_or_404(scenario)
+        conf = _confidence_or_422(confidence)
         try:
-            payload = store.layers(sid, include_contours=terrain)
+            payload = store.layers(sid, include_contours=terrain, confidence=conf)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return JSONResponse(payload)
@@ -348,7 +362,7 @@ def create_app(
         return build_profile(store, *refs)
 
     @app.get("/api/layers/geographic")
-    def geographic_layers(scenario: Optional[str] = None):
+    def geographic_layers(scenario: Optional[str] = None, confidence: Optional[str] = None):
         """UTM 原生图形转 WGS84；复用 Krüger 正反算，不依赖 pyproj。"""
         import copy
         from ..geodesy import gauss_inverse
@@ -362,7 +376,8 @@ def create_app(
             zone = epsg - (32700 if south else 32600)
             if not 1 <= zone <= 60:
                 raise ValueError("仅支持 WGS84 UTM EPSG:326xx/327xx")
-            payload = copy.deepcopy(store.layers(_scenario_or_404(scenario), include_contours=True))
+            payload = copy.deepcopy(store.layers(_scenario_or_404(scenario), include_contours=True,
+                                                 confidence=_confidence_or_422(confidence)))
             def convert(coords):
                 if isinstance(coords[0], (int, float)):
                     lat, lon = gauss_inverse((coords[1] - (10000000 if south else 0)) / .9996,

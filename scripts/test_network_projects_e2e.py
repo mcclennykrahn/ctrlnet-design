@@ -69,13 +69,62 @@ def _ell_sets(data):
     return top + [c['ellipses'] for c in data.get('components') or [] if c.get('ellipses')]
 
 
+def _pick_conf(page, value):
+    """Pick the panel confidence; the dashboard design overlay reloads and the panel's source re-runs."""
+    page.evaluate('window.ctrlnetDesignLevelReady = false')
+    page.select_option('#measured-confidence', value)
+    page.wait_for_function('window.ctrlnetDesignLevelReady === true', timeout=120000)
+
+
+def _dashboard_overlay(page):
+    """Drawn design ellipses of the main dashboard map: properties, popup text, polygon reach from its centre."""
+    return page.evaluate("""() => {
+        const out = {level: window.ctrlnetDesignLevel, legend: document.querySelector('#legend-ellipse-label').textContent,
+                     layer: document.querySelector('#lyr-ellipses-label').textContent, features: []};
+        if (window.ctrlnetDesignEllipses) window.ctrlnetDesignEllipses.eachLayer(l => {
+          const p = l.feature.properties, ring = l.getLatLngs()[0];
+          const c = ring.reduce((s, v) => [s[0] + v.lat / ring.length, s[1] + v.lng / ring.length], [0, 0]);
+          const reach = Math.max(...ring.map(v => Math.hypot(v.lat - c[0], v.lng - c[1])));
+          const pop = l.getPopup() ? l.getPopup().getContent() : '';
+          out.features.push({name: p.name, a_mm: p.a_mm, b_mm: p.b_mm, confidence: p.confidence, scale: p.scale, reach, popup: String(pop)});
+        });
+        out.features.sort((x, y) => x.name < y.name ? -1 : 1);
+        return out; }""")
+
+
+def check_dashboard_level(page, before):
+    """Main dashboard design overlay at 99 %: a-priori (σ0 = 1) design ellipses rescale by √χ²(0.01;2)/√χ²(0.05;2),
+    popups / legend / layer list read 99 %, and the drawn polygons grow by the same ratio."""
+    from math import sqrt
+    from scipy.stats import chi2
+    ratio = sqrt(chi2.isf(0.01, 2)) / sqrt(chi2.isf(0.05, 2))
+    after = _dashboard_overlay(page)
+    assert before['level'] in (None, 0.95) and after['level'] == 0.99, (before['level'], after['level'])
+    assert after['legend'] == '99% 椭圆' and after['layer'].startswith('99% '), after
+    assert [f['name'] for f in after['features']] == [f['name'] for f in before['features']]
+    for b, a in zip(before['features'], after['features']):
+        assert a['confidence'] == 0.99 and '99% 误差椭圆' in a['popup'], a
+        assert abs(a['a_mm'] - b['a_mm'] * ratio) < 2e-3 and abs(a['b_mm'] - b['b_mm'] * ratio) < 2e-3, (a, b)
+        # the display magnification is re-chosen per level (props.scale): compare reach per unit magnification
+        got = (a['reach'] / a['scale']) / (b['reach'] / b['scale'])
+        assert abs(got - ratio) < 1e-3 * ratio + 2e-3 / max(b['a_mm'], 1e-9), (a['reach'], a['scale'], b['reach'], b['scale'])
+    first = after['features'][0] if after['features'] else None
+    return {'n': len(after['features']), 'ratio_expected': ratio,
+            'first': first and {'name': first['name'], 'a95_mm': before['features'][0]['a_mm'], 'a99_mm': first['a_mm'],
+                                'scale95': before['features'][0]['scale'], 'scale99': first['scale'],
+                                'reach_per_scale_ratio': (first['reach'] / first['scale'])
+                                / (before['features'][0]['reach'] / before['features'][0]['scale'])}}
+
+
 def check_confidence(page, kind):
     """User-selected ellipse confidence (99 %): measured factors √(2F(0.01; 2, dof)) (χ² without redundancy),
     √F(0.01; 1, dof) / √(3F(0.01; 3, dof)) for GNSS / hybrid, rescaled semi-axes, drawn size, labels, export header,
     report link; a-priori factor √χ²(0.01; 2) = 3.0349 via the design button; then back to 95 %."""
     from math import sqrt
     from scipy.stats import chi2, f
-    page.select_option('#measured-confidence', '99')
+    before = _dashboard_overlay(page)
+    _pick_conf(page, '99')
+    dash = check_dashboard_level(page, before)
     page.evaluate('window.ctrlnetMeasured = null')
     page.click('#measured-run')
     page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
@@ -117,7 +166,10 @@ def check_confidence(page, kind):
     assert dsets and all(abs(e['factor'] - sqrt(chi2.isf(0.01, 2))) < 1e-12 and e['confidence'] == 0.99 for e in dsets)
     assert '最大 99% 长半轴' in page.inner_text('#measured-summary')
     rec['design_factor'] = dsets[0]['factor']
-    page.select_option('#measured-confidence', '95')
+    rec['dashboard'] = dash
+    _pick_conf(page, '95')
+    back = _dashboard_overlay(page)
+    assert back['level'] == 0.95 and all(abs(f['a_mm'] - g['a_mm']) < 1e-9 for f, g in zip(back['features'], before['features'])), back
     page.evaluate('window.ctrlnetMeasured = null')
     page.click('#measured-run')
     page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
@@ -681,7 +733,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             if kind == 'hybrid':  # header PDF button: real download through the browser
                 page.fill('#measured-tolerance', '5mm+0ppm')  # the report's ellipse section checks the panel tolerance
                 page.dispatch_event('#measured-tolerance', 'change')
-                page.select_option('#measured-confidence', '99')  # …at the panel's ellipse confidence level
+                _pick_conf(page, '99')  # …at the panel's ellipse confidence level
                 href = page.get_attribute('#report-pdf', 'href')
                 assert 'confidence=99' in href, href
                 assert 'measured_model=hybrid' in href and 'measured_zeta=plane' in href, href
@@ -744,7 +796,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             if kind == 'hybrid':
                 page.fill('#measured-tolerance', '')
                 page.dispatch_event('#measured-tolerance', 'change')
-                page.select_option('#measured-confidence', '95')
+                _pick_conf(page, '95')
             if kind == 'hybrid':  # geoid grid: upload a GTX through the panel, then zeta = grid
                 gtx = out / 'hybrid_plane_grid.gtx'
                 write_gtx(hyb_plane_grid(), gtx)

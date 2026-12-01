@@ -307,6 +307,7 @@ HTML / Markdown / PDF 报告的第 12 章（实测平差）最后一节是「误
   * 命令行：`ctrlnet adjust --ellipse-confidence 99`，实测和设计都适用；报告用 `python -m ctrlnet.report --confidence 99`（也接受 0.99 / 99%）。
   * API：`?confidence=99`，适用于 `/api/adjust/measured`、`/api/design/ellipses`、`/api/report`。格式错误时，前两个返回 422，报告返回 400。
   * 网页：面板里的「置信」下拉框（90/95/99），同时作用于实测、设计椭圆、导出链接和报告链接。地图上的显示水平和提示、限差结论跟着变。
+  * 主地图设计叠加层也跟着这个下拉框变：`/api/scenario/{id}`、`/api/project`、`/api/layers`、`/api/layers/geographic` 都接受 `?confidence=`（错误值返回 422；不传时用方案设定的水平，没有设定就是 95 %）。每个水平在服务端单独计算并缓存（会在工程库里新增一条设计结果）。椭圆和点位弹窗、检查器、图层列表、图例都显示实际水平。显示放大倍数按新水平的椭圆尺寸重新选择。换水平时地图视野不变，面板当前的实测/设计椭圆会按新水平重新计算。只有平面（二维）设计椭圆画在主地图上；纯 GNSS 和联合网的主地图没有二维设计椭圆，它们的椭圆看面板。
 * **导出命名**：列名、DXF 图层和点表字段都跟随置信水平，例如 `a99_mm`、`ppm99`、`U99_mm`、DXF 图层 `ELLIPSE_99` / `ELLIPSE_REL99`、点表 `ellipse99_a_mm` / `h99_mm`。默认 95 % 时与以前完全相同。
 
 **验证**（`tests/test_ellipse_confidence.py`）：

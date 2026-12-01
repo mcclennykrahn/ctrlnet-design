@@ -197,14 +197,24 @@
     };
   }
 
+  function confLabel(c) {  // design ellipse level of a feature (0.95 → "95%")
+    return String(Math.round(Number(c || 0.95) * 10000) / 100) + "%";
+  }
+  // the dashboard's design layers follow the panel's confidence dropdown ("" = scenario default / 95 %)
+  function designConf() {
+    const el = document.getElementById("measured-confidence");
+    return el && el.value !== "95" ? "&confidence=" + encodeURIComponent(el.value) : "";
+  }
+
   function pointPopup(props) {
     const fixedTag = props.fixed
       ? '<span class="tag tag-fixed">固定</span>'
       : '<span class="tag tag-free">待定</span>';
+    const lvl = confLabel(props.ellipse_confidence) + " 椭圆";
     const ellipse = props.ellipse_a_mm > 0
-      ? "<span>95% 椭圆</span><span>" + fmt(props.ellipse_a_mm, 2) + " × " +
+      ? "<span>" + lvl + "</span><span>" + fmt(props.ellipse_a_mm, 2) + " × " +
         fmt(props.ellipse_b_mm, 2) + " mm / " + fmt(props.ellipse_azimuth_deg, 1) + "°</span>"
-      : "<span>95% 椭圆</span><span>固定点协方差为 0</span>";
+      : "<span>" + lvl + "</span><span>固定点协方差为 0</span>";
     return '<h3>' + esc(props.name) + fixedTag + "</h3>" +
       '<div class="kv">' +
       "<span>E / N</span><span>" + fmt(props.E, 3) + " / " + fmt(props.N, 3) + " m</span>" +
@@ -227,9 +237,9 @@
       "<dt>σE / σN</dt><dd>" + fmt(props.sigma_E_mm, 2) + " / " + fmt(props.sigma_N_mm, 2) + " mm</dd>" +
       "<dt>点位 mp</dt><dd>" + fmt(props.mp_mm, 2) + " mm</dd>" +
       (props.ellipse_a_mm > 0
-        ? "<dt>95% 椭圆</dt><dd>a=" + fmt(props.ellipse_a_mm, 2) + " mm, b=" +
+        ? "<dt>" + confLabel(props.ellipse_confidence) + " 椭圆</dt><dd>a=" + fmt(props.ellipse_a_mm, 2) + " mm, b=" +
           fmt(props.ellipse_b_mm, 2) + " mm, az=" + fmt(props.ellipse_azimuth_deg, 1) + "°</dd>"
-        : "<dt>95% 椭圆</dt><dd>固定点，无误差椭圆</dd>") +
+        : "<dt>" + confLabel(props.ellipse_confidence) + " 椭圆</dt><dd>固定点，无误差椭圆</dd>") +
       dlPairs(pointNetworkPairs(props)) +
       "</dl>";
   }
@@ -369,13 +379,13 @@
       pane: "ellipsePane", style: styleEllipses,
       onEachFeature: function (feature, layer) {
         const props = feature.properties;
-        layer.bindPopup("<h3>" + esc(props.name) + " · 95% 误差椭圆</h3>" +
+        layer.bindPopup("<h3>" + esc(props.name) + " · " + confLabel(props.confidence) + " 误差椭圆</h3>" +
           '<div class="kv"><span>半长轴 a</span><span>' + fmt(props.a_mm, 2) + " mm</span>" +
           "<span>半短轴 b</span><span>" + fmt(props.b_mm, 2) + " mm</span>" +
           "<span>方位角</span><span>" + fmt(props.azimuth_deg, 1) + "°</span>" +
           "<span>显示放大</span><span>" + fmtInt(props.scale) + " ×</span></div>");
         layer.on("click", function () {
-          setInspector("<h3>" + esc(props.name) + ' · 95% 椭圆</h3><dl class="kv">' +
+          setInspector("<h3>" + esc(props.name) + " · " + confLabel(props.confidence) + ' 椭圆</h3><dl class="kv">' +
             "<dt>半长轴 a</dt><dd>" + fmt(props.a_mm, 2) + " mm</dd>" +
             "<dt>半短轴 b</dt><dd>" + fmt(props.b_mm, 2) + " mm</dd>" +
             "<dt>方位角</dt><dd>" + fmt(props.azimuth_deg, 1) + "°</dd>" +
@@ -402,7 +412,15 @@
     if (group && map.hasLayer(group)) map.removeLayer(group);
   }
 
+  function setEllipseLabels(layersPayload) {
+    const level = confLabel((layersPayload.analysis || {}).confidence);
+    ["lyr-ellipses-label", "legend-ellipse-label"].forEach((id, i) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = level + (i ? " 椭圆" : " 误差椭圆（放大）");
+    });
+  }
   function applyScenarioLayers(layersPayload) {
+    setEllipseLabels(layersPayload);
     const byId = {};
     layersPayload.layers.forEach(function (layer) { byId[layer.id] = layer; });
     removeGroup("observations");
@@ -414,6 +432,7 @@
     }
     if (byId.ellipses) {
       state.groups.ellipses = makeEllipseLayer(byId.ellipses.geojson);
+      window.ctrlnetDesignEllipses = state.groups.ellipses;  // e2e: the drawn dashboard design overlay
     }
     if (byId.points) {
       state.groups.points = makePointLayer(byId.points.geojson);
@@ -898,14 +917,15 @@
     if (pdfLink) pdfLink.href = "/api/report" + query + "&format=pdf";
   }
 
-  async function switchScenario(scenarioId) {
+  async function switchScenario(scenarioId, opts) {
+    const keepView = !!(opts && opts.keepView);
     const select = document.getElementById("scenario-select");
     const previous = state.selectedScenario;
     select.disabled = true;
     document.getElementById("scenario-meta").textContent = "正在切换方案…";
     try {
-      const payload = await getJSON("/api/scenario/" + encodeURIComponent(scenarioId));
-      const layers = await getJSON("/api/layers?terrain=false&scenario=" + encodeURIComponent(scenarioId));
+      const payload = await getJSON("/api/scenario/" + encodeURIComponent(scenarioId) + designConf().replace("&", "?"));
+      const layers = await getJSON("/api/layers?terrain=false&scenario=" + encodeURIComponent(scenarioId) + designConf());
       state.selectedScenario = scenarioId;
       state.project.selected_scenario = scenarioId;
       state.project.summary = payload.summary;
@@ -920,12 +940,13 @@
       renderTopStats(payload.summary, payload.scenario);
       applyScenarioLayers(layers);
       await refreshXYZ();
-      fitScenarioView(payload.points, 6);
+      if (!keepView) fitScenarioView(payload.points, 6);
       updateReportLinks();
       document.getElementById("status-mode").textContent =
         "方案：" + payload.scenario.name + " · v" + payload.scenario.version;
-      resetInspector();
+      if (!keepView) resetInspector();
       window.ctrlnetScenarioReady = scenarioId;
+      window.ctrlnetDesignLevel = payload.analysis && payload.analysis.confidence;
       return payload;
     } catch (error) {
       state.selectedScenario = previous;
@@ -958,7 +979,7 @@
   async function refreshXYZ() {
     if (!xyzMap || document.getElementById("dashboard-basemap").value === "offline") return;
     const sid = state.selectedScenario;
-    const data = await getJSON("/api/layers/geographic?scenario=" + encodeURIComponent(sid));
+    const data = await getJSON("/api/layers/geographic?scenario=" + encodeURIComponent(sid) + designConf());
     if (sid !== state.selectedScenario) return;
     Object.values(xyzLayers).forEach(layer => xyzMap.removeLayer(layer));
     xyzLayers = {};
@@ -966,7 +987,7 @@
       const group = L.geoJSON(layer.geojson, {
         style: layer.id === "contours" ? styleContours : layer.id === "observations" ? styleObservations : layer.id === "ellipses" ? styleEllipses : undefined,
         pointToLayer: (feature, latlng) => L.circleMarker(latlng, {pane:"pointPane", radius:6, fillOpacity:.9, color:feature.properties.fixed ? "#f59e0b" : "#22c55e"}),
-        onEachFeature: (feature, item) => item.bindPopup(layer.id === "points" ? pointPopup(feature.properties) : layer.id === "observations" ? observationPopup(feature.properties) : "95% 误差椭圆（放大）")
+        onEachFeature: (feature, item) => item.bindPopup(layer.id === "points" ? pointPopup(feature.properties) : layer.id === "observations" ? observationPopup(feature.properties) : esc(layer.title || "误差椭圆（放大）"))
       });
       // 样式中的原米制 pane 在此地图也创建，保持原有颜色。
       xyzLayers[layer.id] = group;
@@ -1367,6 +1388,23 @@
     });
     const status = document.getElementById("measured-status");
     const box = document.getElementById("measured-result");
+    document.getElementById("measured-confidence").addEventListener("change", async () => {
+      // dashboard design overlay + popups at the new level, then the panel's current ellipse source again
+      window.ctrlnetDesignLevelReady = false;
+      const source = box.hidden ? "" : box.dataset.source;
+      try {
+        await switchScenario(state.selectedScenario, {keepView: true});
+        const btn = document.getElementById(source === "design" ? "design-ellipse-run" : "measured-run");
+        if (source === "design" || source === "measured") {
+          btn.click();
+          for (let i = 0; i < 1200 && btn.disabled; i++) await new Promise(r => setTimeout(r, 50));
+        }
+      } catch (err) {
+        // switchScenario already reported the error
+      } finally {
+        window.ctrlnetDesignLevelReady = true;
+      }
+    });
     const fmt = (v, d) => (v === null || v === undefined || !Number.isFinite(Number(v))) ? "—" : Number(v).toFixed(d);
     function query(extra) {
       return "/api/adjust/measured?scenario=" + encodeURIComponent(state.selectedScenario) +
@@ -1865,6 +1903,7 @@
       const layers = await getJSON("/api/layers?terrain=false&scenario=" + encodeURIComponent(state.selectedScenario));
       state.layers = layers;
       addLayerGroups(layers);
+      setEllipseLabels(layers);
       await refreshTerrain();
       bindButtons();
       await setupDashboardBasemaps();

@@ -178,6 +178,7 @@ def build_point_geojson(project: dict) -> dict:
                     "ellipse_a_mm": float(ellipse.get("a_m", 0.0) * 1000.0),
                     "ellipse_b_mm": float(ellipse.get("b_m", 0.0) * 1000.0),
                     "ellipse_azimuth_deg": float(ellipse.get("azimuth_deg", 0.0)),
+                    "ellipse_confidence": float(ellipse.get("confidence") or 0.95),
                     # levelling / 3-D GNSS datum flags and design precision (only when present)
                     **{k: point[k] for k in ("fixed_h", "fixed_3d", "sigma_H_mm", "sigma_3d_mm", "sigma_ENU_mm")
                        if k in point},
@@ -442,7 +443,7 @@ def build_layers(project: dict, dem: Optional[DEM], *, contour_interval: float =
         },
         {
             "id": "ellipses",
-            "title": "95% 误差椭圆（放大）",
+            "title": f"{float((project.get('analysis') or {}).get('confidence', 0.95)) * 100:g}% 误差椭圆（放大）",
             "kind": "geojson",
             "geojson": build_ellipse_geojson(project),
         },
