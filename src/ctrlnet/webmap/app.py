@@ -596,6 +596,20 @@ def create_app(
     return app
 
 
-app = create_app()
+_default_app: Optional[FastAPI] = None
+
+
+def __getattr__(name: str):
+    """``app`` (for ``uvicorn ctrlnet.webmap.app:app``) is built on first access, not at import.
+
+    Building it opens the default project (``CTRLNET_DB`` or ``data/sample/demo_project.sqlite``),
+    which runs schema migrations; importing ``create_app`` must not touch any project file.
+    """
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            _default_app = create_app()
+        return _default_app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = ["app", "build_profile", "create_app", "parse_endpoint"]

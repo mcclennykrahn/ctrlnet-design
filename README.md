@@ -180,6 +180,12 @@ cd /workspace/ctrlnet-design
 两条 xfail 为论文 19/27 角算例的已知不可复现项；FastAPI TestClient 会提示
 一条 httpx 弃用警告，不影响结果）。
 
+浏览器端到端脚本（`scripts/test_*_e2e.py`）经 `scripts/e2e_browser.py` 选择 Chromium：
+`CTRLNET_CHROME` → 旧变量 `CHROMIUM_EXECUTABLE` → `/opt/ungoogled-chromium/chrome`、
+`/usr/bin/google-chrome`、`/usr/bin/chromium(-browser)` 中第一个存在的 → Playwright 自带浏览器。
+`import ctrlnet.webmap.app` 不再打开或迁移任何工程；`app` 在首次访问（如
+`uvicorn ctrlnet.webmap.app:app`）时才按 `CTRLNET_DB` 创建。
+
 ### 持续集成
 
 工作流文件放在 `ci/github-actions-ci.yml`（推送用的 token 没有 `workflow` 权限，暂不能直接写入
