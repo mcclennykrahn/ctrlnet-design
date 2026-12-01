@@ -173,7 +173,9 @@ def _observation_prior(row: Mapping[str, Any]) -> str:
         a_m = float(row.get("a_m", row.get("a", 0.002)) or 0.002)
         return f"a={_fmt(a_m * 1000.0, 3)} mm, b={_fmt(row.get('b_ppm'), 2)} ppm"
     if kind in ("angle", "direction", "azimuth"):
-        return f"σ={_fmt(row.get('sigma_arcsec', row.get('sigma')), 2)}″"
+        sigma = row.get('sigma_arcsec', row.get('sigma'))
+        small = sigma is not None and 0 < abs(float(sigma)) < 0.1
+        return f"σ={_fmt(sigma, 4 if small else 2)}″"
     if kind == "gnss":
         return f"σE={_fmt(row.get('sigma_E'), 3)} m, σN={_fmt(row.get('sigma_N'), 3)} m"
     return "—"
@@ -309,6 +311,59 @@ def _figure_reliability(result: Mapping[str, Any], path: Path) -> None:
         fig.savefig(path, dpi=170, bbox_inches="tight", facecolor="white")
     finally:
         plt.close(fig)
+
+
+def _figure_measured(result: Mapping[str, Any], path: Path) -> None:
+    """Bar chart of |test statistic| per observation with the snooping critical value."""
+    rows = [o for o in result.get("observations") or []
+            if (o.get("statistic") if o.get("statistic") is not None else o.get("statistic_at_removal")) is not None]
+    if not rows:
+        return
+    values = [abs(float(o["statistic"] if o.get("statistic") is not None else o["statistic_at_removal"])) for o in rows]
+    colors = ["#dc2626" if o["status"] == "removed" else ("#d97706" if o["status"] == "flagged" else COLOR_ACCENT)
+              for o in rows]
+    critical = (result.get("snooping") or {}).get("critical_value")
+    fig, ax = plt.subplots(figsize=(8.4, 4.2))
+    try:
+        x = np.arange(len(values))
+        ax.bar(x, values, color=colors, alpha=0.85, width=0.78)
+        if critical is not None and math.isfinite(float(critical)):
+            ax.axhline(float(critical), color="#dc2626", lw=1.0, ls="--", label=f"critical {float(critical):.2f}")
+            ax.legend(fontsize=8)
+        test = (result.get("snooping") or {}).get("test", "w")
+        ax.set_ylabel("|w|" if test == "w" else "|tau|")
+        ax.set_xlabel("observations (red = removed; removed bars show the value at removal)")
+        ax.set_title(f"Measured adjustment: test statistics (n={len(values)})")
+        if len(values) <= 24:
+            ax.set_xticks(x)
+            ax.set_xticklabels([str(o["id"]) for o in rows], rotation=45, ha="right", fontsize=7)
+        else:
+            ax.set_xticks([])
+        ax.grid(axis="y", alpha=0.18, lw=0.5)
+        fig.tight_layout()
+        fig.savefig(path, dpi=170, bbox_inches="tight", facecolor="white")
+    finally:
+        plt.close(fig)
+
+
+def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, test: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
+    if mode == "off":
+        return None, "未启用（--measured off）。"
+    from .exceptions import CtrlnetError
+    from .measured import MeasuredDataError, run_measured_adjustment
+    try:
+        return run_measured_adjustment(project_path, scenario_id, test=test), ""
+    except MeasuredDataError as exc:
+        if mode == "on":
+            raise
+        first = str(exc).splitlines()
+        detail = first[1] if len(first) > 1 else first[0]
+        return None, f"方案观测缺少实测值或含不支持的类型，未做实测平差（例如：{detail}）。可用 `ctrlnet import` 导入外业观测。"
+    except CtrlnetError as exc:
+        if mode == "on":
+            raise
+        return None, f"实测平差失败：{exc}"
 
 
 def _figure_comparison(summaries: Sequence[Mapping[str, Any]], path: Path) -> None:
@@ -461,6 +516,8 @@ def _collect(
     confidence: float,
     title: Optional[str],
     out_dir: Path,
+    measured: str = "auto",
+    measured_test: str = "w",
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -551,6 +608,16 @@ def _collect(
             _figure_visibility(visibility, visibility_path)
             if visibility_path.exists():
                 figures.append(("通视最小净空", visibility_path))
+        except Exception:
+            pass
+
+    measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test)
+    if measured_result is not None:
+        measured_path = assets_dir / "measured_statistics.png"
+        try:
+            _figure_measured(measured_result, measured_path)
+            if measured_path.exists():
+                figures.append(("实测平差检验统计量", measured_path))
         except Exception:
             pass
 
@@ -697,6 +764,8 @@ def _collect(
         "errors": errors,
         "comparison_rows": comparison_rows,
         "figures": figures,
+        "measured": measured_result,
+        "measured_note": measured_note,
         "observation_rows": obs_table_rows,
         "point_rows": point_rows,
         "edge_rows": edge_rows,
@@ -733,7 +802,10 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     lines.append(
         f"> 引擎：ctrlnet {ENGINE_VERSION}；生成时间：{data['generated_at']}  "
     )
-    lines.append("> 本报告为设计态/先验精度，不含实测残差与单位权方差估计。")
+    if data.get("measured"):
+        lines.append("> 第 1–10 节为设计态/先验精度；第 12 节为观测值的实测平差（残差、单位权方差与粗差探测）。")
+    else:
+        lines.append("> 本报告为设计态/先验精度，不含实测残差与单位权方差估计。")
     lines.append("")
 
     # 1. 工程概况
@@ -945,8 +1017,11 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         lines.append(f"*图：{caption}*")
         lines.append("")
 
-    # 12. 复现
-    lines.append("## 12. 复现与数据版本")
+    # 12. 实测平差
+    lines.extend(_measured_markdown(data))
+
+    # 13. 复现
+    lines.append("## 13. 复现与数据版本")
     lines.append("")
     lines.append("```bash")
     lines.append(
@@ -965,6 +1040,87 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     lines.append("- 结果按 `input_hash` 缓存在 `data/sample/demo_project.sqlite` 的 `results` 表。")
     lines.append("")
     return "\n".join(lines)
+
+
+MEASURED_TABLE_LIMIT = 40
+
+
+def _measured_markdown(data: Mapping[str, Any]) -> List[str]:
+    lines = ["## 12. 实测平差与粗差探测", ""]
+    result = data.get("measured")
+    if not result:
+        lines += [str(data.get("measured_note") or "未做实测平差。"), ""]
+        return lines
+    g0, g = result["global_test_initial"], result["global_test"]
+    sn = result["snooping"]
+    test_name = "Baarda w" if sn["test"] == "w" else "Pope τ"
+    lines.append(
+        f"- 引擎：{result['engine']}；基准：{result['datum']}；"
+        f"{'收敛' if result['converged'] else '未收敛'}（{result['iterations']} 次迭代）。"
+    )
+    lines.append(
+        f"- 观测 {result['n_observations']}（参与 {result['n_active']}），未知数 {result['n_unknowns']}，"
+        f"多余观测 {result['dof']}；先验 σ0 = 1，验后 σ̂0 = {_fmt(result['sigma0_hat'], 3)}"
+        f"（单位权方差 {_fmt((result['sigma0_hat'] or 0.0) ** 2, 4)}）。"
+    )
+    def verdict(gt: Mapping[str, Any]) -> str:
+        return "通过" if gt["passed"] else "拒绝"
+    lines.append(
+        f"- χ² 整体检验（α = {g['alpha']}，单侧上限）：剔除前 {_fmt(g0['statistic'], 2)} / 临界 {_fmt(g0['critical_value'], 2)}"
+        f"（{verdict(g0)}）；最终 {_fmt(g['statistic'], 2)} / 临界 {_fmt(g['critical_value'], 2)}（{verdict(g)}）。"
+    )
+    removed = ", ".join(sn["removed"]) if sn["removed"] else "无"
+    lines.append(
+        f"- 数据探测：{test_name}，α = {sn['alpha']}，临界值 {_fmt(sn['critical_value'], 2)}；剔除：{removed}"
+        + ("（达到剔除上限）" if sn.get("stopped_by_limit") else "") + "。"
+    )
+    if result.get("robust"):
+        rb = result["robust"]
+        lines.append(f"- 稳健估计 {rb['method']}：淘汰 {', '.join(rb['outliers']) or '无'}；σ̂0 = {_fmt(rb['sigma0_hat'], 3)}。")
+    if result["dof"] > 0 and (result["sigma0_hat"] or 0.0) < 1e-6:
+        lines.append("")
+        lines.append("> 注意：残差≈0，观测值与工程坐标完全一致，可能是由坐标反算的设计值而非外业实测值；以下统计无检验意义。")
+    lines.append("")
+    lines.append("### 12.1 平差坐标")
+    lines.append("")
+    point_rows = []
+    for p in result["points"]:
+        point_rows.append([p["name"], "是" if p["fixed"] else "", f"{p['E']:.4f}", f"{p['N']:.4f}",
+                           _fmt(p.get("dE_mm"), 2), _fmt(p.get("dN_mm"), 2), _fmt(p.get("sigma_E_mm"), 2),
+                           _fmt(p.get("sigma_N_mm"), 2)])
+    lines.append(_md_table(["点", "固定", "E (m)", "N (m)", "ΔE (mm)", "ΔN (mm)", "σE (mm)", "σN (mm)"], point_rows,
+                           ["---", "---", "---:", "---:", "---:", "---:", "---:", "---:"]))
+    lines.append("")
+    lines.append("ΔE/ΔN = 平差坐标 − 工程中存储的近似坐标；σ 为验后（乘 σ̂0）。")
+    lines.append("")
+    lines.append("### 12.2 观测残差与检验")
+    lines.append("")
+    obs = list(result["observations"])
+    def stat_of(o: Mapping[str, Any]) -> float:
+        v = o.get("statistic") if o.get("statistic") is not None else o.get("statistic_at_removal")
+        return abs(float(v)) if v is not None else -1.0
+    shown = obs
+    if len(obs) > MEASURED_TABLE_LIMIT:
+        priority = sorted(obs, key=lambda o: (o["status"] == "ok", -stat_of(o)))
+        keep = {id(o) for o in priority[:MEASURED_TABLE_LIMIT]}
+        shown = [o for o in obs if id(o) in keep]
+        lines.append(f"共 {len(obs)} 条，仅列出剔除/超限及统计量最大的 {len(shown)} 条；完整表见 `ctrlnet adjust --measured --format obs-csv`。")
+        lines.append("")
+    status_text = {"ok": "正常", "removed": "已剔除", "flagged": "超限"}
+    obs_rows = []
+    for o in shown:
+        stat = o.get("statistic") if o.get("statistic") is not None else o.get("statistic_at_removal")
+        residual = "—" if o.get("residual") is None else f"{_fmt(o['residual'], 2)} {'mm' if o['unit'] == 'mm' else '″'}"
+        obs_rows.append([o["id"], KIND_LABELS.get(o["kind"], o["kind"]), o["label"],
+                         f"{_fmt(o['sigma'], 4 if 0 < abs(o['sigma'] or 0) < 0.1 else 2)} {'mm' if o['unit'] == 'mm' else '″'}",
+                         residual, _fmt(stat, 2),
+                         _fmt(o.get("redundancy"), 3), status_text.get(o["status"], o["status"])])
+    lines.append(_md_table(["观测", "类型", "说明", "σ", "残差", "统计量", "r", "状态"], obs_rows,
+                           ["---", "---", "---", "---:", "---:", "---:", "---:", "---"]))
+    lines.append("")
+    lines.append("残差 = 观测值 − 平差值；剔除观测的统计量为剔除时的值。")
+    lines.append("")
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -1198,8 +1354,15 @@ def build_report(
     title: Optional[str] = None,
     confidence: float = 0.95,
     out_dir: Path | str = "outputs/report",
+    measured: str = "auto",
+    measured_test: str = "w",
 ) -> Dict[str, Any]:
-    """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。"""
+    """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
+
+    ``measured``：auto（观测值齐全时加入实测平差节）| on（必须成功）| off。
+    """
+    if measured not in ("auto", "on", "off"):
+        raise ValueError("measured 只能是 auto/on/off")
     out = Path(out_dir).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     data = _collect(
@@ -1208,6 +1371,8 @@ def build_report(
         confidence=confidence,
         title=title,
         out_dir=out,
+        measured=measured,
+        measured_test=measured_test,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1226,6 +1391,8 @@ def write_report(
     confidence: float = 0.95,
     docx: bool = True,
     basename: str = "design_report",
+    measured: str = "auto",
+    measured_test: str = "w",
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并尝试用 pandoc 生成 ``.docx``。"""
     data = build_report(
@@ -1234,6 +1401,8 @@ def write_report(
         title=title,
         confidence=confidence,
         out_dir=out_dir,
+        measured=measured,
+        measured_test=measured_test,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1313,6 +1482,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--confidence", type=float, default=0.95, help="椭圆置信水平")
     parser.add_argument("--no-docx", action="store_true", help="不调用 pandoc 生成 DOCX")
     parser.add_argument("--basename", default="design_report", help="输出文件基名")
+    parser.add_argument("--measured", choices=("auto", "on", "off"), default="auto",
+                        help="实测平差节：auto（观测值齐全时加入，默认）/ on（失败即报错）/ off")
+    parser.add_argument("--measured-test", choices=("w", "tau"), default="w", help="实测平差数据探测统计量")
     args = parser.parse_args(argv)
 
     project = args.project
@@ -1331,6 +1503,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             confidence=args.confidence,
             docx=not args.no_docx,
             basename=args.basename,
+            measured=args.measured,
+            measured_test=args.measured_test,
         )
     except Exception as exc:
         print(f"[error] 报告生成失败：{exc}")

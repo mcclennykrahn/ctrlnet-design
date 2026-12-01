@@ -142,7 +142,8 @@ def test_markdown_and_html_report(db_path: Path, tmp_path: Path):
         "## 9. 优化建议",
         "## 10. 通视结果",
         "## 11. 图表",
-        "## 12. 复现与数据版本",
+        "## 12. 实测平差与粗差探测",
+        "## 13. 复现与数据版本",
     ):
         assert heading in text
     assert "增补方案" in text

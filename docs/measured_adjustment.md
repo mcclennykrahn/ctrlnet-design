@@ -76,3 +76,14 @@ test passes, coordinates recover within 10 mm.
 
 The bundled demo project stores observation values computed from its coordinates, so it
 adjusts with residuals ≈ 0; the UI and report say so.
+
+## In the design report
+
+`python -m ctrlnet.report` / `ctrlnet report` (Markdown, HTML, DOCX via pandoc) and the dashboard
+report downloads include **§12 实测平差与粗差探测** when every enabled observation of the scenario has
+a field value: statistics (σ̂0, variance factor, χ² before/after, snooping test, critical value,
+removed observations), adjusted coordinates with shifts and a posteriori σ, the residual table
+(observations removed/flagged and the largest statistics first when there are more than 40), and a
+test-statistic bar chart. When values are missing the section says why and points to
+`ctrlnet import`. Flags: `--measured auto|on|off` (default auto; `on` fails if the adjustment
+cannot run) and `--measured-test w|tau`. The reproducibility section moved from §12 to §13.
