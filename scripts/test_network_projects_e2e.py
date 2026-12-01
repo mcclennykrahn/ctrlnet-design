@@ -61,6 +61,62 @@ def run_hybrid(page, base):
     return page.evaluate('window.ctrlnetMeasured')
 
 
+def check_design_ellipses(page, kind):
+    """A-priori (design) ellipses via the panel button: σ0 = 1, χ² factor 2.4477 (95 %), drawn at true size × scale,
+    design export links, a-priori tolerance check (fail at half the largest relative a95, pass at 20 mm + 50 ppm);
+    then the measured view is restored."""
+    rec, sets = {}, []
+    for spec, expect_fail in ((None, None), ('tight', True), ('20mm+50ppm', False)):
+        if spec == 'tight':
+            spec = f"{0.5 * max(r['a_conf_mm'] for e in sets for r in e['relative']):.4f}mm+0ppm"
+        page.fill('#measured-tolerance', spec or '')
+        page.evaluate('window.ctrlnetMeasured = null')
+        page.click('#design-ellipse-run')
+        page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+        data = page.evaluate('window.ctrlnetMeasured')
+        assert data['mode'] == 'design', data.keys()
+        if data.get('network_type') == 'hybrid':
+            sets = [data['ellipses']]
+        else:
+            sets = ([data['ellipses']] if data.get('ellipses') else []) + [c['ellipses'] for c in data['components']]
+        assert sets and all(abs(e['factor'] - 2.447746830680816) < 1e-9 and e['a_priori'] for e in sets), sets
+        assert page.get_attribute('#measured-result', 'data-source') == 'design'
+        assert page.locator('#measured-md').is_hidden() and page.locator('#measured-table-wrap').is_hidden()
+        assert '/api/design/ellipses?' in page.get_attribute('#measured-ellipse-csv', 'href')
+        info = page.evaluate('window.ctrlnetEllipses')
+        n_pts, n_rel = sum(len(e['points']) for e in sets), sum(len(e['relative']) for e in sets)
+        assert info['points'] == n_pts and info['relative'] == n_rel, (info, n_pts, n_rel)
+        if spec is None:
+            first = sets[0]['points'][0]
+            far = page.evaluate("""(name) => { const pt = window.ctrlnetPointLatLngs()[name]; let far = 0;
+                window.ctrlnetEllipseLayer.eachLayer(l => { if (!l.getTooltip().getContent().startsWith(name + ' · 先验')) return;
+                  l.getLatLngs()[0].forEach(c => { far = Math.max(far, Math.hypot(c.lat - pt.lat, c.lng - pt.lng)); }); });
+                return far; }""", first['name'])
+            assert abs(far - first['a_conf_mm'] / 1000 * info['scale']) < 1e-6 * max(1.0, far), (far, first, info)
+            assert page.locator('#measured-tolerance-result').is_hidden()
+            csv = page.request.get('/'.join(page.url.split('/')[:3]) + page.get_attribute('#measured-ellipse-csv', 'href'))
+            assert csv.ok and csv.text().startswith('type,name,from,to'), csv.status
+            rec.update(points=n_pts, relative=n_rel, auto_scale=info['scale'], csv_rows=csv.text().count('\n') - 1,
+                       first={'name': first['name'], 'a_mm': first['a_mm'], 'a95_mm': first['a_conf_mm'], 'drawn_m': far},
+                       text=page.inner_text('#measured-summary').split('\n')[:4])
+            page.evaluate('window.ctrlnetFitEllipses()'); page.wait_for_timeout(400)
+            page.locator('#map').screenshot(path=str(out / f'{kind}-design-ellipses-map.png'))
+            page.locator('#measured-panel').screenshot(path=str(out / f'{kind}-design-ellipses-panel.png'))
+        else:
+            text = page.inner_text('#measured-tolerance-result')
+            n_fail = page.locator('path.mell-fail').count()
+            assert '先验 相对限差' in text and ('超限' in text) == expect_fail and (n_fail > 0) == expect_fail, (spec, text)
+            rec[spec] = {'text': text.split('\n')[0], 'failed_drawn': n_fail}
+            if expect_fail:
+                page.locator('#measured-tolerance-result').screenshot(path=str(out / f'{kind}-design-tolerance-fail.png'))
+    page.fill('#measured-tolerance', '')
+    page.evaluate('window.ctrlnetMeasured = null')
+    page.click('#measured-run')
+    page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+    assert page.get_attribute('#measured-result', 'data-source') == 'measured' and not page.locator('#measured-md').is_hidden()
+    return rec
+
+
 def check_ellipses(page, kind):
     """Measured error ellipses on the map: counts, true geometry × exaggeration, std/95 % toggle, manual scale,
     and the panel's relative tolerance (fail at half the largest relative a95, pass with 20 mm + 50 ppm)."""
@@ -181,6 +237,7 @@ def run_reduction(browser, temp):
         (out / 'reduction-report.md').write_text(md.text(), encoding='utf-8')
         page.locator('#measured-panel').screenshot(path=str(out / 'reduction-measured-panel.png'))
         ellipses_planar = check_ellipses(page, 'planar')
+        ellipses_planar['design'] = check_design_ellipses(page, 'planar')
         helmert = run_helmert_panel(page)
         assert not errors, errors
         page.close()
@@ -587,15 +644,29 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                     rec['pdf']['toc'] = entries
                     # error-ellipse subsection of §12: table + verdict + SVG plot, inside §12's page range
                     pages = text.split('\f')
-                    ell_page = next(i + 1 for i, pg in enumerate(pages) if '误差椭圆与相对精度' in pg)
-                    plot_page = next(i + 1 for i, pg in enumerate(pages) if '误差椭圆网图' in pg)
+                    ell_page = next(i + 1 for i, pg in enumerate(pages) if re.search(r'12\.\d+\s*误差椭圆与相对精度', pg))
+                    plot_page = next(i + 1 for i, pg in enumerate(pages) if re.search(r'(?<!先验)误差椭圆网图', pg))
                     sec12 = next(n for ln, n in zip(entries, nums) if ln.startswith('12. '))
                     sec13 = next(n for ln, n in zip(entries, nums) if ln.startswith('13. '))
                     assert sec12 <= ell_page <= plot_page <= sec13, (sec12, ell_page, plot_page, sec13)
-                    verdict = re.search(r'相对精度限差 5 mm \+ 0 ppm.*?检核 (\d+) 条.(全部通过|超限 (\d+) 条)', text.replace('\n', ''))
+                    flat = text.replace('\n', '')
+                    m12 = re.search(r'12\.\d+\s*误差椭圆与相对精度', flat)
+                    verdict = re.search(r'相对精度限差 5 mm \+ 0 ppm.*?检核 (\d+) 条.(全部通过|超限 (\d+) 条)', flat[m12.start():])
                     assert verdict, 'tolerance verdict missing in PDF'
+                    # a-priori (design) ellipse subsection of §5: table + a-priori verdict + SVG plot, before §6
+                    sec6 = nums[5]
+                    dsec_page = next(i + 1 for i, pg in enumerate(pages) if '先验误差椭圆与相对精度' in pg.replace('\n', ''))
+                    dplot_page = next(i + 1 for i, pg in enumerate(pages) if '先验误差椭圆网图' in pg.replace('\n', ''))
+                    assert sec5 <= dsec_page <= dplot_page <= sec6, (sec5, dsec_page, dplot_page, sec6)
+                    md5 = flat.index('先验误差椭圆与相对精度')
+                    dverdict = re.search(r'相对精度限差 5 mm \+ 0 ppm.*?检核 (\d+) 条.(全部通过|超限 (\d+) 条)', flat[md5:])
+                    assert dverdict and flat.index(dverdict.group(0), md5) < m12.start(), 'a-priori verdict missing in §5'
                     rec['pdf']['ellipses'] = {'section_page': ell_page, 'plot_page': plot_page, 'sec12': sec12,
                                               'sec13': sec13, 'verdict': verdict.group(0)}
+                    rec['pdf']['design_ellipses'] = {'section_page': dsec_page, 'plot_page': dplot_page, 'sec5': sec5,
+                                                     'sec6': sec6, 'verdict': dverdict.group(0)}
+                    subprocess.run(['pdftoppm', '-r', '60', '-png', '-f', str(dplot_page), '-l', str(dplot_page), str(pdf),
+                                    str(out / 'hybrid-report-design-ellipses')], check=True)
                     subprocess.run(['pdftoppm', '-r', '60', '-png', '-f', str(plot_page), '-l', str(plot_page), str(pdf),
                                     str(out / 'hybrid-report-ellipses')], check=True)
                 if shutil.which('pdftoppm'):
@@ -632,6 +703,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 page.locator('#measured-panel').screenshot(path=str(out / 'hybrid-grid-measured-panel.png'))
             if kind in ('gnss', 'mixed', 'hybrid'):
                 rec['ellipses'] = check_ellipses(page, kind)
+                rec['design_ellipses'] = check_design_ellipses(page, kind)
             page.locator('#measured-panel').screenshot(path=str(out / f'{kind}-measured-panel.png'))
             page.screenshot(path=str(out / f'{kind}-dashboard.png'), full_page=False)
             assert not errors, errors

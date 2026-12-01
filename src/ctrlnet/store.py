@@ -45,6 +45,7 @@ from .reliability import analyze_reliability
 
 SCHEMA_VERSION = "2.0"
 ENGINE_VERSION = __version__
+DESIGN_REVISION = 2  # design results carry a-priori error ellipses (older cached entries are recomputed)
 
 _SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -1396,6 +1397,12 @@ def get_snapshot(path: Path | str, snapshot_id: str) -> Dict[str, Any]:
 # 结果计算与缓存
 # ---------------------------------------------------------------------------
 def _result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    result = _design_result_from_snapshot(payload)
+    result["design_revision"] = DESIGN_REVISION
+    return result
+
+
+def _design_result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
     """由快照 payload 计算精度/可靠性结果（纯 JSON 可序列化）。
 
     平面观测走平面模型；水准 / GNSS 三维观测（``heights`` / ``ecef`` 段）各自做设计精度，
@@ -1473,6 +1480,34 @@ def _empty_planar_result(payload: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _planar_design_ellipses(result: Any, network: Any) -> Dict[str, Any]:
+    """A-priori point and relative ellipses (σ0 = 1, χ² factors) from the design covariance, same routine as the
+    measured adjustment (:func:`ctrlnet.ellipses.planar_ellipses`)."""
+    import numpy as np
+
+    from .ellipses import planar_ellipses
+    from .robust import _point_ref_name
+
+    names = list(result.parameter_names)
+    index = {p.name: (names.index(f"E_{p.name}"), names.index(f"N_{p.name}")) for p in result.network.points
+             if f"E_{p.name}" in names and f"N_{p.name}" in names}
+    pairs = []
+    for ob in network.observations:
+        if getattr(ob, "backsight", None) is not None:
+            st = _point_ref_name(ob.station)
+            pairs += [(st, _point_ref_name(ob.backsight)), (st, _point_ref_name(ob.foresight))]
+        else:
+            refs = [getattr(ob, k, None) for k in ("frm", "to", "station", "target")]
+            ends = [_point_ref_name(r) for r in refs if r is not None]
+            if len(ends) == 2:
+                pairs.append((ends[0], ends[1]))
+    coords = {p.name: (float(p.E), float(p.N)) for p in result.network.points}
+    ell = planar_ellipses([p.name for p in result.network.points], index, np.asarray(result.Cx, dtype=float), coords,
+                          pairs, dof=int(result.redundancy), posterior=False, confidence=0.95)
+    ell["a_priori"] = True
+    return ell
+
+
 def _planar_result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
     """平面网设计精度/可靠性（非平面观测由 ``_build_network`` 跳过）。"""
     from .precision import CHI2_2_95
@@ -1498,6 +1533,7 @@ def _planar_result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
     result = solve(network, datum=datum_kind)
     precision = analyze_precision(result, confidence=confidence)
     reliability = analyze_reliability(result)
+    design_ellipses = _planar_design_ellipses(result, network)
 
     model_ids: Dict[int, str] = {}
     for obs_model, record in zip(network.observations, enabled):
@@ -1621,6 +1657,7 @@ def _planar_result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
             "version": ENGINE_VERSION,
         },
         "options": options,
+        "ellipses": design_ellipses,
         "datum": {
             "kind": result.datum_kind,
             "summary": result.metadata.get("datum_summary", result.datum_kind),
@@ -1676,7 +1713,12 @@ def get_or_compute_result(
             row = conn.execute(
                 "SELECT * FROM results WHERE input_hash=?", (digest,)
             ).fetchone()
-            if row is None or force:
+            stale = False
+            if row is not None and compute is None:  # a design result cached before DESIGN_REVISION
+                cached = json.loads(row["result_json"])
+                stale = (isinstance(cached, dict) and "summary" in cached and "points" in cached
+                         and cached.get("design_revision") != DESIGN_REVISION)
+            if row is None or force or stale:
                 if compute is None:
                     result = _result_from_snapshot(snap["payload"])
                 else:

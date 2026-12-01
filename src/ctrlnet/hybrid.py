@@ -816,7 +816,9 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
         if o["mdb"] is not None:
             by_kind[o["kind"]] = max(by_kind.get(o["kind"]) or 0.0, o["mdb"])
     summary["max_mdb_by_kind"] = by_kind
-    return {"engine": "ctrlnet.hybrid design", "mode": "design", "network_type": "hybrid",
+    ellipses = _hybrid_ellipses(model, rows, list(range(len(rows))), model.x0, Qx, int(n - u), False, [])
+    ellipses["a_priori"] = True
+    return {"engine": "ctrlnet.hybrid design", "mode": "design", "network_type": "hybrid", "ellipses": ellipses,
             "network_types": sorted({r["kind"] for r in rows}, key=lambda k: (k not in PLANAR, k)),
             "zeta_grid": geoid.describe() if zeta in GRID_MODELS else None,
             "zeta_model": zeta, "crs": (model.tm or {}).get("crs", crs), "lambda0": LAMBDA0_DEFAULT,

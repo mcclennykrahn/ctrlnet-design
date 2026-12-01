@@ -810,7 +810,22 @@ def _collect(
                 ellipse_figure.write_text(svg, encoding="utf-8")
         except Exception:  # the figure is optional; the tables are still written
             ellipse_figure = None
+    from .ellipse_report import design_sets as _design_sets, ellipse_svg as _ellipse_svg, report_coords as _report_coords
+    design_ellipse_sets = _design_sets(selected, hybrid_design, measured_tolerance)
+    design_figure, design_scale = None, 1.0
+    if design_ellipse_sets:
+        try:
+            pts = list(selected.get("points") or []) + list((hybrid_design or {}).get("points") or [])
+            svg, design_scale = _ellipse_svg(design_ellipse_sets, _report_coords({"points": pts}, snap["payload"]))
+            if svg:
+                design_figure = assets_dir / "design_ellipses.svg"
+                design_figure.write_text(svg, encoding="utf-8")
+        except Exception:  # optional figure
+            design_figure = None
     return {
+        "design_ellipse_sets": design_ellipse_sets,
+        "design_ellipse_figure": design_figure,
+        "design_ellipse_scale": design_scale,
         "project": project,
         "project_path": str(project_path),
         "scenario": selected_scenario,
@@ -1069,6 +1084,18 @@ def render_markdown(data: Mapping[str, Any]) -> str:
             lines += hybrid_design_markdown(data["hybrid_design"], heading="####")
         else:
             lines += [f"无法计算：{data['hybrid_design_note']}", ""]
+    if data.get("design_ellipse_sets"):
+        from .ellipse_report import ellipse_markdown
+        start = max(i for i, line in enumerate(lines) if line.startswith("## 5."))
+        k = sum(1 for line in lines[start:] if line.startswith("### 5.")) + 1
+        figure = None
+        if data.get("design_ellipse_figure"):
+            figure = os.path.relpath(data["design_ellipse_figure"],
+                                     data.get("out_dir") or Path(data["design_ellipse_figure"]).parent.parent).replace(os.sep, "/")
+        while lines and lines[-1] == "":
+            lines.pop()
+        lines += [""] + ellipse_markdown(data["design_ellipse_sets"], f"### 5.{k} 先验误差椭圆与相对精度（设计，σ0 = 1）",
+                                         figure, float(data.get("design_ellipse_scale") or 1.0), a_priori=True)
 
     # 6. 边相对精度
     lines.append("## 6. 边相对精度")
@@ -1577,7 +1604,8 @@ def _render_table(lines: Sequence[str]) -> str:
 
 def render_html(data: Mapping[str, Any], markdown: str) -> str:
     assets: Dict[str, bytes] = {}
-    for path in [p for _caption, p in data["figures"]] + ([data["ellipse_figure"]] if data.get("ellipse_figure") else []):
+    for path in [p for _caption, p in data["figures"]] + [data[k] for k in ("ellipse_figure", "design_ellipse_figure")
+                                                          if data.get(k)]:
         try:
             assets[Path(path).name] = Path(path).read_bytes()
         except OSError:

@@ -485,6 +485,38 @@ def create_app(
             return Response(text, media_type="text/markdown; charset=utf-8", headers={"Cache-Control": "no-store"})
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/design/ellipses", summary="先验（设计）误差椭圆：σ0 = 1、χ² 置信系数，平面 / GNSS / 联合设计，可按限差检核")
+    def design_ellipses_api(
+        scenario: Optional[str] = Query(None, description="方案 id 或名称"),
+        model: str = Query("separate", pattern="^(separate|hybrid)$", description="separate（各网型设计）| hybrid（联合设计）"),
+        zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合设计高程异常模型"),
+        format: str = Query("json", pattern="^(json|ellipse-csv|geojson|dxf)$"),
+        tolerance: Optional[str] = Query(None, max_length=40, description="相对精度限差，如 20mm+50ppm（先验 95% 长半轴 ≤ c + ppm·D）"),
+    ) -> Response:
+        from ..ellipse_report import design_ellipses
+        from ..ellipses import parse_tolerance
+        from ..measured import MeasuredDataError
+        from ..exceptions import AdjustmentError
+        sid = _scenario_or_404(scenario)
+        try:
+            parse_tolerance(tolerance)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            out = design_ellipses(store.project_path, sid, model=model, zeta=zeta, tolerance=tolerance)
+        except (MeasuredDataError, AdjustmentError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if format != "json":
+            from ..fieldio import export_design_ellipses
+            from ..store import snapshot
+            content, media, suffix = export_design_ellipses(out, snapshot(store.project_path, sid)["payload"], format,
+                                                            crs=store.project.get("crs"))
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
+            return Response(content, media_type=media, headers={
+                "Content-Disposition": 'attachment; filename="design_ellipses_%s.%s"' % (safe, suffix),
+                "Cache-Control": "no-store"})
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/adjust/measured", summary="实测平差：最小二乘 + χ² 整体检验 + 数据探测（可选稳健估计）")
     def adjust_measured(
         scenario: Optional[str] = Query(None, description="方案 id 或名称"),

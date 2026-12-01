@@ -194,7 +194,9 @@ def apply_result_tolerance(result: Dict[str, Any], spec: Any) -> Dict[str, Any]:
     if tol is None:
         return result
     out = copy.deepcopy(result)
-    sets = [out.get("ellipses")] + [c.get("ellipses") for c in out.get("components") or []]
+    comps = out.get("components") or []
+    comps = list(comps.values()) if isinstance(comps, dict) else list(comps)  # design results: dict by type
+    sets = [out.get("ellipses")] + [c.get("ellipses") for c in comps if isinstance(c, dict)]
     for ell in sets:
         if ell:
             apply_tolerance(ell, tol)

@@ -265,3 +265,32 @@ HTML / Markdown / PDF 报告的第 12 章（实测平差）最后一节是「误
   * API：`GET /api/report?tolerance=20mm%2B50ppm`（格式不对返回 400）；
   * 网页：面板里的「相对限差」会同时带到报告下载链接上。
 * 第 13 章的复现命令里也带上这个限差参数。
+
+### 先验（设计）误差椭圆
+
+设计阶段没有观测值时，用先验协因数阵 Qx（σ0 = 1）和 χ² 置信系数算误差椭圆，用来在外业之前检查网形能否满足限差：
+
+* 系数：水平 c = √χ²(α; 2) = 2.4477，竖向 c₁ = √χ²(α; 1) = 1.96，三维椭球 c₃ = √χ²(α; 3) = 2.7955（95 %）。
+* 平面设计：结果里的 `ellipses`（点位 + 每条观测边的相对椭圆）。95 % 点位椭圆与设计结果原有的 `points[].ellipse` 一致。
+* GNSS 设计：`components.gnss3d.ellipses`，按各点经纬度旋到 ENU，另给 σU、三维椭球。每条基线一个相对椭圆。
+* 联合设计：`run_hybrid_design` / `/api/design/hybrid` 结果的 `ellipses`（网格 E/N + 椭球高 h）。
+* 设计结果里有 `design_revision`。旧缓存缺少椭圆时，读取时会自动重算。
+
+有以下几种取法：
+
+* 命令行：`ctrlnet adjust --project p.sqlite --format ellipse-csv|geojson|dxf [--model hybrid --zeta plane] [--tolerance 20mm+50ppm]`，不加 `--measured`。JSON 设计输出加 `--tolerance` 时也会给出检核结果。
+* API：`GET /api/design/ellipses?scenario=&model=separate|hybrid&zeta=&tolerance=&format=json|ellipse-csv|geojson|dxf`。
+* 网页：面板里的「设计（先验）椭圆」按钮会用当前的模型、ζ 和相对限差，把椭圆画在地图上。图层与实测椭圆相同，提示里标「先验」。椭圆 CSV / GeoJSON / DXF 链接指向设计 API。再点「运行实测平差」就切回实测结果。
+* 报告：第 5 章最后一节是「先验误差椭圆与相对精度（设计，σ0 = 1）」，包括表、限差结论和 SVG 网图（`assets/design_ellipses.svg`）。限差与实测节共用 `--measured-tolerance` / `?tolerance=`。
+
+限差检核规则：先验 95 % 相对长半轴 ≤ c + ppm·D。
+
+**验证**（`tests/test_design_ellipses.py`）：做法是把观测取精确值，再交替加 ±0.1 mm，使 σ̂0 > 0。这时实测椭圆 ÷ σ̂0 应等于先验椭圆。
+
+| 网 | 数据 | 先验 vs 实测 ÷ σ̂0 |
+|---|---|---|
+| 平面（Ghilani §14.5 四边形几何） | 精确 ±0.1 mm | 点位 / 相对半轴相对差 ≤ 7.8e-9 |
+| GNSS（§17.8 书中坐标） | 精确 ±0.1 mm | 半轴、σU、三维轴相对差 ≤ 5e-13 |
+| 联合合成网 | seed 7 带噪声 | ≤ 5.8e-5 |
+
+联合合成网的误差来自线性化点不同：设计用近似坐标，平差用平差坐标。浏览器测试 `check_design_ellipses` 在平面、GNSS、平面 + 水准、联合四类工程上检查：数量、χ² 系数、画出的长半轴，以及先验限差超限 / 通过两种情形。

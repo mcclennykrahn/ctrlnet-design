@@ -223,7 +223,7 @@ def test_cli_and_api_exports(tmp_path, capsys):
     assert cli_main(["adjust", "--project", str(path), "--measured", "--format", "geojson", "--out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["type"] == "FeatureCollection"
     with pytest.raises(SystemExit):
-        cli_main(["adjust", "--project", str(path), "--format", "dxf"])
+        cli_main(["adjust", "--project", str(path), "--format", "csv"])  # dxf / geojson / ellipse-csv: a-priori ellipses
     bad = tmp_path / "bad.csv"
     bad.write_text("type,from,to,value\ndistance,A,B,1\n", encoding="utf-8")
     assert cli_main(["import", str(bad), "--project", str(path)]) == 2

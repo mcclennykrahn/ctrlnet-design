@@ -13,7 +13,7 @@ from test_ellipses import quad  # noqa: F401  (fixture: Ghilani §14.5 quadrilat
 
 
 def _section(md):
-    i = md.index("误差椭圆与相对精度")
+    i = md.index("误差椭圆与相对精度", md.index("## 12."))  # §5 has the a-priori (design) section
     return md[md.rindex("\n", 0, i) + 1:md.index("## 13.", i)]
 
 

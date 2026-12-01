@@ -740,6 +740,48 @@ def design_leveling(heights: Sequence[Mapping[str, Any]], observations: Sequence
                             "max_sigma_H_mm": max((p.get("sigma_H_mm", 0.0) for p in pts), default=0.0)})
 
 
+def _gnss_design_ellipses(d: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], coords: Mapping[str, Any],
+                          pts: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A-priori ENU ellipses (σ0 = 1, χ² factors): each station's ECEF covariance rotated at its own position,
+    relative ellipses per baseline rotated at the start point, as in :func:`adjust_gnss3d_measured`."""
+    from .ellipses import enu_ellipses
+    from .gnss import ecef_to_enu_matrix, ecef_to_geodetic
+
+    idx = {n: i for i, n in enumerate(d["unknown"])}
+    if any(coords.get(n) is None for n in list(idx) + [r["from"] for r in rows] + [r["to"] for r in rows]):
+        return None  # positions needed for the local ENU frame
+
+    def q(a: str, b: str) -> np.ndarray:
+        if a not in idx or b not in idx:
+            return np.zeros((3, 3))
+        return d["Q"][3 * idx[a]:3 * idx[a] + 3, 3 * idx[b]:3 * idx[b] + 3]
+
+    def R(n: str) -> np.ndarray:
+        lat, lon, _h = ecef_to_geodetic(np.asarray(coords[n], dtype=float))
+        return ecef_to_enu_matrix(lat, lon)
+
+    items = [(n, R(n) @ q(n, n) @ R(n).T) for n in d["unknown"]]
+    rel, seen = [], set()
+    for r in rows:
+        key = tuple(sorted((r["from"], r["to"])))
+        if r["from"] == r["to"] or key in seen or (key[0] not in idx and key[1] not in idx):
+            continue
+        seen.add(key)
+        a, b = key
+        Ra = R(a)
+        dv = Ra @ (np.asarray(coords[b], dtype=float) - np.asarray(coords[a], dtype=float))
+        rel.append((a, b, Ra @ (q(a, a) + q(b, b) - q(a, b) - q(b, a)) @ Ra.T, float(np.hypot(dv[0], dv[1]))))
+    ell = enu_ellipses(items, rel, dof=int(d["dof"]), posterior=False)
+    ell["a_priori"] = True
+    by = {e["name"]: e for e in ell["points"]}
+    for p in pts:
+        e = by.get(p["name"])
+        if e:
+            p.update(ellipse_a_mm=e["a_mm"], ellipse_b_mm=e["b_mm"], ellipse_t_deg=e["t_deg"],
+                     ellipse95_a_mm=e["a_conf_mm"], ellipse95_b_mm=e["b_conf_mm"], U95_mm=e["U_conf_mm"])
+    return ell
+
+
 def design_gnss3d(ecef: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """A-priori 3-D precision and per-component reliability of a GNSS baseline network."""
     from .gnss import covariance_ecef_to_enu, ecef_to_geodetic
@@ -768,6 +810,7 @@ def design_gnss3d(ecef: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping
                 enu = covariance_ecef_to_enu(Qp, lat, lon)
                 row["sigma_ENU_mm"] = [float(v) for v in np.sqrt(np.clip(np.diag(enu), 0.0, None)) * 1000.0]
         pts.append(row)
+    ellipses = _gnss_design_ellipses(d, rows, coords, pts)
     obs = []
     for k, r in enumerate(rows):
         sl = slice(3 * k, 3 * k + 3)
@@ -778,7 +821,7 @@ def design_gnss3d(ecef: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping
                     "r_i": float(min(d["red"][sl])), "r_xyz": [float(v) for v in d["red"][sl]],
                     "mdb": max((v for v in mdb if v is not None), default=None), "mdb_xyz": mdb, "mdb_unit": "mm"})
     return _finite_or_none({"network_type": "gnss3d", "dof": int(d["dof"]), "n_unknowns": 3 * len(d["unknown"]),
-                            "lambda0": d["lambda0"], "points": pts, "observations": obs,
+                            "lambda0": d["lambda0"], "points": pts, "observations": obs, "ellipses": ellipses,
                             "enu_reference": None if lat is None else {"lat_deg": float(lat), "lon_deg": float(lon)},
                             "max_sigma_3d_mm": max((float(np.linalg.norm(p["sigma_XYZ_mm"])) for p in pts
                                                     if "sigma_XYZ_mm" in p), default=0.0)})

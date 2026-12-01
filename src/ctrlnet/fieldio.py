@@ -1069,6 +1069,45 @@ def _merge_ellipses(sets: Sequence[Tuple[str, Optional[Mapping[str, Any]]]]) -> 
             "relative": [r for _n, e in sets for r in e.get("relative") or []]}
 
 
+def export_design_ellipses(design: Mapping[str, Any], payload: Mapping[str, Any], fmt: str, *,
+                           crs: Optional[str] = None) -> Tuple[str, str, str]:
+    """``ellipse-csv`` / ``geojson`` / ``dxf`` of a-priori (design) ellipses (:func:`ctrlnet.ellipse_report.design_ellipses`)."""
+    from .ellipse_report import report_coords, result_ellipse_sets
+
+    fmt = str(fmt).lower()
+    sets = result_ellipse_sets(design)
+    coords = report_coords(design, payload)
+    if fmt == "ellipse-csv":
+        return _ellipse_csv(sets), "text/csv; charset=utf-8", "csv"
+    if fmt == "geojson":
+        feats: List[Dict[str, Any]] = []
+        for net, ell in sets:
+            for f in _ellipse_features(ell, coords, net):
+                f["properties"]["a_priori"] = True
+                feats.append(f)
+        doc: Dict[str, Any] = {"type": "FeatureCollection", "features": feats,
+                               "ctrlnet": {"coordinates": "planar E/N of the project (not WGS84)", "a_priori": True,
+                                           "error_ellipses": [dict({k: e.get(k) for k in (
+                                               "confidence", "factor", "method", "factor_1d", "factor_3d", "tolerance")},
+                                               network=n, size="true size (not exaggerated)") for n, e in sets],
+                                           "relative_ellipses": [dict(r, network=n) for n, e in sets
+                                                                 for r in e.get("relative") or []]}}
+        if crs:
+            doc["crs"] = {"type": "name", "properties": {"name": str(crs)}}
+        return json.dumps(doc, ensure_ascii=False, indent=1) + "\n", "application/geo+json", "geojson"
+    if fmt == "dxf":
+        adjusted = {e["name"] for _n, ell in sets for e in ell.get("points") or []}
+        names = {e["name"] for _n, ell in sets for e in ell.get("points") or []} | {
+            x for _n, ell in sets for r in ell.get("relative") or [] for x in (r["from"], r["to"])}
+        pts = [{"name": n, "fixed": n not in adjusted, "E": coords[n][0], "N": coords[n][1]} for n in sorted(names)
+               if n in coords]
+        rel = [r for _n, ell in sets for r in ell.get("relative") or []]
+        lines = [{"id": f"rel{i}", "kind": "distance", "status": "ok"} for i in range(len(rel))]
+        by_id = {f"rel{i}": {"from": r["from"], "to": r["to"]} for i, r in enumerate(rel)}
+        return _dxf(pts, lines, by_id, coords, _merge_ellipses(sets)), "application/dxf", "dxf"
+    raise FieldImportError(f"设计椭圆导出格式只支持 ellipse-csv / geojson / dxf，收到 {fmt!r}")
+
+
 def _component_obs_rows(comp: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """Flatten levelling / 3-D GNSS observations to planar-style export rows (GNSS: one row per component)."""
     rows: List[Dict[str, Any]] = []

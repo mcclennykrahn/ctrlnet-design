@@ -23,13 +23,21 @@ def adjust_main(argv=None):
                         help="联合平差高程异常模型：none / given（点 zeta_m）/ constant / plane / grid（导入的格网，"
                              "见 ctrlnet geoid）/ grid_offset（格网 + 待估常数）")
     parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "ellipse-csv", "geojson", "dxf"), default="json",
-                        help="输出格式（md/csv/obs-csv/ellipse-csv/geojson/dxf 仅用于 --measured）")
-    parser.add_argument("--tolerance", help="相对误差椭圆限差检核，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D；仅 --measured）")
+                        help="输出格式（md/csv/obs-csv 仅用于 --measured；设计模式下 ellipse-csv/geojson/dxf 导出先验误差椭圆）")
+    parser.add_argument("--tolerance", help="相对误差椭圆限差检核，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D；设计模式按先验 95%% χ² 椭圆）")
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
-    if args.format not in ("json", "md" if args.model == "hybrid" else "json") and not args.measured:
-        parser.error(f"--format {args.format} 需要 --measured（联合设计 --model hybrid 可用 json / md）")
+    design_ell = not args.measured and args.format in ("ellipse-csv", "geojson", "dxf")
+    if args.format not in ("json", "md" if args.model == "hybrid" else "json") and not args.measured and not design_ell:
+        parser.error(f"--format {args.format} 需要 --measured（联合设计 --model hybrid 可用 json / md；"
+                     "设计模式可用 ellipse-csv / geojson / dxf 导出先验椭圆）")
+    if args.tolerance and not args.measured:
+        from .ellipses import parse_tolerance
+        try:
+            parse_tolerance(args.tolerance)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
@@ -59,6 +67,19 @@ def adjust_main(argv=None):
             content = measured_report_markdown(result)
         else:
             content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+    elif design_ell:  # a-priori (design) error ellipses: sigma0 = 1, chi-square factors
+        from .ellipse_report import design_ellipses
+        from .fieldio import export_design_ellipses
+        from .measured import MeasuredDataError
+        from .store import load_project, snapshot
+        try:
+            ell = design_ellipses(args.project, args.scenario, model=args.model, zeta=args.zeta,
+                                  tolerance=args.tolerance, force=args.force)
+        except MeasuredDataError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        content = export_design_ellipses(ell, snapshot(args.project, args.scenario)["payload"], args.format,
+                                         crs=load_project(args.project).get("crs"))[0]
     elif args.model == "hybrid":  # design (pre-analysis) of the combined system
         from .hybrid import hybrid_design_markdown
         from .measured import MeasuredDataError, run_hybrid_design
@@ -70,10 +91,14 @@ def adjust_main(argv=None):
         if args.format == "md":
             content = "\n".join(["# 联合设计精度（平面 + 水准 + GNSS 三维）", ""] + hybrid_design_markdown(result)) + "\n"
         else:
+            from .ellipses import apply_result_tolerance
+            result = apply_result_tolerance(result, args.tolerance)
             content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     else:
+        from .ellipses import apply_result_tolerance
         from .store import get_or_compute_result
-        result = get_or_compute_result(args.project, args.scenario, force=args.force)
+        result = apply_result_tolerance(get_or_compute_result(args.project, args.scenario, force=args.force),
+                                        args.tolerance)
         content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

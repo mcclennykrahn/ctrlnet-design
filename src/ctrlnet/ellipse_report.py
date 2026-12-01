@@ -26,6 +26,58 @@ def result_ellipse_sets(result: Optional[Mapping[str, Any]]) -> List[Tuple[str, 
     return [(n, e) for n, e in sets if e.get("points") or e.get("relative")]
 
 
+def design_ellipses(path: Any, scenario_id: Optional[str] = None, *, model: str = "separate", zeta: str = "none",
+                    confidence: float = 0.95, tolerance: Any = None, force: bool = False) -> Dict[str, Any]:
+    """A-priori (design, σ0 = 1, χ² factors) ellipses of a scenario in the shape of a measured result
+    (``network_types`` / ``ellipses`` / ``components`` list, or ``network_type = hybrid``), plus ``points`` for plotting."""
+    from .ellipses import apply_result_tolerance
+
+    if model == "hybrid":
+        from .measured import run_hybrid_design
+        res = run_hybrid_design(path, scenario_id, zeta=zeta, confidence=confidence, force=force)
+        out: Dict[str, Any] = {"mode": "design", "network_type": "hybrid", "ellipses": res.get("ellipses"),
+                               "points": [{"name": p["name"], "E": p["E"], "N": p["N"]} for p in res.get("points") or []
+                                          if p.get("E") is not None]}
+    else:
+        from .store import get_or_compute_result
+        res = get_or_compute_result(path, scenario_id, options={"confidence": float(confidence)}, force=force)
+        comps = res.get("components") or {}
+        comps = list(comps.values()) if isinstance(comps, dict) else list(comps)
+        planar = bool(res.get("ellipses"))
+        out = {"mode": "design", "network_types": (["planar"] if planar else []) + [
+                   str(c.get("network_type")) for c in comps if c.get("ellipses")],
+               "ellipses": res.get("ellipses") if planar else None,
+               "components": [{"network_type": c.get("network_type"), "ellipses": c["ellipses"]}
+                              for c in comps if c.get("ellipses")],
+               "points": [{"name": p["name"], "E": p["E"], "N": p["N"]} for p in res.get("points") or []]}
+    return apply_result_tolerance(out, tolerance) if tolerance else out
+
+
+def design_sets(design: Optional[Mapping[str, Any]], hybrid_design: Optional[Mapping[str, Any]] = None,
+                tolerance: Any = None) -> List[Tuple[str, Mapping[str, Any]]]:
+    """(network, a-priori ellipses) of a stored design result (planar + GNSS components) and an optional hybrid
+    design, with the relative tolerance applied (copies)."""
+    import copy
+    from .ellipses import apply_tolerance, parse_tolerance
+
+    out: List[Tuple[str, Mapping[str, Any]]] = []
+    if design:
+        if design.get("ellipses"):
+            out.append(("planar", design["ellipses"]))
+        comps = design.get("components") or {}
+        for c in (comps.values() if isinstance(comps, dict) else comps):
+            if isinstance(c, dict) and c.get("ellipses"):
+                out.append((str(c.get("network_type") or "gnss3d"), c["ellipses"]))
+    if hybrid_design and hybrid_design.get("ellipses"):
+        out.append(("hybrid", hybrid_design["ellipses"]))
+    out = [(n, copy.deepcopy(e)) for n, e in out if e.get("points") or e.get("relative")]
+    tol = parse_tolerance(tolerance)
+    if tol is not None:
+        for _n, e in out:
+            apply_tolerance(e, tol)
+    return out
+
+
 def report_coords(result: Mapping[str, Any], payload: Mapping[str, Any]) -> Dict[str, Tuple[float, float]]:
     """Plot positions (planar E/N of the project; GNSS stations through their stored e/n)."""
     coords: Dict[str, Tuple[float, float]] = {}
@@ -139,15 +191,18 @@ def _f(v: Any, d: int = 2) -> str:
 
 
 def ellipse_markdown(sets: Sequence[Tuple[str, Mapping[str, Any]]], heading: str, figure: Optional[str],
-                     scale: float) -> List[str]:
-    """Markdown lines of the ellipse section (``heading`` e.g. ``### 12.4 误差椭圆``)."""
+                     scale: float, *, a_priori: bool = False) -> List[str]:
+    """Markdown lines of the ellipse section (``heading`` e.g. ``### 12.4 误差椭圆``); ``a_priori``: design ellipses."""
     if not sets:
         return []
     conf = int(round(float(sets[0][1].get("confidence", 0.95)) * 100))
+    cmd = "ctrlnet adjust --format ellipse-csv" if a_priori else "ctrlnet adjust --measured --format ellipse-csv"
+    factor_text = ("先验 σ0 = 1（设计阶段，不依赖观测值），取 χ² 系数 c = √χ²(α;2)，竖向 √χ²(α;1)，三维椭球 √χ²(α;3)。"
+                   if a_priori else
+                   "按验后 σ̂0 取 c = √(2F(α;2,dof))，竖向取 √F(α;1,dof)，三维椭球取 √(3F(α;3,dof))（无多余观测时用 χ²）。")
     lines = [heading, "",
              f"标准椭圆半轴 Su/Sv 为 2×2 协方差块特征值的平方根，t 为长轴方位角（自北顺时针，0–180°）；{conf}% 置信椭圆"
-             "按验后 σ̂0 取 c = √(2F(α;2,dof))，竖向取 √F(α;1,dof)，三维椭球取 √(3F(α;3,dof))（无多余观测时用 χ²）。"
-             "相对椭圆为两端点坐标差的协方差 C_ii + C_jj − C_ij − C_ji。", ""]
+             + factor_text + "相对椭圆为两端点坐标差的协方差 C_ii + C_jj − C_ij − C_ji。", ""]
     for net, s in sets:
         label = LABELS.get(net, net)
         method = s.get("method", "")
@@ -157,7 +212,7 @@ def ellipse_markdown(sets: Sequence[Tuple[str, Mapping[str, Any]]], heading: str
         pts = list(s.get("points") or [])
         if len(pts) > MAX_ROWS:
             lines += [f"点位椭圆共 {len(pts)} 个，仅列出 95% 长半轴最大的 {MAX_ROWS} 个；完整表见 "
-                      "`ctrlnet adjust --measured --format ellipse-csv`。", ""]
+                      f"`{cmd}`。", ""]
             pts = sorted(pts, key=lambda e: -e["a_conf_mm"])[:MAX_ROWS]
         if pts:
             three = any("sigma_U_mm" in e for e in pts)
@@ -178,7 +233,7 @@ def ellipse_markdown(sets: Sequence[Tuple[str, Mapping[str, Any]]], heading: str
         tol = s.get("tolerance")
         if len(rel) > MAX_ROWS:
             lines += [f"相对椭圆共 {len(rel)} 条，仅列出" + ("超限及" if tol else "") + f" 95% 长半轴最大的 {MAX_ROWS} 条；"
-                      "完整表见 `ctrlnet adjust --measured --format ellipse-csv`。", ""]
+                      f"完整表见 `{cmd}`。", ""]
             rel = sorted(rel, key=lambda r: (r.get("passed") is not False, -r["a_conf_mm"]))[:MAX_ROWS]
         if rel:
             head = ["边", "D m", f"a{conf} / b{conf} mm", "t °", "ppm"] + (["允许 mm", "结论"] if tol else [])
@@ -196,9 +251,10 @@ def ellipse_markdown(sets: Sequence[Tuple[str, Mapping[str, Any]]], heading: str
             lines += [f"相对精度限差 {tol['c_mm']:g} mm + {tol['ppm']:g} ppm（{conf}% 长半轴 ≤ c + ppm·D）：检核 {len(rel_all)} 条，"
                       + ("**全部通过**。" if not failed else f"**超限 {len(failed)} 条**：{'、'.join(failed)}。"), ""]
     if figure:
-        lines += [f"![误差椭圆网图（{conf}% 椭圆放大 {scale:g}×）]({figure})", "",
-                  f"*图：误差椭圆网图（{conf}% 椭圆放大 {scale:g}×；相对椭圆画在边的中点）*", ""]
+        kind = "先验误差椭圆网图" if a_priori else "误差椭圆网图"
+        lines += [f"![{kind}（{conf}% 椭圆放大 {scale:g}×）]({figure})", "",
+                  f"*图：{kind}（{conf}% 椭圆放大 {scale:g}×；相对椭圆画在边的中点）*", ""]
     return lines
 
 
-__all__ = ["result_ellipse_sets", "report_coords", "plot_scale", "ellipse_svg", "ellipse_markdown"]
+__all__ = ["design_ellipses", "design_sets", "result_ellipse_sets", "report_coords", "plot_scale", "ellipse_svg", "ellipse_markdown"]

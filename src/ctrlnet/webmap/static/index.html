@@ -91,6 +91,7 @@
         <label title="相对误差椭圆限差：95% 长半轴 ≤ c + ppm·D，如 20mm+50ppm；留空不检核">相对限差 <input id="measured-tolerance" type="text" size="11" placeholder="20mm+50ppm" autocomplete="off"></label>
         <button id="measured-run" class="btn" type="button">运行实测平差</button>
         <button id="hybrid-design-run" class="btn btn-secondary" type="button" title="平面 + 水准 + GNSS 同一法方程的先验精度与可靠性；不需要观测值，用当前 ζ 模型">联合设计精度</button>
+        <button id="design-ellipse-run" class="btn btn-secondary" type="button" title="设计（先验）误差椭圆：σ0 = 1、χ² 置信系数（95% 点位 2.4477），按上面的模型 / ζ / 相对限差；不需要观测值">设计（先验）椭圆</button>
       </div>
       <details class="measured-import" id="geoid-import">
         <summary>高程异常格网（GTX / ISG 2.0 / ESRI ASCII / GeoTIFF）</summary>
@@ -159,7 +160,7 @@
         <textarea id="helmert-text" rows="4" spellcheck="false" aria-label="公共点 CSV" placeholder="name,xs,ys,zs,xt,yt,zt（地心坐标 m）或 name,lat_s,lon_s,h_s,lat_t,lon_t,h_t；可选 w / sigma_mm（目标）、ws / sigma_s_mm（源）"></textarea>
         <div id="helmert-status" role="status" aria-live="polite"></div>
         <div id="helmert-result" hidden>
-          <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>参数</th><th>值</th><th>中误差</th></tr></thead><tbody id="helmert-params"></tbody></table></div>
+          <div class="measured-table-wrap" id="measured-table-wrap"><table class="measured-table"><thead><tr><th>参数</th><th>值</th><th>中误差</th></tr></thead><tbody id="helmert-params"></tbody></table></div>
           <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>vE/vN/vU mm</th><th>|v| mm</th><th id="helmert-test-head">max|w|</th></tr></thead><tbody id="helmert-resid"></tbody></table></div>
           <p id="helmert-removed" class="measured-hint" hidden></p>
           <p class="measured-links"><a id="helmert-md" download="helmert_report.md">下载报告（Markdown）</a> · <a id="helmert-json" download="helmert_parameters.json">下载参数（JSON）</a></p>

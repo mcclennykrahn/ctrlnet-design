@@ -375,7 +375,7 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
     by input hash like the other results. Observed values are not needed."""
     from .store import get_or_compute_result
 
-    options = {"mode": "design-hybrid", "zeta": zeta, "confidence": float(confidence)}
+    options = {"mode": "design-hybrid", "zeta": zeta, "confidence": float(confidence), "ellipses": 1}
 
     def compute(payload):
         from .hybrid import HybridError, design_hybrid, hybrid_inputs_from_payload

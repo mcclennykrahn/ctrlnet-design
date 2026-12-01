@@ -1417,7 +1417,7 @@
       scale = Number(scale); info.scale = scale;
       ellLayer = L.layerGroup().addTo(map);
       window.ctrlnetEllipseLayer = ellLayer;
-      const lvl = conf ? "95%" : "标准";
+      const lvl = (data.mode === "design" ? "先验 " : "") + (conf ? "95%" : "标准");
       sets.forEach(([net, e]) => {
         (e.points || []).forEach(p => {
           const c = ll[p.name]; if (!c) return;
@@ -1456,7 +1456,7 @@
         const t = e.tolerance, failed = t.failed || [], n = (e.relative || []).length;
         const p = document.createElement("div");
         p.className = failed.length ? "fail" : "pass"; p.dataset.network = net;
-        p.textContent = (sets.length > 1 ? net + "：" : "") + "相对限差 " + t.c_mm + " mm + " + t.ppm + " ppm（" +
+        p.textContent = (sets.length > 1 ? net + "：" : "") + (data.mode === "design" ? "先验 " : "") + "相对限差 " + t.c_mm + " mm + " + t.ppm + " ppm（" +
           Math.round(e.confidence * 100) + "% 长半轴），检核 " + n + " 条：" + (failed.length ? "超限 " + failed.length + " 条" : "全部通过");
         box.append(p);
         if (failed.length) {
@@ -1483,7 +1483,56 @@
       dt.textContent = key; dd.textContent = value; if (cls) dd.className = cls;
       dl.append(dt, dd);
     }
+    function setSource(source) {  // the panel shows either a measured adjustment or the a-priori (design) ellipses
+      box.dataset.source = source;
+      ["measured-md", "measured-csv", "measured-obs-csv"].forEach(id => { document.getElementById(id).hidden = source === "design"; });
+      document.getElementById("measured-table-wrap").hidden = source === "design";
+    }
+    function designQuery(extra) {
+      const tol = document.getElementById("measured-tolerance").value.trim();
+      return "/api/design/ellipses?scenario=" + encodeURIComponent(state.selectedScenario) +
+        "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
+        "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
+        (tol ? "&tolerance=" + encodeURIComponent(tol) : "") + (extra || "");
+    }
+    const designRun = document.getElementById("design-ellipse-run");
+    designRun.addEventListener("click", async () => {
+      designRun.disabled = true; box.hidden = true; status.className = ""; status.textContent = "正在计算设计（先验）误差椭圆…";
+      window.ctrlnetClearEllipses();
+      try {
+        const response = await fetch(designQuery(), {headers: {Accept: "application/json"}});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+        const sets = ellipseSets(data);
+        if (!sets.length) throw new Error("当前方案没有可计算先验椭圆的平差点（平面 / GNSS / 联合设计）");
+        const dl = document.getElementById("measured-summary"); dl.textContent = "";
+        document.getElementById("measured-obs").textContent = "";
+        const labels = {planar: "平面网", gnss3d: "GNSS 三维网", hybrid: "联合设计（平面 + 水准 + GNSS 三维）"};
+        sets.forEach(([net, e]) => {
+          const h = document.createElement("dt"); h.className = "measured-section"; h.dataset.network = net;
+          h.textContent = "先验误差椭圆 · " + (labels[net] || net);
+          dl.append(h, document.createElement("dd"));
+          row(dl, "置信系数", fmt(e.factor, 4) + "（" + e.method + "，σ0 = 1）" + (e.factor_3d ? "；1D " + fmt(e.factor_1d, 2) + " / 3D " + fmt(e.factor_3d, 4) : ""));
+          row(dl, "椭圆", "点位 " + (e.points || []).length + "、相对 " + (e.relative || []).length + "；多余观测 " + e.dof);
+          const big = (e.points || []).reduce((m, p) => (!m || p.a_conf_mm > m.a_conf_mm) ? p : m, null);
+          if (big) row(dl, "最大 95% 长半轴", big.name + " " + fmt(big.a_conf_mm, 2) + " mm");
+        });
+        setSource("design");
+        ["ellipse-csv", "geojson", "dxf"].forEach(f => { document.getElementById("measured-" + f).href = designQuery("&format=" + f); });
+        status.textContent = "设计（先验）误差椭圆完成（" + sets.map(([n]) => labels[n] || n).join(" + ") + "；σ0 = 1，χ² 系数，无需观测值）";
+        box.hidden = false;
+        window.ctrlnetMeasured = data;
+        document.getElementById("measured-ellipse-ctl").hidden = false;
+        showTolerance(data);
+        drawEllipses();
+      } catch (err) {
+        status.className = "error"; status.textContent = "设计椭圆失败：" + err.message;
+      } finally {
+        designRun.disabled = false;
+      }
+    });
     function finish(data, types, labels) {
+      setSource("measured");
       document.getElementById("measured-md").href = query("&format=md");
       ["csv", "obs-csv", "geojson", "dxf"].forEach(f => { document.getElementById("measured-" + f).href = query("&format=" + f); });
       status.textContent = "实测平差完成（" + (types.map(t => labels[t] || t).join(" + ")) + "；" + (data.snooping.test === "w" ? "Baarda w" : "Pope τ") + "，临界值 " + fmt(data.snooping.critical_value, 2) + "）" +
