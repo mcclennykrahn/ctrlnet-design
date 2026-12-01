@@ -22,8 +22,8 @@ def adjust_main(argv=None):
     parser.add_argument("--zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型：none / given（点 zeta_m）/ constant / plane / grid（导入的格网，"
                              "见 ctrlnet geoid）/ grid_offset（格网 + 待估常数）")
-    parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "geojson", "dxf"), default="json",
-                        help="输出格式（md/csv/obs-csv/geojson/dxf 仅用于 --measured）")
+    parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "ellipse-csv", "geojson", "dxf"), default="json",
+                        help="输出格式（md/csv/obs-csv/ellipse-csv/geojson/dxf 仅用于 --measured）")
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
@@ -43,7 +43,7 @@ def adjust_main(argv=None):
         except AdjustmentError as exc:
             print(f"平差失败：{exc}", file=sys.stderr)
             return 2
-        if args.format in ("csv", "obs-csv", "geojson", "dxf"):
+        if args.format in ("csv", "obs-csv", "ellipse-csv", "geojson", "dxf"):
             from .fieldio import export_measured
             from .store import load_project, snapshot
             payload = snapshot(args.project, args.scenario)["payload"]

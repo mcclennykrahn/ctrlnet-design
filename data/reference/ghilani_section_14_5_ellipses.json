@@ -1,0 +1,18 @@
+{
+ "source": "C. D. Ghilani and P. R. Wolf, Adjustment Computations: Spatial Data Analysis, 4th ed., Wiley, 2006. Section 14.5 (trilaterated quadrilateral, pp. 244-248), Section 19.3 (error ellipses for stations Wisconsin and Campus, pp. 376-378), Example 19.1 (95% ellipse, p. 380), Section 19.4 (resection station u, p. 378), Section 19.7 (eigenvalues, p. 385), Table 19.2 (F statistics, p. 380). Units: US survey feet; distances equally weighted.",
+ "control": {"Badger": [2410000.000, 390000.000], "Bucky": [2411820.000, 386881.222]},
+ "approximate": {"Wisconsin": [2415776.819, 391043.461], "Campus": [2416898.227, 387602.294]},
+ "distances": [["Badger", "Wisconsin", 5870.302], ["Badger", "Campus", 7297.588], ["Wisconsin", "Campus", 3616.434],
+               ["Wisconsin", "Bucky", 5742.878], ["Campus", "Bucky", 5123.760]],
+ "published": {
+  "adjusted": {"Wisconsin": [2415776.904, 391043.294, 0.1488, 0.2206], "Campus": [2416892.696, 387603.255, 0.1038, 0.2705]},
+  "S0": 0.135905, "dof": 1,
+  "Qxx": [[1.198574, -1.160249, -0.099772, -1.402250], [-1.160249, 2.634937, 0.193956, 2.725964],
+          [-0.099772, 0.193956, 0.583150, 0.460480], [-1.402250, 2.725964, 0.460480, 3.962823]],
+  "ellipses": {"Wisconsin": {"t": "150 53", "Su": 0.25, "Sv": 0.10, "eigenvalues": [0.55222, 3.28129]},
+               "Campus": {"t": "7 37", "Su": 0.27, "Sv": 0.10}},
+  "example_19_1_95pct_Wisconsin": {"F": 199.50, "Su": 4.99, "Sv": 2.00},
+  "section_19_4": {"S0": 1.0, "Qxx": [[0.000532, 0.000602], [0.000602, 0.000838]], "t": "37 52", "Su": 0.036, "Sv": 0.008},
+  "table_19_2_F95": {"1": 199.5, "2": 19.00, "3": 9.55, "4": 6.94, "5": 5.79, "10": 4.10, "15": 3.68, "20": 3.49, "30": 3.32, "60": 3.15}
+ }
+}

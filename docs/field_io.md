@@ -172,3 +172,41 @@ project (Example 16.2 planar + Example 12.1 levelling relabelled onto Q/R/S/T) r
 - 方案摘要里的提示框说明原因：没有观测时提示“方案还没有观测”；观测不足时显示秩亏诊断（哪些点、缺哪类基准）。
 - 设计报告接口（`/api/report`、`/api/report.md`、`/api/report.docx`）返回 409 并附说明，不再返回 500。
 - 通过面板导入观测后刷新页面，提示消失，精度正常显示。
+
+## 误差椭圆（点位与相对，标准与 95 %）
+
+平面实测平差结果中的 `ellipses`（`ctrlnet.ellipses`）：
+
+* 点位椭圆：Su、Sv 取 (E, N) 2×2 验后协方差块的特征值开方，t 为长轴方位角（自北顺时针，0–180°）。
+  每点同时给出 `cov_EN_mm2`、标准椭圆和 95 % 椭圆。
+* 置信系数：用验后 σ̂0（多余观测 > 0）时 c = √(2F(α; 2, dof))（Ghilani & Wolf 式 19.22；
+  F(α; 2, ν) = ν/2·(α^(−2/ν) − 1) 为精确式）；没有多余观测时 c = √χ²(α; 2) = 2.448。
+* 相对椭圆：每对由参与平差的观测直接相连的点（距离、方向、方位、角度的两条边）各一个，
+  协方差 C_ii + C_jj − C_ij − C_ji；同时给出 95 % 长半轴折合的 ppm。`planar_ellipses(..., tolerance=(c_mm, ppm))`
+  可按“95 % 长半轴 ≤ c + ppm·D”检查（例如 ALTA/NSPS 20 mm + 50 ppm）。
+
+导出（`ctrlnet adjust --measured --format …`，或 `GET /api/adjust/measured?format=…`）：
+
+* `csv`：点表增加 `cov_EN_mm2`、`ellipse_a_mm`、`ellipse_b_mm`、`ellipse_t_deg`、`ellipse95_a_mm`、`ellipse95_b_mm`。
+* `ellipse-csv`：点位与相对椭圆表（含距离、95 % 半轴、ppm）。
+* `geojson`：每点两个 Polygon（`kind=error_ellipse`，`level=standard|95`），**真实大小**（72 个顶点）；
+  相对椭圆在 `ctrlnet.relative_ellipses` 中列出。
+* `dxf`（R12）：图层 `ELLIPSE_STD`、`ELLIPSE_95` 和 `ELLIPSE_REL95`（相对椭圆画在边的中点），均为闭合 POLYLINE
+  （R12 没有 ELLIPSE 实体）。放大倍数取 10 的整数次幂，使最大 95 % 长半轴约为网范围的 1–10 %，倍数写在图上的注记里。
+
+**验证**（`tests/test_ellipses.py`，数据见 `data/reference/ghilani_section_14_5_ellipses.json`）：
+Ghilani & Wolf §14.5 测边四边形（单位 ft，dof = 1）用 ctrlnet 平差，得到：
+
+| 量 | ctrlnet | 公布值 |
+|---|---|---|
+| S0 | 0.135905 | 0.135905 |
+| Wisconsin t / Su / Sv | 150.8785°（150°52.7′）/ 0.2462 / 0.1010 | 150°53′ / 0.25 / 0.10 |
+| Campus t / Su / Sv | 7.6215°（7°37.3′）/ 0.2726 / 0.0981 | 7°37′ / 0.27 / 0.10 |
+| Wisconsin 95 %（c = √(2·199.5) = 19.975） | Su 4.918、Sv 2.017 | 4.99、2.00（书中用四舍五入后的 Su 0.25 计算） |
+
+* Wisconsin 协方差块的特征值与 §19.7 的 0.55222 / 3.28129 一致到 10⁻⁵。§19.4 交会点 u：t 37°52′、Su 0.036、Sv 0.008 一致。
+* F 值与表 19.2（dof 1–60）一致到 0.006。
+* DXF 用 ezdxf（仅在验证环境中安装）读入，0 个审计错误。
+
+**限制**：椭圆只在平面实测平差结果中给出；水准 / GNSS 分量与联合平差的导出暂不含椭圆
+（联合平差结果本身已有点位椭圆）。三维误差椭球未实现。

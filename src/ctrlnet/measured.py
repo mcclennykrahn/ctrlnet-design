@@ -194,6 +194,36 @@ def adjust_measured_payload(
             row["sigma_N_mm"] = row["sigma_N_mm_prior"] * sig_post
         points.append(row)
 
+    # absolute and relative error ellipses (standard and 95 %); relative for every pair joined by an active observation
+    from .ellipses import planar_ellipses
+    from .robust import _point_ref_name
+    index = {p.name: (names.index(f"E_{p.name}"), names.index(f"N_{p.name}")) for p in dataset.network.points
+             if f"E_{p.name}" in names and f"N_{p.name}" in names}
+    pairs = []
+    for rec in dataset.records:
+        if rec.label in removed_round:
+            continue
+        ob = rec.observation
+        refs = [getattr(ob, k, None) for k in ("frm", "to", "station", "target", "backsight", "foresight")]
+        if getattr(ob, "backsight", None) is not None:
+            st = _point_ref_name(ob.station)
+            pairs += [(st, _point_ref_name(ob.backsight)), (st, _point_ref_name(ob.foresight))]
+        else:
+            ends = [_point_ref_name(r) for r in refs if r is not None]
+            if len(ends) == 2:
+                pairs.append((ends[0], ends[1]))
+    posterior = final.dof > 0
+    cov = np.asarray(final.Cx, dtype=float) * (sig_post ** 2 if posterior else 1.0)
+    ell = planar_ellipses([p.name for p in dataset.network.points], index, cov,
+                          {p["name"]: (p["E"], p["N"]) for p in points}, pairs, dof=int(final.dof),
+                          posterior=posterior, confidence=0.95)
+    by_name = {e["name"]: e for e in ell["points"]}
+    for row in points:
+        e = by_name.get(row["name"])
+        if e:
+            row.update(ellipse_a_mm=e["a_mm"], ellipse_b_mm=e["b_mm"], ellipse_t_deg=e["t_deg"],
+                       ellipse95_a_mm=e["a_conf_mm"], ellipse95_b_mm=e["b_conf_mm"], cov_EN_mm2=e["cov_EN_mm2"])
+
     def _gt(g: Any) -> Dict[str, Any]:
         return {"statistic": None if not isfinite(g.statistic) else float(g.statistic), "dof": int(g.dof),
                 "critical_value": None if not isfinite(g.critical_value) else float(g.critical_value),
@@ -210,7 +240,7 @@ def adjust_measured_payload(
         "snooping": {"test": test, "alpha": float(alpha), "critical_value": critical,
                      "removed": list(snoop.removed_labels), "rounds": len(snoop.rounds),
                      "stopped_by_limit": bool(snoop.rounds and snoop.rounds[-1].stopped_by_limit)},
-        "points": points, "observations": observations,
+        "points": points, "observations": observations, "ellipses": ell,
     }
     if robust and robust != "none":
         rob = robust_estimate(dataset, method=robust, datum=datum, approximate=approx)
@@ -332,6 +362,7 @@ def run_measured_adjustment(
         return get_or_compute_result(path, scenario_id, options=options, force=force,
                                      compute=lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
                                                                                    alpha=alpha))
+    options["ellipses"] = 1  # results without error ellipses (older cache entries) are recomputed
     return get_or_compute_result(
         path, scenario_id, options=options, force=force,
         compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust),

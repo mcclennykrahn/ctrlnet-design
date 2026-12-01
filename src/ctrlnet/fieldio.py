@@ -42,14 +42,15 @@ import csv
 import io
 import json
 import re
-from math import atan2, cos, degrees, isfinite, pi, radians, sin
+from math import atan2, cos, degrees, floor, isfinite, log10, pi, radians, sin
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from .ellipses import outline
 from .exceptions import CtrlnetError
 
 FORMATS_IN = ("csv", "json", "gsi")
-FORMATS_OUT = ("csv", "obs-csv", "geojson", "dxf")
+FORMATS_OUT = ("csv", "obs-csv", "ellipse-csv", "geojson", "dxf")
 ANGULAR = ("angle", "direction", "azimuth")
 KINDS = ("distance",) + ANGULAR + ("leveling", "gnss3d")
 _KIND_ALIASES = {"level": "leveling", "levelling": "leveling", "height_difference": "leveling", "dh": "leveling",
@@ -961,9 +962,20 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
     rows_by_id = {str(r.get("id")): r for r in payload.get("observations") or []}
     observations = list(result.get("observations") or [])
     if fmt == "csv":
-        header = ["name", "fixed", "E", "N", "dE_mm", "dN_mm", "sigma_E_mm", "sigma_N_mm"]
+        header = ["name", "fixed", "E", "N", "dE_mm", "dN_mm", "sigma_E_mm", "sigma_N_mm", "cov_EN_mm2",
+                  "ellipse_a_mm", "ellipse_b_mm", "ellipse_t_deg", "ellipse95_a_mm", "ellipse95_b_mm"]
         return _csv([header] + [[p["name"], int(bool(p["fixed"])), p["E"], p["N"], p.get("dE_mm"), p.get("dN_mm"),
-                                  p.get("sigma_E_mm"), p.get("sigma_N_mm")] for p in points]), "text/csv; charset=utf-8", "csv"
+                                  p.get("sigma_E_mm"), p.get("sigma_N_mm"), p.get("cov_EN_mm2"), p.get("ellipse_a_mm"),
+                                  p.get("ellipse_b_mm"), p.get("ellipse_t_deg"), p.get("ellipse95_a_mm"),
+                                  p.get("ellipse95_b_mm")] for p in points]), "text/csv; charset=utf-8", "csv"
+    if fmt == "ellipse-csv":
+        ell = result.get("ellipses") or {}
+        header = ["type", "name", "from", "to", "distance_m", "a_mm", "b_mm", "t_deg", "a95_mm", "b95_mm", "ppm95"]
+        rows = [["point", e["name"], "", "", "", e["a_mm"], e["b_mm"], e["t_deg"], e["a_conf_mm"], e["b_conf_mm"], ""]
+                for e in ell.get("points") or []]
+        rows += [["relative", "", r["from"], r["to"], r["distance_m"], r["a_mm"], r["b_mm"], r["t_deg"], r["a_conf_mm"],
+                  r["b_conf_mm"], r.get("ppm")] for r in ell.get("relative") or []]
+        return _csv([header] + rows), "text/csv; charset=utf-8", "csv"
     if fmt == "obs-csv":
         header = ["id", "kind", "label", "value", "unit", "sigma", "residual", "statistic", "redundancy", "status"]
         data = []
@@ -986,14 +998,25 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
             features.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": [list(c) for c in geom]},
                              "properties": {"kind": o["kind"], **{k: o.get(k) for k in (
                                  "id", "label", "unit", "sigma", "residual", "statistic", "redundancy", "status")}}})
+        ell = result.get("ellipses") or {}
+        for e in ell.get("points") or []:
+            E, N = coords[e["name"]]
+            for level, a, b in (("standard", e["a_mm"], e["b_mm"]), ("95", e["a_conf_mm"], e["b_conf_mm"])):
+                ring = outline(E, N, a / 1000.0, b / 1000.0, e["t_deg"])
+                features.append({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[list(c) for c in ring]]},
+                                 "properties": {"kind": "error_ellipse", "level": level, "name": e["name"], "a_mm": a,
+                                                "b_mm": b, "t_deg": e["t_deg"]}})
+        ell_meta = {k: ell.get(k) for k in ("confidence", "factor", "method")}
+        ell_meta["size"] = "true size (not exaggerated)"
         doc: Dict[str, Any] = {"type": "FeatureCollection", "features": features,
                                "ctrlnet": {"coordinates": "planar E/N of the project (not WGS84)",
-                                           "sigma0_hat": result.get("sigma0_hat"), "dof": result.get("dof")}}
+                                           "sigma0_hat": result.get("sigma0_hat"), "dof": result.get("dof"),
+                                           "error_ellipses": ell_meta, "relative_ellipses": ell.get("relative") or []}}
         if crs:
             doc["crs"] = {"type": "name", "properties": {"name": str(crs)}}
         return json.dumps(doc, ensure_ascii=False, indent=1) + "\n", "application/geo+json", "geojson"
     if fmt == "dxf":
-        return _dxf(points, observations, rows_by_id, coords), "application/dxf", "dxf"
+        return _dxf(points, observations, rows_by_id, coords, result.get("ellipses")), "application/dxf", "dxf"
     raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
 
 
@@ -1174,7 +1197,7 @@ def export_project_measured(path: Path | str, scenario_id: Optional[str], fmt: s
     return export_measured(result, payload, fmt, crs=load_project(path).get("crs"))
 
 
-_DXF_COLORS = {"CTRL_FIXED": 1, "CTRL_FREE": 5, "LABELS": 7, "OBS_DISTANCE": 3, "OBS_ANGLE": 4,
+_DXF_COLORS = {"ELLIPSE_STD": 140, "ELLIPSE_95": 6, "ELLIPSE_REL95": 30, "CTRL_FIXED": 1, "CTRL_FREE": 5, "LABELS": 7, "OBS_DISTANCE": 3, "OBS_ANGLE": 4,
                "OBS_DIRECTION": 6, "OBS_AZIMUTH": 2, "OBS_REMOVED": 1, "OBS_LEVELING": 30, "OBS_GNSS3D": 140}
 
 
@@ -1183,7 +1206,17 @@ def _dxf_text(value: str) -> str:
     return "".join(ch if 32 <= ord(ch) < 127 else f"\\U+{ord(ch):04X}" for ch in str(value))
 
 
-def _dxf(points, observations, rows_by_id, coords) -> str:
+def ellipse_plot_scale(ell: Optional[Mapping[str, Any]], coords: Mapping[str, Tuple[float, float]]) -> float:
+    """Exaggeration for drawing ellipses: a power of ten making the largest 95 % semi-axis 1–10 % of the extent."""
+    a = max([e["a_conf_mm"] for e in (ell or {}).get("points") or []] or [0.0]) / 1000.0
+    if a <= 0 or not coords:
+        return 1.0
+    xs, ys = [c[0] for c in coords.values()], [c[1] for c in coords.values()]
+    extent = max(max(xs) - min(xs), max(ys) - min(ys), 1.0)
+    return float(10 ** floor(log10(0.1 * extent / a)))
+
+
+def _dxf(points, observations, rows_by_id, coords, ell=None) -> str:
     out: List[str] = []
 
     def g(code: int, value: Any) -> None:
@@ -1217,6 +1250,26 @@ def _dxf(points, observations, rows_by_id, coords) -> str:
         g(0, "POINT"); g(8, layer); g(10, float(p["E"])); g(20, float(p["N"])); g(30, 0.0)
         g(0, "TEXT"); g(8, "LABELS"); g(10, float(p["E"]) + height); g(20, float(p["N"]) + height); g(30, 0.0)
         g(40, float(height)); g(1, _dxf_text(p["name"]))
+    if ell and ell.get("points"):
+        scale = ellipse_plot_scale(ell, coords)
+
+        def ring(layer: str, pts: Sequence[Tuple[float, float]]) -> None:  # R12 closed POLYLINE (no ELLIPSE in R12)
+            g(0, "POLYLINE"); g(8, layer); g(66, 1); g(10, 0.0); g(20, 0.0); g(30, 0.0); g(70, 1)
+            for x, y in pts[:-1]:
+                g(0, "VERTEX"); g(8, layer); g(10, float(x)); g(20, float(y)); g(30, 0.0)
+            g(0, "SEQEND"); g(8, layer)
+
+        for e in ell["points"]:
+            E, N = coords[e["name"]]
+            ring("ELLIPSE_STD", outline(E, N, e["a_mm"] / 1000.0, e["b_mm"] / 1000.0, e["t_deg"], scale))
+            ring("ELLIPSE_95", outline(E, N, e["a_conf_mm"] / 1000.0, e["b_conf_mm"] / 1000.0, e["t_deg"], scale))
+        for r in ell.get("relative") or []:
+            (e1, n1), (e2, n2) = coords[r["from"]], coords[r["to"]]
+            ring("ELLIPSE_REL95", outline((e1 + e2) / 2, (n1 + n2) / 2, r["a_conf_mm"] / 1000.0, r["b_conf_mm"] / 1000.0,
+                                          r["t_deg"], scale))
+        g(0, "TEXT"); g(8, "LABELS"); g(10, float(min(xs))); g(20, float(min(ys)) - 3 * height); g(30, 0.0)
+        g(40, float(height)); g(1, _dxf_text(f"Error ellipses x{scale:g}: standard and {ell['confidence'] * 100:g}% "
+                                              f"(c={ell['factor']:.3f}, {ell['method']}); relative 95% at line midpoints"))
     g(0, "ENDSEC"); g(0, "EOF")
     return "\n".join(out) + "\n"
 

@@ -199,7 +199,9 @@ def test_exports_csv_geojson_dxf(tmp_path):
     pairs = dxf.splitlines()
     assert pairs[0].strip() == "0" and pairs[1] == "SECTION" and pairs[-1] == "EOF" and len(pairs) % 2 == 0
     entities = [pairs[i + 1] for i in range(0, len(pairs), 2) if pairs[i].strip() == "0"]
-    assert entities.count("POINT") == 4 and entities.count("TEXT") == 4
+    # 4 point labels + 1 error-ellipse scale note; ellipses: 3 free points × (standard, 95 %) + relative ones
+    assert entities.count("POINT") == 4 and entities.count("TEXT") == 5
+    assert entities.count("POLYLINE") >= 6 and entities.count("POLYLINE") == entities.count("SEQEND")
     assert entities.count("LINE") == 6 + 12 * 2 + 1
     assert "OBS_REMOVED" in dxf and "AC1009" in dxf
     with pytest.raises(FieldImportError):

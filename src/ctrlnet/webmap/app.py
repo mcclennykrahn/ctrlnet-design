@@ -490,7 +490,7 @@ def create_app(
         test: str = Query("w", pattern="^(w|tau)$", description="w（Baarda）或 tau（Pope）"),
         robust: str = Query("none", pattern="^(none|huber|igg3)$"),
         alpha: float = Query(0.001, gt=0.0, lt=0.5, description="数据探测显著性"),
-        format: str = Query("json", pattern="^(json|md|csv|obs-csv|geojson|dxf)$"),
+        format: str = Query("json", pattern="^(json|md|csv|obs-csv|ellipse-csv|geojson|dxf)$"),
         model: str = Query("separate", pattern="^(separate|hybrid)$",
                            description="separate（各网型分别平差）| hybrid（平面+水准+GNSS 三维联合）"),
         zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差的高程异常模型"),
@@ -514,7 +514,7 @@ def create_app(
             from ..store import snapshot
             content, media, suffix = export_measured(result, snapshot(store.project_path, sid)["payload"], format,
                                                      crs=store.project.get("crs"))
-            stem = "measured_obs" if format == "obs-csv" else "measured"
+            stem = {"obs-csv": "measured_obs", "ellipse-csv": "measured_ellipses"}.get(format, "measured")
             return Response(content, media_type=media, headers={
                 "Content-Disposition": 'attachment; filename="%s_%s.%s"' % (stem, safe, suffix), "Cache-Control": "no-store"})
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
