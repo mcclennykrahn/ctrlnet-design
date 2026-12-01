@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from ..terrain import line_of_sight_height
-from .state import NoDEMError, NoRegistrationDemoError, ProjectStore, default_project_path
+from .state import NoDEMError, NoRegistrationDemoError, ProjectStore, UnsolvedScenarioError, default_project_path
 from .thesis_web import ThesisService, create_thesis_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -447,6 +447,8 @@ def create_app(
         sid = _scenario_or_404(scenario)
         try:
             content, media, filename = store.report_content(sid, format, measured_model, measured_zeta)
+        except UnsolvedScenarioError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -680,6 +682,8 @@ def create_app(
         sid = _scenario_or_404(scenario)
         try:
             content, media, filename = store.report_content(sid, "md")
+        except UnsolvedScenarioError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return Response(
@@ -693,6 +697,8 @@ def create_app(
         sid = _scenario_or_404(scenario)
         try:
             content, media, filename = store.report_content(sid, "docx")
+        except UnsolvedScenarioError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:

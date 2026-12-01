@@ -7,7 +7,8 @@ numbers are checked against the books.  The levelling project additionally goes 
 observation import with a 40 mm blunder on AB, which Baarda snooping must remove.  A fourth, synthetic
 project (UTM 50N, seeded noise, +30 mm on levelling run L34) is run with the combined model (联合 + ζ plane):
 the hybrid section, the height-anomaly rows, the grouped rows and the removed blunder are checked.
-A fifth project (CGCS2000 3° EPSG:4547, synthetic raw slope distances + zenith angles + directions at
+A fifth project (CGCS2000 3° EPSG:4547, points only — the dashboard must load with zero observations and
+explain why there is no precision — then synthetic raw slope distances + zenith angles + directions at
 300–900 m) is imported through the panel with “归算至投影面” ticked; the measured panel must then reproduce
 the true grid coordinates (< 1 mm) and the Markdown report must carry the reduction section; on the same
 page the Helmert block estimates CF seven parameters from seeded common points (3 mm noise) and previews them
@@ -68,10 +69,9 @@ def run_reduction(browser, temp):
     work.mkdir()
     grid = _network_files(work)
     db = work / 'reduction.sqlite'
-    # design network first (same ids, no values), then the raw field values arrive through the panel import
-    design = ['type,id,from,to'] + [','.join(r.split(',')[:4]) for r in (work / 'obs.csv').read_text(encoding='utf-8').splitlines()[1:]]
-    create_project(db, (work / 'pts.csv').read_text(encoding='utf-8'), observations_text='\n'.join(design) + '\n',
-                   crs='EPSG:4547', name='归算演示')
+    # points only (zero observations): the dashboard must load and say why there is no precision yet;
+    # the raw field values then arrive through the panel import
+    create_project(db, (work / 'pts.csv').read_text(encoding='utf-8'), crs='EPSG:4547', name='归算演示')
     shutil.copy(work / 'obs.csv', out / 'reduction_raw_obs.csv')
     env = dict(os.environ, CTRLNET_DB=str(db), CTRLNET_THESIS_DB=str(work / 'eng.sqlite'),
                PYTHONPATH=str(ROOT / 'src') + os.pathsep + os.environ.get('PYTHONPATH', ''))
@@ -86,6 +86,13 @@ def run_reduction(browser, temp):
         page.on('pageerror', lambda err: errors.append(str(err)))
         page.goto(base + '/', wait_until='networkidle')
         page.wait_for_function('window.ctrlnetReady')
+        notice = page.inner_text('#analysis-notice')
+        assert '方案还没有观测' in notice, notice
+        n_points_empty = page.evaluate("document.querySelectorAll('#top-stats .stat b')[0].textContent")
+        assert n_points_empty == '4', n_points_empty
+        page.screenshot(path=str(out / 'zero-observations-dashboard.png'))
+        page.locator('#scenario-meta').screenshot(path=str(out / 'zero-observations-notice.png'))
+        assert page.request.get(base + '/api/report.md?scenario=base').status == 409
         page.locator('#measured-panel').scroll_into_view_if_needed()
         page.wait_for_function('window.ctrlnetImportBound')
         page.click('#measured-import summary')
@@ -99,11 +106,12 @@ def run_reduction(browser, temp):
         imp = page.evaluate('window.ctrlnetMeasuredImport')
         red = imp['reduction']
         assert red['crs'] == 'EPSG:4547' and red['counts']['distance'] == 11 and red['counts']['direction'] == 11, red
-        assert imp['updated'] == 22 and imp['added'] == 0, imp
+        assert imp['updated'] == 0 and imp['added'] == 22, imp
         status = page.inner_text('#measured-status')
         assert '归算至 EPSG:4547' in status and '线尺度比' in status, status
         page.locator('#measured-panel').screenshot(path=str(out / 'reduction-import-panel.png'))
-        data = run_panel(page, base)
+        data = run_panel(page, base)  # reloads the dashboard: the notice is gone, precision is shown
+        assert page.locator('#analysis-notice').count() == 0
         err = {p['name']: hypot(p['E'] - grid[p['name']][0], p['N'] - grid[p['name']][1]) * 1000 for p in data['points']}
         assert max(err.values()) < 1.0, err
         md = page.request.get(base + '/api/report.md?scenario=base')
@@ -116,7 +124,7 @@ def run_reduction(browser, temp):
         return {'import': {k: imp[k] for k in ('imported', 'updated', 'added', 'version')},
                 'reduction': {k: red[k] for k in ('crs', 'counts', 'line_scale_min', 'line_scale_max',
                                                   'max_distance_change_mm', 'max_angular_correction_arcsec')},
-                'status': status, 'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'],
+                'zero_observation_notice': notice, 'status': status, 'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'],
                 'error_vs_true_grid_mm': err, 'page_errors': errors, 'helmert': helmert}
     finally:
         server.terminate()

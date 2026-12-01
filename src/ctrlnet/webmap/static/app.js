@@ -137,7 +137,8 @@
         '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>'
       ).join('') + '</dl>' +
       '<div class="scenario-provenance"><span>父方案 <b>' + esc(parent) +
-      '</b></span><span>快照 <b>' + esc(hash) + '</b></span></div>';
+      '</b></span><span>快照 <b>' + esc(hash) + '</b></span></div>' +
+      (summary.analysis_error ? '<p id="analysis-notice" class="analysis-notice">' + esc(summary.analysis_error) + '</p>' : '');
 
   }
 

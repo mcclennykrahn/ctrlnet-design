@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 from typing import Any, Optional
 
+from ..exceptions import AdjustmentError
 from ..registration import RegistrationResult, register_affine
 from ..store import get_or_compute_result, load_project
 from ..terrain import DEM, WindowedDEM
@@ -65,6 +66,23 @@ def _nice_scale(max_value: float, extent: float, target_fraction: float = 0.045)
         if fraction <= candidate:
             return candidate * base
     return 10.0 * base
+
+
+def _unsolved_result(scenario: dict, message: str) -> dict:
+    """Placeholder result for a scenario whose design cannot be solved (no observations, rank deficiency)."""
+    n_obs = sum(1 for o in scenario.get("observations") or [] if o.get("enabled", True))
+    if n_obs == 0:
+        message = "方案还没有观测，无法计算精度；请导入外业观测或添加设计观测。（" + message + "）"
+    return {
+        "input_hash": None, "points": [], "observations": [], "components": {}, "edges": [],
+        "network": None, "datum": {"kind": "none", "summary": "未解算", "fixed_points": []},
+        "summary": {"network_kind": "planar", "n_observations": n_obs, "max_mp_mm": 0.0, "min_r": None,
+                    "redundancy": None, "component_errors": {"planar": message}, "analysis_error": message},
+    }
+
+
+class UnsolvedScenarioError(Exception):
+    """The scenario has no solvable design yet (no observations / rank deficiency)."""
 
 
 class NoDEMError(FileNotFoundError):
@@ -234,11 +252,16 @@ class ProjectStore:
             if sid not in self._result_cache:
                 item = self.scenario(sid)
                 confidence = float(item.get("metadata", {}).get("confidence", 0.95))
-                self._result_cache[sid] = get_or_compute_result(
-                    self.project_path,
-                    sid,
-                    options={"confidence": confidence},
-                )
+                try:
+                    self._result_cache[sid] = get_or_compute_result(
+                        self.project_path,
+                        sid,
+                        options={"confidence": confidence},
+                    )
+                except AdjustmentError as exc:
+                    # no / too few observations (rank deficiency): the dashboard must still load so the
+                    # user can import or design observations; the reason is shown instead of precision
+                    self._result_cache[sid] = _unsolved_result(item, str(exc))
             return self._result_cache[sid]
 
     def _scenario_points(self, scenario: dict) -> list[dict]:
@@ -545,6 +568,9 @@ class ProjectStore:
             fmt = "md"
         if fmt not in ("html", "md", "docx", "pdf"):
             raise ValueError(f"不支持的报告格式：{fmt!r}（可选 html/md/docx/pdf）")
+        unsolved = (self.result(sid).get("summary") or {}).get("analysis_error")
+        if unsolved:
+            raise UnsolvedScenarioError("无法生成报告：" + unsolved)
         key = (sid, fmt, measured_model, measured_zeta)
         with self._lock:
             if key in self._report_cache:

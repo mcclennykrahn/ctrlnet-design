@@ -164,3 +164,11 @@ Checks (`tests/test_store_leveling_gnss.py`, `scripts/test_network_projects_e2e.
 from Ghilani & Wolf §17.8 (ECEF points, two fixed stations) reproduces reference variance 0.6135 with
 27 dof and the published coordinates/σ; Example 12.1 reproduces the heights to 0.1 mm; a composite
 project (Example 16.2 planar + Example 12.1 levelling relabelled onto Q/R/S/T) reproduces both books.
+
+## 无观测 / 观测不足的工程
+
+只有点、还没有观测（或观测不足、基准缺失导致设计矩阵秩亏）的工程也能正常打开网页面板：
+- 地图和点位照常显示，统计栏显示“mp 无法计算”。
+- 方案摘要里的提示框说明原因：没有观测时提示“方案还没有观测”；观测不足时显示秩亏诊断（哪些点、缺哪类基准）。
+- 设计报告接口（`/api/report`、`/api/report.md`、`/api/report.docx`）返回 409 并附说明，不再返回 500。
+- 通过面板导入观测后刷新页面，提示消失，精度正常显示。
