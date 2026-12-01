@@ -12,7 +12,10 @@
     <section class="map-side" aria-label="地图与原理说明">
       <div class="map-card">
         <div class="basemap-toolbar"><label>底图 <select id="basemap-select" aria-label="底图模式"><option value="offline">离线 DEM</option></select></label>
-          <span id="basemap-status" role="status" aria-live="polite">离线 DEM · 不请求网络</span></div>
+          <span id="basemap-overlay" class="basemap-overlay" hidden><label><input type="checkbox" id="basemap-dem-overlay"> 叠加 DEM 晕渲</label>
+            <input type="range" id="basemap-dem-opacity" min="0" max="100" step="5" value="35" aria-label="DEM 晕渲叠加不透明度"></span>
+          <span id="basemap-status" role="status" aria-live="polite">离线 DEM · 不请求网络</span>
+          <div id="basemap-licence" class="basemap-licence" hidden></div></div>
         <div id="map"></div>
         <div class="map-caption">
           <span>离线备用：Copernicus GLO-30 DEM · 徐州 117.1–117.3°E / 34.15–34.25°N</span>
@@ -267,6 +270,7 @@
   <div class="toast hidden" id="toast"></div>
 
   <script src="/static/leaflet/leaflet.js"></script>
+  <script src="/static/basemaps.js"></script>
   <script src="/static/thesis.js"></script>
   <script src="/static/engineering.js"></script>
 </body>

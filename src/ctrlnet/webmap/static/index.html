@@ -39,8 +39,20 @@
       <p class="scenario-guidance">此页原地切换 DEM / XYZ；上方“工程…”可选择、计算、比较论文共享方案。</p>
       <label class="scenario-label" for="scenario-select">当前方案</label>
       <select id="scenario-select" class="scenario-select" aria-label="选择方案"></select>
+      <div id="basemap-quick" class="basemap-quick" role="group" aria-label="底图快速切换">
+        <button type="button" data-basemap="offline" class="active" aria-pressed="true">DEM 地形</button>
+        <button type="button" data-basemap="satellite" aria-pressed="false">实景影像</button>
+        <button type="button" data-basemap="road" aria-pressed="false">道路地图</button>
+      </div>
       <label class="scenario-field">底图 <select id="dashboard-basemap"><option value="offline">离线 DEM（默认）</option></select></label>
+      <div id="dem-overlay-row" class="dem-overlay-row" hidden>
+        <label for="dem-overlay-opacity">DEM 晕渲叠加</label>
+        <input id="dem-overlay-opacity" type="range" min="0" max="100" step="5" value="35" aria-describedby="dem-overlay-value">
+        <span id="dem-overlay-value">35%</span>
+        <span class="dem-overlay-hint">“图层 → DEM 晕渲”可关闭叠加</span>
+      </div>
       <div id="dashboard-basemap-status" role="status">工程 EPSG:32650 · DEM / CRS.Simple</div>
+      <div id="dashboard-basemap-licence" class="basemap-licence" hidden></div>
       <div id="version-list"></div><label class="scenario-field">比较基准 <select id="compare-base"></select></label>
       <button id="compare-versions" class="btn">与当前方案比较</button><pre id="version-comparison" style="white-space:pre-wrap;max-height:260px;overflow:auto"></pre>
       <div id="scenario-meta" class="scenario-meta">正在载入方案…</div>
@@ -143,6 +155,7 @@
   <div id="error-banner" class="error-banner" hidden></div>
 
   <script src="/static/leaflet/leaflet.js"></script>
+  <script src="/static/basemaps.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/engineering.js"></script>
 </body>

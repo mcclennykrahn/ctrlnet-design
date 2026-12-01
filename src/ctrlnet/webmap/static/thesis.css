@@ -1507,3 +1507,10 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
   font-variant-numeric: tabular-nums;
 }
 #denom-table th:nth-child(3), #denom-table td:nth-child(3) { border-left: 1px solid #d5e1d9; }
+
+/* Imagery basemap: DEM overlay control and licence note. */
+.basemap-overlay { margin-left: 8px; white-space: nowrap; }
+.basemap-overlay[hidden] { display: none; }
+.basemap-overlay input[type=range] { width: 90px; vertical-align: middle; }
+.basemap-licence { font-size: 11px; line-height: 1.5; color: #4b5b45; overflow-wrap: anywhere; }
+.basemap-licence[hidden] { display: none; }

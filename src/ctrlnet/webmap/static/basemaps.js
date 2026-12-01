@@ -1,0 +1,112 @@
+/* CTRLNET shared basemap helpers: per-project preference, tile health, offline fallback.
+ * Used by the dashboard (app.js) and the editor (thesis.js). No network calls of its own. */
+(function (global) {
+  "use strict";
+  const PREFIX = "ctrlnet:basemap:";
+  const TIMEOUT_MS = 12000;
+
+  function storageGet(key) {
+    try { return global.localStorage ? global.localStorage.getItem(PREFIX + key) : null; } catch (err) { return null; }
+  }
+  function storageSet(key, value) {
+    try { if (global.localStorage) global.localStorage.setItem(PREFIX + key, String(value)); } catch (err) { /* private mode */ }
+  }
+
+  /** Stable per-project scope; falls back to a generic key when the project has no identity. */
+  function scopeFor(kind, project) {
+    const ident = project && (project.id || project.name || project.project_path);
+    return kind + ":" + (ident ? String(ident) : "default");
+  }
+
+  function loadPreference(scope) {
+    const raw = storageGet(scope);
+    if (!raw) return null;
+    try {
+      const data = JSON.parse(raw);
+      return data && typeof data === "object" ? data : null;
+    } catch (err) { return null; }
+  }
+
+  function savePreference(scope, patch) {
+    const current = loadPreference(scope) || {};
+    storageSet(scope, JSON.stringify(Object.assign(current, patch)));
+  }
+
+  /** MBTiles "bounds" metadata -> [west, south, east, north] or null. */
+  function parseBounds(text) {
+    const b = String(text || "").split(",").map(Number);
+    return b.length === 4 && b.every(Number.isFinite) && b[0] < b[2] && b[1] < b[3] ? b : null;
+  }
+
+  /** First local MBTiles resource that covers (intersects) the view, as "mbtiles:<name>". */
+  function pickOfflineFallback(resources, viewBounds) {
+    for (const resource of resources || []) {
+      const b = parseBounds(resource.metadata && resource.metadata.bounds);
+      if (!b || !viewBounds) continue;
+      const coverage = global.L.latLngBounds([[b[1], b[0]], [b[3], b[2]]]);
+      if (coverage.intersects(viewBounds)) return "mbtiles:" + resource.name;
+    }
+    return "offline";
+  }
+
+  /**
+   * Watch a Leaflet tile layer and report honestly whether tiles actually arrived.
+   * Callbacks: onLoading(), onOk(stats), onPartial(stats), onFail(reason, stats).
+   * A cycle ends on Leaflet's "load" event (fires once every requested tile has
+   * either loaded or errored) or after TIMEOUT_MS without any tile.
+   */
+  function watchTiles(layer, callbacks, timeoutMs) {
+    const cb = callbacks || {};
+    const limit = timeoutMs || TIMEOUT_MS;
+    const stats = { loaded: 0, errors: 0, total: 0 };
+    let timer = null, active = true;
+    function arm() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (active && stats.loaded === 0) cb.onFail && cb.onFail(Math.round(limit / 1000) + "秒超时，未收到瓦片", Object.assign({}, stats));
+      }, limit);
+    }
+    function reset() { stats.loaded = 0; stats.errors = 0; stats.total = 0; arm(); cb.onLoading && cb.onLoading(); }
+    const handlers = {
+      loading: () => { if (active) reset(); },
+      tileload: () => { if (active) { stats.loaded++; stats.total++; } },
+      tileerror: () => { if (active) { stats.errors++; stats.total++; } },
+      load: () => {
+        if (!active) return;
+        clearTimeout(timer);
+        const snapshot = Object.assign({}, stats);
+        // Defer: Leaflet still touches layer._map right after firing "load", so a
+        // callback that removes the layer (fallback) must not run synchronously.
+        setTimeout(() => { if (active) settle(snapshot); }, 0);
+      },
+    };
+    function settle(stats) {
+      if (stats.loaded === 0) cb.onFail && cb.onFail(stats.errors ? "全部 " + stats.errors + " 个瓦片请求失败" : "当前视窗没有瓦片", stats);
+      else if (stats.errors) cb.onPartial && cb.onPartial(stats);
+      else cb.onOk && cb.onOk(stats);
+    }
+    layer.on(handlers);
+    arm();
+    return { stats: stats, cancel() { active = false; clearTimeout(timer); layer.off(handlers); } };
+  }
+
+  /** Render the licence / terms note for a source into `node` using text nodes only. */
+  function renderLicence(node, source) {
+    if (!node) return;
+    node.textContent = "";
+    if (!source || !source.licence_note) { node.hidden = true; return; }
+    node.hidden = false;
+    node.append(document.createTextNode("许可：" + source.licence_note + " "));
+    if (source.terms_url && /^https:\/\//.test(source.terms_url)) {
+      const link = document.createElement("a");
+      link.href = source.terms_url; link.target = "_blank"; link.rel = "noopener noreferrer";
+      link.textContent = "使用条款";
+      node.append(link);
+    }
+  }
+
+  global.CtrlnetBasemaps = {
+    PREFIX, TIMEOUT_MS, scopeFor, loadPreference, savePreference, parseBounds,
+    pickOfflineFallback, watchTiles, renderLicence,
+  };
+})(window);

@@ -284,7 +284,7 @@ def test_public_basemaps_and_projection(client):
     config = client.get('/api/basemaps').json()
     assert config['default'] == 'offline'
     assert config['coordinate_system'] == 'WGS84'
-    assert [s['id'] for s in config['sources']] == ['road', 'satellite']
+    assert [s['id'] for s in config['sources']] == ['satellite', 'road']
     assert all(s['url'].startswith('https://') and 'token' not in s['url'] for s in config['sources'])
     state = client.get('/api/thesis/state').json()
     assert state['projection']['zone_number'] == 39

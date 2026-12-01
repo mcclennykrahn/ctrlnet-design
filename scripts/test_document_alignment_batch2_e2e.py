@@ -46,7 +46,7 @@ try:
         assert page.input_value('#dashboard-basemap') == 'offline'
         for route in stalled:
             route.abort()
-        page.select_option('#dashboard-basemap', index=3)
+        page.select_option('#dashboard-basemap', 'warped-dem')
         page.wait_for_function('document.querySelector("#dashboard-basemap-status").textContent.includes("已加载")')
         page.screenshot(path=str(ROOT/'outputs/document_alignment_batch2_dashboard_xyz.png'))
         page.select_option('#dashboard-basemap', 'offline')

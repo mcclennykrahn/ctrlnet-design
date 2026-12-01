@@ -155,39 +155,95 @@
   }
 
   async function setupBasemaps() {
-    const select = $("basemap-select"), status = $("basemap-status");
-    const bases = { offline: state.offlineBase };
-    let active = "offline", timer;
-    function activate(id, failure) {
-      clearTimeout(timer);
+    const B = window.CtrlnetBasemaps;
+    const select = $("basemap-select"), status = $("basemap-status"), licence = $("basemap-licence");
+    const overlayBox = $("basemap-dem-overlay"), overlayOpacity = $("basemap-dem-opacity"), overlayWrap = $("basemap-overlay");
+    const scope = "editor:thesis";
+    const imageBounds = [[state.baseBounds[1], state.baseBounds[0]], [state.baseBounds[3], state.baseBounds[2]]];
+    const bases = { offline: state.offlineBase }, meta = { offline: { label: "离线 DEM", kind: "dem" } };
+    let active = "offline", watch = null, generation = 0, resources = [];
+    // Own pane between tiles (200) and vectors (400) so points/lines stay above the hillshade.
+    if (!state.map.getPane("demOverlayPane")) state.map.createPane("demOverlayPane").style.zIndex = 250;
+    const demOverlay = L.imageOverlay("/api/thesis/basemap.png", imageBounds, { opacity: 0.35, interactive: false, pane: "demOverlayPane" });
+    const pref = B.loadPreference(scope) || {};
+    if (Number.isFinite(Number(pref.demOpacity))) overlayOpacity.value = String(pref.demOpacity);
+    overlayBox.checked = pref.demOverlay === true;
+
+    function syncOverlay() {
+      const usable = active !== "offline";
+      overlayWrap.hidden = !usable;
+      demOverlay.setOpacity(Number(overlayOpacity.value) / 100);
+      if (usable && overlayBox.checked) demOverlay.addTo(state.map); else state.map.removeLayer(demOverlay);
+    }
+    function activate(id, opts) {
+      const options = opts || {};
+      if (!bases[id]) id = "offline";
+      const gen = ++generation;
+      if (watch) { watch.cancel(); watch = null; }
       if (bases[active]) state.map.removeLayer(bases[active]);
       active = id;
       select.value = id;
-      state.map.getContainer().querySelector(".map-badge-map").textContent = select.selectedOptions[0].textContent.split("（")[0];
+      if (options.user) B.savePreference(scope, { basemap: id });
+      const source = meta[id];
+      state.map.getContainer().querySelector(".map-badge-map").textContent = source.short_label || source.label.split("（")[0];
+      B.renderLicence(licence, source.licence_note ? source : null);
+      const prefix = options.failure ? options.failure + "；" : "";
+      window.ctrlnetBasemap = { id, state: "loading", failure: options.failure || null };
       if (bases[id]) bases[id].addTo(state.map);
-      const online = id === "road" || id === "satellite";
-      status.textContent = failure || (online ? "正在加载网络瓦片…（WGS84 / EPSG:3857）" : id === "offline" ? "离线 DEM · 不请求网络" : "离线 MBTiles；范围外无数据，已保留 DEM 回退");
-      if (online) timer = setTimeout(() => activate("offline", "瓦片未加载（超时），已回退离线 DEM"), 12000);
+      syncOverlay();
+      if (id === "offline") {
+        status.textContent = prefix + "离线 DEM · 不请求网络";
+        window.ctrlnetBasemap.state = "ready";
+        return;
+      }
+      const tileLayer = source.kind === "mbtiles" ? bases[id].getLayers()[1] : bases[id];
+      status.textContent = prefix + "正在加载 " + source.label + "…（WGS84 / EPSG:3857）";
+      watch = B.watchTiles(tileLayer, {
+        onLoading: () => { if (gen === generation) status.textContent = prefix + "正在加载 " + source.label + "…"; },
+        onOk: (stats) => {
+          if (gen !== generation) return;
+          status.textContent = prefix + source.label + " · 当前视窗 " + stats.loaded + " 个瓦片已加载 · WGS84 / EPSG:3857";
+          window.ctrlnetBasemap = { id, state: "ready", loaded: stats.loaded, errors: 0, failure: options.failure || null };
+        },
+        onPartial: (stats) => {
+          if (gen !== generation) return;
+          status.textContent = prefix + source.label + " · 部分瓦片失败（" + stats.errors + "/" + stats.total + "）" + (source.kind === "mbtiles" ? "；范围外显示 DEM" : "");
+          window.ctrlnetBasemap = { id, state: "partial", loaded: stats.loaded, errors: stats.errors, failure: options.failure || null };
+        },
+        onFail: (reason) => {
+          if (gen !== generation) return;
+          const next = source.kind === "mbtiles" ? "offline" : B.pickOfflineFallback(resources, state.map.getBounds());
+          activate(next, { failure: source.label + " 瓦片未加载（" + reason + "），已回退" + (next === "offline" ? "离线 DEM" : "本地 MBTiles") });
+        },
+      });
     }
     try {
       const [config, tiles] = await Promise.all([api("/api/basemaps"), api("/api/tiles")]);
-      for (const source of config.sources) {
-        const layer = L.tileLayer(source.url, { maxNativeZoom: source.maxNativeZoom, maxZoom: 20, attribution: source.attribution });
-        bases[source.id] = layer;
-        layer.on("tileerror", () => { if (active === source.id) activate("offline", "瓦片未加载（网络错误），已回退离线 DEM"); });
-        layer.on("loading", () => { if (active === source.id) { clearTimeout(timer); status.textContent = "正在加载网络瓦片…"; timer = setTimeout(() => activate("offline", "瓦片未加载（超时），已回退离线 DEM"), 12000); } });
-        layer.on("load", () => { if (active === source.id) { clearTimeout(timer); status.textContent = source.label + " · 当前视窗瓦片已加载 · WGS84 / EPSG:3857"; } });
-        select.add(new Option(source.label, source.id));
-      }
-      for (const resource of tiles.resources) {
-        const m = resource.metadata, bounds = (m.bounds || "").split(",").map(Number);
-        if (bounds.length !== 4 || !bounds.every(Number.isFinite)) continue;
+      resources = tiles.resources.filter((resource) => B.parseBounds(resource.metadata && resource.metadata.bounds));
+      select.textContent = "";
+      const offlineGroup = document.createElement("optgroup"); offlineGroup.label = "离线（无需网络）";
+      const onlineGroup = document.createElement("optgroup"); onlineGroup.label = "在线实景 / 地图（需联网）";
+      offlineGroup.append(new Option("离线 DEM", "offline"));
+      for (const resource of resources) {
+        const m = resource.metadata, bounds = B.parseBounds(m.bounds);
         const id = "mbtiles:" + resource.name;
-        bases[id] = L.layerGroup([L.imageOverlay("/api/thesis/basemap.png", [[state.baseBounds[1],state.baseBounds[0]],[state.baseBounds[3],state.baseBounds[2]]]),
+        bases[id] = L.layerGroup([L.imageOverlay("/api/thesis/basemap.png", imageBounds),
           L.tileLayer("/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", { minNativeZoom: Number(m.minzoom || 0), maxNativeZoom: Number(m.maxzoom || 18), maxZoom: 20, bounds: [[bounds[1],bounds[0]],[bounds[3],bounds[2]]], attribution: "本地 MBTiles · " + escapeHtml(resource.name) })]);
-        select.add(new Option("离线 MBTiles · " + resource.name + "（" + bounds.map(v => v.toFixed(2)).join(",") + "；z" + m.minzoom + "–" + m.maxzoom + "）", id));
+        meta[id] = { label: "离线 MBTiles · " + resource.name, short_label: "MBTiles", kind: "mbtiles" };
+        offlineGroup.append(new Option("离线 MBTiles · " + resource.name + "（" + bounds.map(v => v.toFixed(2)).join(",") + "；z" + m.minzoom + "–" + m.maxzoom + "）", id));
       }
-      select.addEventListener("change", () => activate(select.value));
+      for (const source of config.sources) {
+        const options = { maxNativeZoom: source.maxNativeZoom, maxZoom: 20, attribution: source.attribution };
+        if (source.subdomains) options.subdomains = source.subdomains;
+        bases[source.id] = L.tileLayer(source.url, options);
+        meta[source.id] = source;
+        onlineGroup.append(new Option(source.label, source.id));
+      }
+      select.append(offlineGroup, onlineGroup);
+      select.addEventListener("change", () => activate(select.value, { user: true }));
+      overlayBox.addEventListener("change", () => { B.savePreference(scope, { demOverlay: overlayBox.checked }); syncOverlay(); });
+      overlayOpacity.addEventListener("input", () => { B.savePreference(scope, { demOpacity: Number(overlayOpacity.value) }); syncOverlay(); });
+      activate(pref.basemap && bases[pref.basemap] ? pref.basemap : "offline");
     } catch (err) { status.textContent = "底图配置失败；保留离线 DEM：" + err.message; }
   }
 

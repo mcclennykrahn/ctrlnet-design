@@ -853,7 +853,14 @@
     });
   }
 
-  let xyzMap, xyzBase, xyzLayers = {}, xyzTimer, xyzGeneration = 0;
+  let xyzMap, xyzBase, xyzLayers = {}, xyzWatch, xyzGeneration = 0, activeBasemap = "offline";
+  // DEM hillshade on top of imagery/road tiles is a translucent overlay; as its own base it stays opaque.
+  function demOverlayOpacity() {
+    if (activeBasemap === "warped-dem") return .85;
+    const slider = document.getElementById("dem-overlay-opacity");
+    const value = slider ? Number(slider.value) : 35;
+    return Number.isFinite(value) ? Math.min(1, Math.max(0, value / 100)) : .35;
+  }
   async function refreshXYZ() {
     if (!xyzMap || document.getElementById("dashboard-basemap").value === "offline") return;
     const sid = state.selectedScenario;
@@ -872,7 +879,7 @@
       if (document.getElementById("lyr-" + layer.id).checked) group.addTo(xyzMap);
     });
     data.warps.forEach(item => {
-      const image = L.imageOverlay(item.url, item.bounds, {opacity:item.id === "scan" ? .48 : .85, pane:item.id === "scan" ? "scanPane" : "hillshadePane"});
+      const image = L.imageOverlay(item.url, item.bounds, {opacity:item.id === "scan" ? .48 : demOverlayOpacity(), pane:item.id === "scan" ? "scanPane" : "hillshadePane"});
       xyzLayers[item.id] = image;
       if (document.getElementById("lyr-" + item.id).checked) image.addTo(xyzMap);
     });
@@ -882,25 +889,57 @@
   }
 
   async function setupDashboardBasemaps() {
+    const B = window.CtrlnetBasemaps;
     const select = document.getElementById("dashboard-basemap");
     const status = document.getElementById("dashboard-basemap-status");
+    const licence = document.getElementById("dashboard-basemap-licence");
+    const overlayRow = document.getElementById("dem-overlay-row");
+    const opacity = document.getElementById("dem-overlay-opacity");
+    const quick = Array.from(document.querySelectorAll("#basemap-quick [data-basemap]"));
+    const scope = B.scopeFor("project", state.project);
     const [config, tiles] = await Promise.all([getJSON("/api/basemaps"), getJSON("/api/tiles")]);
-    const sources = {"warped-dem":{label:"离线 DEM · EPSG:3857", attribution:"本地 DEM"}};
-
-    config.sources.forEach(source => {sources[source.id] = source; select.add(new Option(source.label, source.id));});
+    const sources = {"warped-dem":{label:"离线 DEM 晕渲 · EPSG:3857（重投影）", short_label:"DEM", kind:"dem"}};
+    select.textContent = "";
+    const offlineGroup = document.createElement("optgroup"); offlineGroup.label = "离线（无需网络）";
+    const onlineGroup = document.createElement("optgroup"); onlineGroup.label = "在线实景 / 地图（需联网）";
+    offlineGroup.append(new Option("离线 DEM（默认）", "offline"), new Option(sources["warped-dem"].label, "warped-dem"));
     tiles.resources.forEach(resource => {
       const m = resource.metadata, id = "mbtiles:" + resource.name;
-      sources[id] = {url:"/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png",
+      sources[id] = {url:"/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", kind:"mbtiles",
         label:"离线 MBTiles · " + resource.name, attribution:"本地 MBTiles · " + esc(resource.name),
-        minNativeZoom:Number(m.minzoom || 0), maxNativeZoom:Number(m.maxzoom || 18), bounds:(m.bounds || "").split(",").map(Number)};
-      select.add(new Option(sources[id].label + " · " + m.bounds + " · z" + m.minzoom + "–" + m.maxzoom, id));
+        minNativeZoom:Number(m.minzoom || 0), maxNativeZoom:Number(m.maxzoom || 18), bounds:B.parseBounds(m.bounds)};
+      offlineGroup.append(new Option(sources[id].label + " · " + m.bounds + " · z" + m.minzoom + "–" + m.maxzoom, id));
     });
-    select.add(new Option("离线 DEM · EPSG:3857（重投影）", "warped-dem"));
-    async function activate(id, failure) {
+    config.sources.forEach(source => {sources[source.id] = source; onlineGroup.append(new Option(source.label, source.id));});
+    select.append(offlineGroup, onlineGroup);
+    quick.forEach(button => { if (button.dataset.basemap !== "offline" && !sources[button.dataset.basemap]) button.hidden = true; });
+
+    const pref = B.loadPreference(scope) || {};
+    if (Number.isFinite(Number(pref.demOpacity))) opacity.value = String(pref.demOpacity);
+    document.getElementById("dem-overlay-value").textContent = opacity.value + "%";
+
+    function setQuick(id) {
+      quick.forEach(button => {
+        const on = button.dataset.basemap === id;
+        button.classList.toggle("active", on); button.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+    function stopWatch() { if (xyzWatch) { xyzWatch.cancel(); xyzWatch = null; } }
+
+    async function activate(id, opts) {
+      const options = opts || {};
+      if (id !== "offline" && !sources[id]) id = "offline";
       const generation = ++xyzGeneration;
-      clearTimeout(xyzTimer);
+      stopWatch();
       if (xyzBase) { xyzMap.removeLayer(xyzBase); xyzBase = null; }
+      activeBasemap = id;
       select.value = id;
+      setQuick(id);
+      if (options.user) B.savePreference(scope, {basemap: id});
+      window.ctrlnetBasemap = {id: id, state: "loading", failure: options.failure || null};
+      const source = sources[id];
+      B.renderLicence(licence, source && source.licence_note ? source : null);
+      overlayRow.hidden = id === "offline" || id === "warped-dem";
       document.getElementById("map").style.visibility = id === "offline" ? "visible" : "hidden";
       document.getElementById("xyz-map").style.display = id === "offline" ? "none" : "block";
       ["lyr-gcp", "offline-tiles", "reload-registration"].forEach(key => {
@@ -910,12 +949,15 @@
       document.getElementById("profile-mode").textContent = id === "offline" ? "点击两点" : "XYZ 点击两点采样原 DEM";
       const crs = "工程 " + state.project.summary.crs;
       if (id === "offline") {
-        status.textContent = (failure ? failure + "；" : "") + crs + " · DEM / CRS.Simple；剖面、等高线、配准可用";
+        status.textContent = (options.failure ? options.failure + "；" : "") + crs + " · DEM / CRS.Simple；剖面、等高线、配准可用";
+        window.ctrlnetBasemap.state = "ready";
         map.invalidateSize(); return;
       }
       if (!xyzMap) {
         xyzMap = L.map("xyz-map", {zoomControl:false});
+        xyzMap.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
         L.control.zoom({position:"bottomright"}).addTo(xyzMap);
+        L.control.scale({position:"bottomleft", metric:true, imperial:false}).addTo(xyzMap);
         ["hillshadePane", "scanPane", "contourPane", "obsPane", "ellipsePane", "pointPane"].forEach((name, i) => { xyzMap.createPane(name).style.zIndex = 410 + i; });
         let picks = [];
         xyzMap.on("click", async event => {
@@ -934,43 +976,63 @@
         });
       }
       xyzMap.invalidateSize();
-      const source = sources[id];
-      let note = crs + " → EPSG:3857（WGS84 显示）；DEM/扫描图 warp（最大1536像素，服务缓存）；等高线重投影；XYZ两点剖面可用。";
-      status.textContent = "正在加载瓦片… " + note;
-      function failed(reason) {if (generation === xyzGeneration) activate("offline", "瓦片未加载（" + reason + "），已回退离线 DEM");}
+      let note = crs + " → EPSG:3857（WGS84 显示）；DEM/扫描图 warp（最大1536像素，服务缓存）可作半透明叠加；等高线重投影；XYZ 两点剖面可用。";
+      status.textContent = (options.failure ? options.failure + "；" : "") + "正在加载 " + source.label + "… " + note;
+      function failed(reason) {
+        if (generation !== xyzGeneration) return;
+        const message = source.label + " 瓦片未加载（" + reason + "）";
+        // Online imagery falls back to a covering local MBTiles first, then to the offline DEM.
+        const next = source.kind === "mbtiles" ? "offline" : B.pickOfflineFallback(tiles.resources, xyzMap.getBounds());
+        activate(next, {failure: message + "，已回退" + (next === "offline" ? "离线 DEM" : "本地 MBTiles")});
+      }
       try {
         await refreshXYZ();
-        note += " 缓存 " + window.ctrlnetXYZ.data.warps.map(w => w.id + ":" + w.cache).join(" / ");
         if (generation !== xyzGeneration) return;
+        note += " 缓存 " + window.ctrlnetXYZ.data.warps.map(w => w.id + ":" + w.cache).join(" / ");
+        if (xyzLayers.hillshade) xyzLayers.hillshade.setOpacity(demOverlayOpacity());
         if (id === "warped-dem") {
           xyzLayers.hillshade.addTo(xyzMap);
-          status.textContent = "离线重投影已加载 · " + note;
+          status.textContent = "离线 DEM 晕渲（重投影）已加载 · " + note;
+          window.ctrlnetBasemap.state = "ready";
           return;
         }
-        if (source.bounds && source.bounds.length === 4 && source.bounds.every(Number.isFinite)) {
+        if (source.bounds) {
           const b = source.bounds, coverage = L.latLngBounds([[b[1],b[0]],[b[3],b[2]]]);
           if (!coverage.intersects(xyzMap.getBounds())) return failed("MBTiles 不覆盖当前测区");
         }
-        xyzBase = L.tileLayer(source.url, {minNativeZoom:source.minNativeZoom, maxNativeZoom:source.maxNativeZoom,
-          maxZoom:20, attribution:source.attribution});
-        let loaded = 0;
-        xyzBase.on("tileload", () => { loaded++; });
-        xyzBase.on("loading", () => {
-          if (generation !== xyzGeneration) return;
-          loaded = 0; clearTimeout(xyzTimer); status.textContent = "正在加载瓦片… " + note;
-          xyzTimer = setTimeout(() => failed("12秒超时"), 12000);
+        const layerOptions = {minNativeZoom:source.minNativeZoom, maxNativeZoom:source.maxNativeZoom, maxZoom:20, attribution:source.attribution};
+        if (source.subdomains) layerOptions.subdomains = source.subdomains;
+        xyzBase = L.tileLayer(source.url, layerOptions);
+        const prefix = options.failure ? options.failure + "；" : "";
+        xyzWatch = B.watchTiles(xyzBase, {
+          onLoading: () => { if (generation === xyzGeneration) status.textContent = prefix + "正在加载 " + source.label + "… " + note; },
+          onOk: stats => {
+            if (generation !== xyzGeneration) return;
+            status.textContent = prefix + source.label + " · 当前视窗 " + stats.loaded + " 个瓦片已加载 · " + note;
+            window.ctrlnetBasemap = {id: id, state: "ready", loaded: stats.loaded, errors: 0, failure: options.failure || null};
+          },
+          onPartial: stats => {
+            if (generation !== xyzGeneration) return;
+            status.textContent = prefix + source.label + " · 部分瓦片失败（" + stats.errors + "/" + stats.total + "），其余已加载 · " + note;
+            window.ctrlnetBasemap = {id: id, state: "partial", loaded: stats.loaded, errors: stats.errors, failure: options.failure || null};
+          },
+          onFail: reason => failed(reason),
         });
-        xyzBase.on("tileerror", () => failed("错误"));
-        xyzBase.on("load", () => { if (generation === xyzGeneration && loaded > 0) {clearTimeout(xyzTimer); status.textContent = source.label + " · 当前视窗瓦片已加载 · " + note;} });
-        xyzTimer = setTimeout(() => failed("12秒超时"), 12000);
         xyzBase.addTo(xyzMap);
       } catch (err) { failed(err.message); }
     }
-    select.addEventListener("change", () => activate(select.value));
+    select.addEventListener("change", () => activate(select.value, {user: true}));
+    quick.forEach(button => button.addEventListener("click", () => activate(button.dataset.basemap, {user: true})));
+    opacity.addEventListener("input", () => {
+      document.getElementById("dem-overlay-value").textContent = opacity.value + "%";
+      if (xyzLayers.hillshade && activeBasemap !== "warped-dem") xyzLayers.hillshade.setOpacity(demOverlayOpacity());
+      B.savePreference(scope, {demOpacity: Number(opacity.value)});
+    });
     ["points", "observations", "ellipses", "hillshade", "contours", "scan"].forEach(id => document.getElementById("lyr-" + id).addEventListener("change", event => {
-      if (xyzLayers[id]) { if (event.target.checked) xyzLayers[id].addTo(xyzMap); else xyzMap.removeLayer(xyzLayers[id]); }
+      if (xyzLayers[id] && xyzMap) { if (event.target.checked) xyzLayers[id].addTo(xyzMap); else xyzMap.removeLayer(xyzLayers[id]); }
     }));
-    activate("offline");
+    const saved = pref.basemap && (pref.basemap === "offline" || sources[pref.basemap]) ? pref.basemap : "offline";
+    activate(saved);
   }
 
   function setupVersionList() {
