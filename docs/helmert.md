@@ -74,6 +74,73 @@ V_P 为旋转中心（Molodensky–Badekas 用；普通 Helmert 时 V_P = 0）�
 4. GNSS `gnss3d` 基线的 dX/dY/dZ 及其协方差一并旋转、缩放。
 5. 转换记录写入 `metadata.datum_transformations`（参数、方法、点数、最大位移），报告“1.1 坐标基准转换记录”中列出。
 
+## 内置参数库（EPSG）
+
+`src/ctrlnet/helmert_library.json` 收录 17 个常用的三参数 / 七参数 / 时间相关 / Molodensky–Badekas 转换。
+这些参数**不是手抄的**：`scripts/helmert_library_build.py` 从 PROJ 9.8.1 自带的 `proj.db`（pyproj 3.8.0，
+EPSG Dataset v12.029，2025-10-02）中直接读出，并按 `unit_of_measure.conv_factor` 换算成 m / 角秒 / ppm（速率按年）。
+每条记录保存：
+
+* EPSG 代码、名称、方法及方法代码、转换精度、operation_version；
+* 源 / 目标 CRS 的代码、名称、基准与椭球（a、1/f）；
+* 参考历元、速率，以及 MB 的 pivot；
+* 适用区域（名称和经纬度范围框）。
+
+文件头的 `provenance` 记录数据集版本、提取工具、提取日期、单位说明和 EPSG 使用条款链接
+（https://epsg.org/terms-of-use.html）。
+
+| EPSG | 名称 | 方法 | 精度 (m) | 适用区域 |
+|---|---|---|---|---|
+| EPSG:1133 | ED50 to WGS 84 (1) | Geocentric translations (geog2D domain) | 10.0 | Europe - west (DMA ED50 mean) |
+| EPSG:1173 | NAD27 to WGS 84 (4) | Geocentric translations (geog2D domain) | 10.0 | USA - CONUS - onshore |
+| EPSG:1305 | Tokyo to WGS 84 (5) | Geocentric translations (geog2D domain) | 4.0 | South Korea - onshore |
+| EPSG:15918 | Beijing 1954 to WGS 84 (1) | Geocentric translations (geog2D domain) | 1.0 | China - Ordos basin |
+| EPSG:1311 | ED50 to WGS 84 (18) | Position Vector transformation (geog2D domain) | 1.0 | Europe - common offshore |
+| EPSG:1626 | ED50 to ETRS89 (4) | Position Vector transformation (geog2D domain) | 1.0 | Denmark - onshore |
+| EPSG:1314 | OSGB36 to WGS 84 (6) | Position Vector transformation (geog2D domain) | 2.0 | UK - Great Britain onshore and nearshore; Isle of Man |
+| EPSG:1776 | DHDN to ETRS89 (2) | Position Vector transformation (geog2D domain) | 3.0 | Germany - West Germany all states |
+| EPSG:4833 | Amersfoort to WGS 84 (4) | Coordinate Frame rotation (geog2D domain) | 1.0 | Netherlands - onshore |
+| EPSG:1753 | CH1903 to WGS 84 (1) | Coordinate Frame rotation (geog2D domain) | 1.0 | Europe - Liechtenstein and Switzerland |
+| EPSG:15929 | BD72 to WGS 84 (3) | Coordinate Frame rotation (geog2D domain) | 1.0 | Belgium - onshore |
+| EPSG:15865 | Pulkovo 1942 to WGS 84 (16) | Coordinate Frame rotation (geog2D domain) | 4.5 | Europe - FSU onshore |
+| EPSG:8048 | GDA94 to GDA2020 (1) | Coordinate Frame rotation (geog2D domain) | 0.01 | Australia - GDA |
+| EPSG:6276 | ITRF2008 to GDA94 (1) | Time-dependent Coordinate Frame rotation (geocen) | 0.03 | Australia - onshore and EEZ |
+| EPSG:7790 | ITRF2008 to ITRF2014 (1) | Time-dependent Position Vector tfm (geocentric) | 0.01 | World |
+| EPSG:8049 | ITRF2014 to GDA2020 (1) | Time-dependent Coordinate Frame rotation (geocen) | 0.03 | Australia - GDA |
+| EPSG:1771 | La Canoa to REGVEN (1) | Molodensky-Badekas (CF geog2D domain) | 15.0 | Venezuela - onshore |
+
+使用方法：
+* CLI：
+  ```bash
+  ctrlnet helmert library --search osgb
+  ctrlnet helmert library --at 37.2 108.5
+  ctrlnet helmert forward pts.json --epsg 1314 --geographic
+  ctrlnet helmert project proj.sqlite --epsg 15918 --target-crs EPSG:32649 --out proj_wgs.sqlite
+  ```
+  `--epsg` 不能和 `--params` 同时使用。
+* API：`GET /api/helmert/library?q=&lat=&lon=`；`POST /api/helmert/preview` 可以传 `{"epsg": 15918, "reverse": false, "epoch": …}`。
+* 面板：“内置参数库（EPSG）”下拉框会显示方法、源 → 目标 CRS、精度、适用区域和数据来源。时间相关参数需要填写坐标历元。
+
+用库参数转换工程时：
+* 源 / 目标椭球取自该 EPSG 转换的 CRS（反向时互换）。
+* 工程 CRS 或 `target_crs` 的椭球与之不一致时给出警告。
+* 源坐标落在适用区域范围框之外的点会列出，并写入转换记录的 `points_outside_area_of_use`。
+* 转换记录 `library` 保存 EPSG 代码、名称、方法、精度、适用区域和 provenance。报告“1.1 坐标基准转换记录”中显示
+  EPSG 代码和数据集版本。
+
+为支持库中的转换，`tmcrs` 新增了以下 CRS：
+* ED50 / UTM 28N–38N（EPSG:23028–23038，International 1924）；
+* Beijing 1954 3° Gauss–Krüger：带号格式 EPSG:2401–2421，中央子午线格式 EPSG:2422–2442（Krassowsky 1940）。
+
+**验证**：
+* 对每个条目，在其适用区域内取 5 个点，与 PROJ 按同一 EPSG 代码（`urn:ogc:def:coordinateOperation:EPSG::<code>`）
+  的计算结果比较，共 17 个条目 85 个点。参考数据在 `tests/data/helmert/library_proj_reference.json`。
+  * 最大差 1.6×10⁻⁹ m（EPSG:1626）。
+  * 地心坐标条目按历元 2026.0 比较，此时的位移分别为：6276 为 2.00 m，7790 为 5.2 mm，8049 为 0.36 m。
+  * 反向转换往返误差小于 10⁻¹¹°。
+* 新增 TM CRS 与 PROJ 比较（8 个点）：最大差 2.3×10⁻⁹ m。
+* 单位换算抽查：CH1903 rX 2.484 厘秒（centesimal second）= 0.804816″；Amersfoort rZ 9.1019 µrad。
+
 ## 入口
 
 * CLI：
@@ -132,7 +199,11 @@ GN7-2 示例的说明：
 
 ## 限制
 
-* 不内置 EPSG 参数库，参数需由用户提供或由公共点估计；不处理格网改正（NTv2 等）。
+* 内置参数库只有 17 个条目，其余参数需由用户提供或由公共点估计。不处理格网改正（NTv2、NADCON 等）：
+  很多基准的官方转换（如 OSTN15、BeTA2007、NTv2）是格网，库中的七参数只能达到表中精度。
+* 适用区域只按 EPSG 的经纬度范围框判断，不用 EPSG 的区域多边形。因此范围框可能比实际区域大，例如前苏联
+  范围框（19.57°E 向东到 168.97°W）也覆盖中国北部。
+* 库中没有 CGCS2000 / 西安 80 的转换：EPSG Dataset v12.029（proj.db）中，没有任何以这两个基准为源或目标的转换（已查 Helmert、格网、其他和串联四张表）。北京54 → WGS 84 只有鄂尔多斯盆地的石油行业参数（EPSG:15918，精度 1 m）。
 * 权按点或按分量给定，不支持点间或分量间的相关权阵。粗差检验按分量做 w/τ 检验（各分量的检验互相相关，
   未做多重检验校正）；剔除以点为单位。
 * 七参数之外的模型（仿射、多项式）不在本模块范围内。

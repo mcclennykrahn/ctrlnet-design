@@ -1,0 +1,897 @@
+{
+ "provenance": {
+  "source": "EPSG Dataset v12.029 (2025-10-02)",
+  "via": "PROJ 9.8.1 proj.db (pyproj 3.8.0)",
+  "extracted_by": "scripts/helmert_library_build.py",
+  "extracted_on": "2026-12-01",
+  "terms": "EPSG Dataset terms of use: https://epsg.org/terms-of-use.html",
+  "units": "translations m, rotations arc-seconds, scale ppm; rates per year; converted from the EPSG units with unit_of_measure.conv_factor"
+ },
+ "transformations": [
+  {
+   "code": 1133,
+   "name": "ED50 to WGS 84 (1)",
+   "method": "Geocentric translations (geog2D domain)",
+   "method_code": 9603,
+   "model": "3p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": -87.0,
+    "ty": -98.0,
+    "tz": -121.0,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.0,
+    "ds": 0.0
+   },
+   "accuracy_m": 10.0,
+   "operation_version": "DMA-mean",
+   "source_crs": {
+    "code": 4230,
+    "name": "ED50",
+    "type": "geographic 2D",
+    "datum": "European Datum 1950",
+    "ellipsoid": {
+     "code": 7022,
+     "name": "International 1924",
+     "a": 6378388.0,
+     "inv_f": 297.0
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "Europe - west (DMA ED50 mean)",
+    "south": 34.88,
+    "north": 71.24,
+    "west": -9.56,
+    "east": 31.59
+   }
+  },
+  {
+   "code": 1173,
+   "name": "NAD27 to WGS 84 (4)",
+   "method": "Geocentric translations (geog2D domain)",
+   "method_code": 9603,
+   "model": "3p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": -8.0,
+    "ty": 160.0,
+    "tz": 176.0,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.0,
+    "ds": 0.0
+   },
+   "accuracy_m": 10.0,
+   "operation_version": "DMA-Conus",
+   "source_crs": {
+    "code": 4267,
+    "name": "NAD27",
+    "type": "geographic 2D",
+    "datum": "North American Datum 1927",
+    "ellipsoid": {
+     "code": 7008,
+     "name": "Clarke 1866",
+     "a": 6378206.4,
+     "inv_f": 294.9786982138982
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "USA - CONUS - onshore",
+    "south": 24.41,
+    "north": 49.38,
+    "west": -124.79,
+    "east": -66.91
+   }
+  },
+  {
+   "code": 1305,
+   "name": "Tokyo to WGS 84 (5)",
+   "method": "Geocentric translations (geog2D domain)",
+   "method_code": 9603,
+   "model": "3p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": -147.0,
+    "ty": 506.0,
+    "tz": 687.0,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.0,
+    "ds": 0.0
+   },
+   "accuracy_m": 4.0,
+   "operation_version": "NIMA-Kor",
+   "source_crs": {
+    "code": 4301,
+    "name": "Tokyo",
+    "type": "geographic 2D",
+    "datum": "Tokyo",
+    "ellipsoid": {
+     "code": 7004,
+     "name": "Bessel 1841",
+     "a": 6377397.155,
+     "inv_f": 299.1528128
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "South Korea - onshore",
+    "south": 33.14,
+    "north": 38.64,
+    "west": 124.53,
+    "east": 131.01
+   }
+  },
+  {
+   "code": 15918,
+   "name": "Beijing 1954 to WGS 84 (1)",
+   "method": "Geocentric translations (geog2D domain)",
+   "method_code": 9603,
+   "model": "3p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": 12.646,
+    "ty": -155.176,
+    "tz": -80.863,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.0,
+    "ds": 0.0
+   },
+   "accuracy_m": 1.0,
+   "operation_version": "BGP-Chn Ord",
+   "source_crs": {
+    "code": 4214,
+    "name": "Beijing 1954",
+    "type": "geographic 2D",
+    "datum": "Beijing 1954",
+    "ellipsoid": {
+     "code": 7024,
+     "name": "Krassowsky 1940",
+     "a": 6378245.0,
+     "inv_f": 298.3
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "China - Ordos basin",
+    "south": 35.0,
+    "north": 39.0,
+    "west": 107.0,
+    "east": 110.01
+   }
+  },
+  {
+   "code": 1311,
+   "name": "ED50 to WGS 84 (18)",
+   "method": "Position Vector transformation (geog2D domain)",
+   "method_code": 9606,
+   "model": "7p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": -89.5,
+    "ty": -93.8,
+    "tz": -123.1,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": -0.156,
+    "ds": 1.2
+   },
+   "accuracy_m": 1.0,
+   "operation_version": "UKOOA-CO",
+   "source_crs": {
+    "code": 4230,
+    "name": "ED50",
+    "type": "geographic 2D",
+    "datum": "European Datum 1950",
+    "ellipsoid": {
+     "code": 7022,
+     "name": "International 1924",
+     "a": 6378388.0,
+     "inv_f": 297.0
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "Europe - common offshore",
+    "south": 47.42,
+    "north": 63.89,
+    "west": -16.1,
+    "east": 10.86
+   }
+  },
+  {
+   "code": 1626,
+   "name": "ED50 to ETRS89 (4)",
+   "method": "Position Vector transformation (geog2D domain)",
+   "method_code": 9606,
+   "model": "7p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": -81.1,
+    "ty": -89.4,
+    "tz": -115.8,
+    "rx": 0.485,
+    "ry": 0.024,
+    "rz": 0.413,
+    "ds": -0.54
+   },
+   "accuracy_m": 1.0,
+   "operation_version": "KMS-Dnk",
+   "source_crs": {
+    "code": 4230,
+    "name": "ED50",
+    "type": "geographic 2D",
+    "datum": "European Datum 1950",
+    "ellipsoid": {
+     "code": 7022,
+     "name": "International 1924",
+     "a": 6378388.0,
+     "inv_f": 297.0
+    }
+   },
+   "target_crs": {
+    "code": 4258,
+    "name": "ETRS89",
+    "type": "geographic 2D",
+    "datum": "European Terrestrial Reference System 1989 ensemble",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "area_of_use": {
+    "name": "Denmark - onshore",
+    "south": 54.5,
+    "north": 57.81,
+    "west": 7.98,
+    "east": 15.28
+   }
+  },
+  {
+   "code": 1314,
+   "name": "OSGB36 to WGS 84 (6)",
+   "method": "Position Vector transformation (geog2D domain)",
+   "method_code": 9606,
+   "model": "7p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": 446.448,
+    "ty": -125.157,
+    "tz": 542.06,
+    "rx": 0.15,
+    "ry": 0.247,
+    "rz": 0.842,
+    "ds": -20.489
+   },
+   "accuracy_m": 2.0,
+   "operation_version": "UKOOA-Pet",
+   "source_crs": {
+    "code": 4277,
+    "name": "OSGB36",
+    "type": "geographic 2D",
+    "datum": "Ordnance Survey of Great Britain 1936",
+    "ellipsoid": {
+     "code": 7001,
+     "name": "Airy 1830",
+     "a": 6377563.396,
+     "inv_f": 299.3249646
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "UK - Great Britain onshore and nearshore; Isle of Man",
+    "south": 49.79,
+    "north": 60.94,
+    "west": -8.82,
+    "east": 1.92
+   }
+  },
+  {
+   "code": 1776,
+   "name": "DHDN to ETRS89 (2)",
+   "method": "Position Vector transformation (geog2D domain)",
+   "method_code": 9606,
+   "model": "7p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": 598.1,
+    "ty": 73.7,
+    "tz": 418.2,
+    "rx": 0.202,
+    "ry": 0.045,
+    "rz": -2.455,
+    "ds": 6.7
+   },
+   "accuracy_m": 3.0,
+   "operation_version": "IfAG-Deu W 3m",
+   "source_crs": {
+    "code": 4314,
+    "name": "DHDN",
+    "type": "geographic 2D",
+    "datum": "Deutsches Hauptdreiecksnetz",
+    "ellipsoid": {
+     "code": 7004,
+     "name": "Bessel 1841",
+     "a": 6377397.155,
+     "inv_f": 299.1528128
+    }
+   },
+   "target_crs": {
+    "code": 4258,
+    "name": "ETRS89",
+    "type": "geographic 2D",
+    "datum": "European Terrestrial Reference System 1989 ensemble",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "area_of_use": {
+    "name": "Germany - West Germany all states",
+    "south": 47.27,
+    "north": 55.09,
+    "west": 5.86,
+    "east": 13.84
+   }
+  },
+  {
+   "code": 4833,
+   "name": "Amersfoort to WGS 84 (4)",
+   "method": "Coordinate Frame rotation (geog2D domain)",
+   "method_code": 9607,
+   "model": "7p",
+   "convention": "coordinate_frame",
+   "parameters": {
+    "tx": 565.4171,
+    "ty": 50.3319,
+    "tz": 465.5524,
+    "rx": 0.398957388243,
+    "ry": -0.343987817378,
+    "rz": 1.87740163998,
+    "ds": 4.0725
+   },
+   "accuracy_m": 1.0,
+   "operation_version": "OGP-Nld 2008",
+   "source_crs": {
+    "code": 4289,
+    "name": "Amersfoort",
+    "type": "geographic 2D",
+    "datum": "Amersfoort",
+    "ellipsoid": {
+     "code": 7004,
+     "name": "Bessel 1841",
+     "a": 6377397.155,
+     "inv_f": 299.1528128
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "Netherlands - onshore",
+    "south": 50.75,
+    "north": 53.7,
+    "west": 3.2,
+    "east": 7.22
+   }
+  },
+  {
+   "code": 1753,
+   "name": "CH1903 to WGS 84 (1)",
+   "method": "Coordinate Frame rotation (geog2D domain)",
+   "method_code": 9607,
+   "model": "7p",
+   "convention": "coordinate_frame",
+   "parameters": {
+    "tx": 660.077,
+    "ty": 13.551,
+    "tz": 369.344,
+    "rx": 0.804816,
+    "ry": 0.577692,
+    "rz": 0.952236,
+    "ds": 5.66
+   },
+   "accuracy_m": 1.0,
+   "operation_version": "BfL-CH 1",
+   "source_crs": {
+    "code": 4149,
+    "name": "CH1903",
+    "type": "geographic 2D",
+    "datum": "CH1903",
+    "ellipsoid": {
+     "code": 7004,
+     "name": "Bessel 1841",
+     "a": 6377397.155,
+     "inv_f": 299.1528128
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "Europe - Liechtenstein and Switzerland",
+    "south": 45.81,
+    "north": 47.81,
+    "west": 5.95,
+    "east": 10.5
+   }
+  },
+  {
+   "code": 15929,
+   "name": "BD72 to WGS 84 (3)",
+   "method": "Coordinate Frame rotation (geog2D domain)",
+   "method_code": 9607,
+   "model": "7p",
+   "convention": "coordinate_frame",
+   "parameters": {
+    "tx": -106.8686,
+    "ty": 52.2978,
+    "tz": -103.7239,
+    "rx": -0.3366,
+    "ry": 0.457,
+    "rz": -1.8422,
+    "ds": -1.2747
+   },
+   "accuracy_m": 1.0,
+   "operation_version": "IGN-Bel 1m",
+   "source_crs": {
+    "code": 4313,
+    "name": "BD72",
+    "type": "geographic 2D",
+    "datum": "Reseau National Belge 1972",
+    "ellipsoid": {
+     "code": 7022,
+     "name": "International 1924",
+     "a": 6378388.0,
+     "inv_f": 297.0
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "Belgium - onshore",
+    "south": 49.5,
+    "north": 51.51,
+    "west": 2.5,
+    "east": 6.4
+   }
+  },
+  {
+   "code": 15865,
+   "name": "Pulkovo 1942 to WGS 84 (16)",
+   "method": "Coordinate Frame rotation (geog2D domain)",
+   "method_code": 9607,
+   "model": "7p",
+   "convention": "coordinate_frame",
+   "parameters": {
+    "tx": 25.0,
+    "ty": -141.0,
+    "tz": -78.5,
+    "rx": 0.0,
+    "ry": -0.35,
+    "rz": -0.736,
+    "ds": 0.0
+   },
+   "accuracy_m": 4.5,
+   "operation_version": "OGP-Rus",
+   "source_crs": {
+    "code": 4284,
+    "name": "Pulkovo 1942",
+    "type": "geographic 2D",
+    "datum": "Pulkovo 1942",
+    "ellipsoid": {
+     "code": 7024,
+     "name": "Krassowsky 1940",
+     "a": 6378245.0,
+     "inv_f": 298.3
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "name": "Europe - FSU onshore",
+    "south": 35.14,
+    "north": 81.91,
+    "west": 19.57,
+    "east": -168.97
+   }
+  },
+  {
+   "code": 8048,
+   "name": "GDA94 to GDA2020 (1)",
+   "method": "Coordinate Frame rotation (geog2D domain)",
+   "method_code": 9607,
+   "model": "7p",
+   "convention": "coordinate_frame",
+   "parameters": {
+    "tx": 0.06155,
+    "ty": -0.01087,
+    "tz": -0.04019,
+    "rx": -0.0394924,
+    "ry": -0.0327221,
+    "rz": -0.0328979,
+    "ds": -0.009994
+   },
+   "accuracy_m": 0.01,
+   "operation_version": "ICSM-Aus",
+   "source_crs": {
+    "code": 4283,
+    "name": "GDA94",
+    "type": "geographic 2D",
+    "datum": "Geocentric Datum of Australia 1994",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "target_crs": {
+    "code": 7844,
+    "name": "GDA2020",
+    "type": "geographic 2D",
+    "datum": "Geocentric Datum of Australia 2020",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "area_of_use": {
+    "name": "Australia - GDA",
+    "south": -60.55,
+    "north": -8.47,
+    "west": 93.41,
+    "east": 173.34
+   }
+  },
+  {
+   "code": 6276,
+   "name": "ITRF2008 to GDA94 (1)",
+   "method": "Time-dependent Coordinate Frame rotation (geocen)",
+   "method_code": 1056,
+   "model": "7p",
+   "convention": "coordinate_frame",
+   "parameters": {
+    "tx": -0.08468,
+    "ty": -0.01942,
+    "tz": 0.03201,
+    "rx": -0.0004254,
+    "ry": 0.0022578,
+    "rz": 0.0024015,
+    "ds": 0.00971
+   },
+   "accuracy_m": 0.03,
+   "operation_version": "GA-Aus 2010",
+   "source_crs": {
+    "code": 5332,
+    "name": "ITRF2008",
+    "type": "geocentric",
+    "datum": "International Terrestrial Reference Frame 2008",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "target_crs": {
+    "code": 4938,
+    "name": "GDA94",
+    "type": "geocentric",
+    "datum": "Geocentric Datum of Australia 1994",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "rates": [
+    0.00142,
+    0.00134,
+    0.0009,
+    0.0015461,
+    0.001182,
+    0.0011551,
+    0.000109
+   ],
+   "epoch": 1994.0,
+   "area_of_use": {
+    "name": "Australia - onshore and EEZ",
+    "south": -47.2,
+    "north": -8.88,
+    "west": 109.23,
+    "east": 163.2
+   }
+  },
+  {
+   "code": 7790,
+   "name": "ITRF2008 to ITRF2014 (1)",
+   "method": "Time-dependent Position Vector tfm (geocentric)",
+   "method_code": 1053,
+   "model": "7p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": -0.0016,
+    "ty": -0.0019,
+    "tz": -0.0024,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.0,
+    "ds": 2e-05
+   },
+   "accuracy_m": 0.01,
+   "operation_version": "IERS-Wld",
+   "source_crs": {
+    "code": 5332,
+    "name": "ITRF2008",
+    "type": "geocentric",
+    "datum": "International Terrestrial Reference Frame 2008",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "target_crs": {
+    "code": 7789,
+    "name": "ITRF2014",
+    "type": "geocentric",
+    "datum": "International Terrestrial Reference Frame 2014",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "rates": [
+    0.0,
+    0.0,
+    0.0001,
+    0.0,
+    0.0,
+    0.0,
+    -3e-05
+   ],
+   "epoch": 2010.0,
+   "area_of_use": {
+    "name": "World",
+    "south": -90.0,
+    "north": 90.0,
+    "west": -180.0,
+    "east": 180.0
+   }
+  },
+  {
+   "code": 8049,
+   "name": "ITRF2014 to GDA2020 (1)",
+   "method": "Time-dependent Coordinate Frame rotation (geocen)",
+   "method_code": 1056,
+   "model": "7p",
+   "convention": "coordinate_frame",
+   "parameters": {
+    "tx": 0.0,
+    "ty": 0.0,
+    "tz": 0.0,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.0,
+    "ds": 0.0
+   },
+   "accuracy_m": 0.03,
+   "operation_version": "GA-Aus",
+   "source_crs": {
+    "code": 7789,
+    "name": "ITRF2014",
+    "type": "geocentric",
+    "datum": "International Terrestrial Reference Frame 2014",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "target_crs": {
+    "code": 7842,
+    "name": "GDA2020",
+    "type": "geocentric",
+    "datum": "Geocentric Datum of Australia 2020",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "rates": [
+    0.0,
+    0.0,
+    0.0,
+    0.00150379,
+    0.00118346,
+    0.00120716,
+    0.0
+   ],
+   "epoch": 2020.0,
+   "area_of_use": {
+    "name": "Australia - GDA",
+    "south": -60.55,
+    "north": -8.47,
+    "west": 93.41,
+    "east": 173.34
+   }
+  },
+  {
+   "code": 1771,
+   "name": "La Canoa to REGVEN (1)",
+   "method": "Molodensky-Badekas (CF geog2D domain)",
+   "method_code": 9636,
+   "model": "7p",
+   "convention": "coordinate_frame",
+   "parameters": {
+    "tx": -270.933,
+    "ty": 115.599,
+    "tz": -360.226,
+    "rx": -5.266,
+    "ry": -1.238,
+    "rz": 2.381,
+    "ds": -5.109
+   },
+   "accuracy_m": 15.0,
+   "operation_version": "IGSB-Ven",
+   "source_crs": {
+    "code": 4247,
+    "name": "La Canoa",
+    "type": "geographic 2D",
+    "datum": "La Canoa",
+    "ellipsoid": {
+     "code": 7022,
+     "name": "International 1924",
+     "a": 6378388.0,
+     "inv_f": 297.0
+    }
+   },
+   "target_crs": {
+    "code": 4189,
+    "name": "REGVEN",
+    "type": "geographic 2D",
+    "datum": "Red Geodesica Venezolana",
+    "ellipsoid": {
+     "code": 7019,
+     "name": "GRS 1980",
+     "a": 6378137.0,
+     "inv_f": 298.257222101
+    }
+   },
+   "pivot": [
+    2464351.59,
+    -5783466.61,
+    974809.81
+   ],
+   "area_of_use": {
+    "name": "Venezuela - onshore",
+    "south": 0.64,
+    "north": 12.25,
+    "west": -73.38,
+    "east": -59.8
+   }
+  }
+ ]
+}

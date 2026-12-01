@@ -1544,6 +1544,57 @@
         status.className = "error"; status.textContent = "预览失败：" + err.message;
       } finally { apply.disabled = false; }
     });
+    // built-in EPSG library: list, show provenance, preview on the project (nothing written)
+    const libSel = document.getElementById("helmert-library");
+    const libBtn = document.getElementById("helmert-library-apply");
+    const libInfo = document.getElementById("helmert-library-info");
+    const libRev = document.getElementById("helmert-library-reverse");
+    let library = [];
+    const showPreview = (data, label) => {
+      const body = document.getElementById("helmert-preview-rows"); body.textContent = "";
+      data.rows.forEach(r => {
+        const tr = document.createElement("tr");
+        [r.name, fmt(r.dE_m * 1000, 1) + " / " + fmt(r.dN_m * 1000, 1), fmt(r.dh_m * 1000, 1)].forEach(t => {
+          const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+        body.append(tr);
+      });
+      document.getElementById("helmert-preview").hidden = false;
+      status.className = "";
+      status.textContent = label + " 预览：" + data.rows.length + " 点，最大平面位移 " + fmt(data.max_horizontal_shift_m, 3) + " m（未写入工程）。" +
+        (data.warnings.length ? " ⚠ " + data.warnings.join("；") : "");
+      window.ctrlnetHelmertPreview = data;
+    };
+    if (libSel) {
+      fetch("/api/helmert/library", {headers: {Accept: "application/json"}}).then(r => r.json()).then(data => {
+        library = data.transformations || [];
+        library.forEach(e => {
+          const o = document.createElement("option"); o.value = String(e.code);
+          o.textContent = e.epsg + " " + e.name; libSel.append(o);
+        });
+        libSel.dataset.provenance = data.provenance ? data.provenance.source + "，经 " + data.provenance.via : "";
+        window.ctrlnetHelmertLibrary = library.length;
+      }).catch(() => { libInfo.textContent = "参数库加载失败"; });
+      libSel.addEventListener("change", () => {
+        const e = library.find(x => String(x.code) === libSel.value);
+        libBtn.disabled = !e;
+        document.getElementById("helmert-library-epoch-label").hidden = !(e && e.time_dependent);
+        libInfo.textContent = e ? e.method + "；" + e.source_crs + " → " + e.target_crs + "；精度 " + (e.accuracy_m ?? "—") +
+          " m；适用区域：" + e.area_of_use + (e.time_dependent ? "；时间相关（参考历元 " + e.epoch + "，需填坐标历元）" : "") +
+          "；来源：" + libSel.dataset.provenance : "";
+      });
+      libBtn.addEventListener("click", async () => {
+        libBtn.disabled = true;
+        try {
+          const body = {epsg: libSel.value, reverse: libRev.checked};
+          const ep = document.getElementById("helmert-library-epoch").value;
+          if (ep !== "") body.epoch = ep;
+          const data = await post("/api/helmert/preview", body);
+          showPreview(data, "EPSG:" + libSel.value + (libRev.checked ? "（反向）" : ""));
+        } catch (err) {
+          status.className = "error"; status.textContent = "预览失败：" + err.message;
+        } finally { libBtn.disabled = false; }
+      });
+    }
     window.ctrlnetHelmertBound = true;
   }
 

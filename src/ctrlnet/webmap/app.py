@@ -646,17 +646,29 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/helmert/library", summary="内置转换参数库（EPSG 数据集，含代码与来源）")
+    def helmert_library(q: str = Query("", description="名称 / CRS / 区域关键词"),
+                        lat: Optional[float] = Query(None), lon: Optional[float] = Query(None)) -> JSONResponse:
+        from ..helmert_library import provenance, search_transformations
+        items = [e.summary() for e in search_transformations(q, lat, lon)]
+        for item in items:
+            item.pop("provenance", None)
+        return JSONResponse({"provenance": provenance(), "transformations": items})
+
     @app.post("/api/helmert/preview", summary="把转换参数应用到本工程点位（只预览，不写入）")
     def helmert_preview(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         from ..datum_transform import DatumTransformError, transform_project
         from ..helmert import Helmert, HelmertError
         params = payload.get("helmert")
-        if not isinstance(params, dict):
-            raise HTTPException(status_code=422, detail="缺少转换参数 helmert（tx…ds、convention …）")
+        epsg = payload.get("epsg")
+        if not isinstance(params, dict) and epsg in (None, ""):
+            raise HTTPException(status_code=422, detail="缺少转换参数 helmert（tx…ds、convention …）或内置参数库 epsg")
+        if isinstance(params, dict) and epsg not in (None, ""):
+            raise HTTPException(status_code=422, detail="helmert 与 epsg 只能给一个")
         try:
-            h = Helmert.from_mapping(params)
+            h = None if epsg not in (None, "") else Helmert.from_mapping(params)
             epoch = payload.get("epoch")
-            summary = transform_project(store.project_path, h, reverse=bool(payload.get("reverse", False)),
+            summary = transform_project(store.project_path, h, epsg=epsg or None, reverse=bool(payload.get("reverse", False)),
                                         method=str(payload.get("method") or "exact"), exact=bool(payload.get("exact", False)),
                                         epoch=None if epoch in (None, "") else float(epoch),
                                         target_crs=payload.get("target_crs") or None, dry_run=True)

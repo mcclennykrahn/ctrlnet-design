@@ -1,0 +1,874 @@
+{
+ "provenance": {
+  "source": "EPSG Dataset v12.029 (2025-10-02)",
+  "via": "PROJ 9.8.1 proj.db (pyproj 3.8.0)",
+  "extracted_by": "scripts/helmert_library_build.py",
+  "extracted_on": "2026-12-01",
+  "terms": "EPSG Dataset terms of use: https://epsg.org/terms-of-use.html",
+  "units": "translations m, rotations arc-seconds, scale ppm; rates per year; converted from the EPSG units with unit_of_measure.conv_factor"
+ },
+ "cases": [
+  {
+   "code": 1133,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=intl step proj=helmert x=-87 y=-98 z=-121 step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 53.06,
+     "lon": 11.014999999999986,
+     "h": 0.0,
+     "lat_out": 53.05930490825976,
+     "lon_out": 11.013813167635101
+    },
+    {
+     "lat": 43.97,
+     "lon": 0.727499999999992,
+     "h": 0.0,
+     "lat_out": 43.968945926143725,
+     "lon_out": 0.7262926609216556
+    },
+    {
+     "lat": 43.97,
+     "lon": 21.30250000000001,
+     "h": 0.0,
+     "lat_out": 43.969123514862964,
+     "lon_out": 21.301756086200285
+    },
+    {
+     "lat": 62.15,
+     "lon": 0.727499999999992,
+     "h": 0.0,
+     "lat_out": 62.14951428608097,
+     "lon_out": 0.72564183734371
+    },
+    {
+     "lat": 62.15,
+     "lon": 21.30250000000001,
+     "h": 0.0,
+     "lat_out": 62.149739770997805,
+     "lon_out": 21.301355071062382
+    }
+   ]
+  },
+  {
+   "code": 1173,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=clrk66 step proj=helmert x=-8 y=160 z=176 step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 36.895,
+     "lon": -95.85,
+     "h": 0.0,
+     "lat_out": 36.89506830572273,
+     "lon_out": -95.85027224667773
+    },
+    {
+     "lat": 30.6525,
+     "lon": -110.32000000000001,
+     "h": 0.0,
+     "lat_out": 30.6526635485509,
+     "lon_out": -110.32065795921712
+    },
+    {
+     "lat": 30.6525,
+     "lon": -81.38,
+     "h": 0.0,
+     "lat_out": 30.652719319195903,
+     "lon_out": -81.37983232576119
+    },
+    {
+     "lat": 43.1375,
+     "lon": -110.32000000000001,
+     "h": 0.0,
+     "lat_out": 43.137425860817785,
+     "lon_out": -110.32077513862119
+    },
+    {
+     "lat": 43.1375,
+     "lon": -81.38,
+     "h": 0.0,
+     "lat_out": 43.13750050062317,
+     "lon_out": -81.37980246369986
+    }
+   ]
+  },
+  {
+   "code": 1305,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=bessel step proj=helmert x=-147 y=506 z=687 step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 35.89,
+     "lon": 127.76999999999998,
+     "h": 0.0,
+     "lat_out": 35.892995698704034,
+     "lon_out": 127.76785436770317
+    },
+    {
+     "lat": 34.515,
+     "lon": 126.14999999999998,
+     "h": 0.0,
+     "lat_out": 34.5181319817799,
+     "lon_out": 126.14804194359027
+    },
+    {
+     "lat": 34.515,
+     "lon": 129.39,
+     "h": 0.0,
+     "lat_out": 34.51818792782417,
+     "lon_out": 129.38774019893876
+    },
+    {
+     "lat": 37.265,
+     "lon": 126.14999999999998,
+     "h": 0.0,
+     "lat_out": 37.26780099502866,
+     "lon_out": 126.14797303882197
+    },
+    {
+     "lat": 37.265,
+     "lon": 129.39,
+     "h": 0.0,
+     "lat_out": 37.26786075130005,
+     "lon_out": 129.38766067548718
+    }
+   ]
+  },
+  {
+   "code": 15918,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=krass step proj=helmert x=12.646 y=-155.176 z=-80.863 step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 37.0,
+     "lon": 108.505,
+     "h": 0.0,
+     "lat_out": 37.000261237785125,
+     "lon_out": 108.50541858823183
+    },
+    {
+     "lat": 36.0,
+     "lon": 107.7525,
+     "h": 0.0,
+     "lat_out": 36.00023687407227,
+     "lon_out": 107.75289118504008
+    },
+    {
+     "lat": 36.0,
+     "lon": 109.2575,
+     "h": 0.0,
+     "lat_out": 36.00023168959229,
+     "lon_out": 109.25793522326431
+    },
+    {
+     "lat": 38.0,
+     "lon": 107.7525,
+     "h": 0.0,
+     "lat_out": 38.00029065622557,
+     "lon_out": 107.75290156809304
+    },
+    {
+     "lat": 38.0,
+     "lon": 109.2575,
+     "h": 0.0,
+     "lat_out": 38.00028522769296,
+     "lon_out": 109.2579467752023
+    }
+   ]
+  },
+  {
+   "code": 1311,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=intl step proj=helmert x=-89.5 y=-93.8 z=-123.1 rx=0 ry=0 rz=-0.156 s=1.2 convention=position_vector step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 55.655,
+     "lon": -2.6200000000000045,
+     "h": 0.0,
+     "lat_out": 55.654241748496545,
+     "lon_out": -2.6215968612990057
+    },
+    {
+     "lat": 51.5375,
+     "lon": -9.360000000000014,
+     "h": 0.0,
+     "lat_out": 51.53652516542187,
+     "lon_out": -9.361586984116478
+    },
+    {
+     "lat": 51.5375,
+     "lon": 4.1200000000000045,
+     "h": 0.0,
+     "lat_out": 51.53668671694157,
+     "lon_out": 4.118700960567836
+    },
+    {
+     "lat": 59.7725,
+     "lon": -9.360000000000014,
+     "h": 0.0,
+     "lat_out": 59.77179543233452,
+     "lon_out": -9.361949689601458
+    },
+    {
+     "lat": 59.7725,
+     "lon": 4.1200000000000045,
+     "h": 0.0,
+     "lat_out": 59.7719734619459,
+     "lon_out": 4.118405910196086
+    }
+   ]
+  },
+  {
+   "code": 1626,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=intl step proj=helmert x=-81.1 y=-89.4 z=-115.8 rx=0.485 ry=0.024 rz=0.413 s=-0.54 convention=position_vector step inv proj=cart ellps=GRS80 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 56.155,
+     "lon": 11.629999999999995,
+     "h": 0.0,
+     "lat_out": 56.154408268845884,
+     "lon_out": 11.628771297785237
+    },
+    {
+     "lat": 55.3275,
+     "lon": 9.805000000000007,
+     "h": 0.0,
+     "lat_out": 55.32685866972286,
+     "lon_out": 9.803752154438081
+    },
+    {
+     "lat": 55.3275,
+     "lon": 13.455000000000013,
+     "h": 0.0,
+     "lat_out": 55.32690064924761,
+     "lon_out": 13.45385183537317
+    },
+    {
+     "lat": 56.9825,
+     "lon": 9.805000000000007,
+     "h": 0.0,
+     "lat_out": 56.981915405599906,
+     "lon_out": 9.803688347886661
+    },
+    {
+     "lat": 56.9825,
+     "lon": 13.455000000000013,
+     "h": 0.0,
+     "lat_out": 56.981958028427776,
+     "lon_out": 13.453792446745583
+    }
+   ]
+  },
+  {
+   "code": 1314,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=airy step proj=helmert x=446.448 y=-125.157 z=542.06 rx=0.15 ry=0.247 rz=0.842 s=-20.489 convention=position_vector step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 55.364999999999995,
+     "lon": -3.4499999999999886,
+     "h": 0.0,
+     "lat_out": 55.36500861646021,
+     "lon_out": -3.4513664552405277
+    },
+    {
+     "lat": 52.5775,
+     "lon": -6.134999999999991,
+     "h": 0.0,
+     "lat_out": 52.57780685642433,
+     "lon_out": -6.135942224321608
+    },
+    {
+     "lat": 52.5775,
+     "lon": -0.7649999999999864,
+     "h": 0.0,
+     "lat_out": 52.57787592332924,
+     "lon_out": -0.7665771630057561
+    },
+    {
+     "lat": 58.152499999999996,
+     "lon": -6.134999999999991,
+     "h": 0.0,
+     "lat_out": 58.15214196439807,
+     "lon_out": -6.136123725758186
+    },
+    {
+     "lat": 58.152499999999996,
+     "lon": -0.7649999999999864,
+     "h": 0.0,
+     "lat_out": 58.15221552451926,
+     "lon_out": -0.7668554224246119
+    }
+   ]
+  },
+  {
+   "code": 1776,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=bessel step proj=helmert x=598.1 y=73.7 z=418.2 rx=0.202 ry=0.045 rz=-2.455 s=6.7 convention=position_vector step inv proj=cart ellps=GRS80 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 51.18000000000001,
+     "lon": 9.849999999999994,
+     "h": 0.0,
+     "lat_out": 51.178721561450814,
+     "lon_out": 9.848822512561155
+    },
+    {
+     "lat": 49.225,
+     "lon": 7.85499999999999,
+     "h": 0.0,
+     "lat_out": 49.22393857250306,
+     "lon_out": 7.854132303819027
+    },
+    {
+     "lat": 49.225,
+     "lon": 11.844999999999999,
+     "h": 0.0,
+     "lat_out": 49.223956641919955,
+     "lon_out": 11.843556793478513
+    },
+    {
+     "lat": 53.135000000000005,
+     "lon": 7.85499999999999,
+     "h": 0.0,
+     "lat_out": 53.13349078745717,
+     "lon_out": 7.854111819735467
+    },
+    {
+     "lat": 53.135000000000005,
+     "lon": 11.844999999999999,
+     "h": 0.0,
+     "lat_out": 53.13350963804966,
+     "lon_out": 11.84348544899893
+    }
+   ]
+  },
+  {
+   "code": 4833,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=bessel step proj=helmert x=565.4171 y=50.3319 z=465.5524 rx=0.398957388243134 ry=-0.343987817378283 rz=1.87740163998045 s=4.0725 convention=coordinate_frame step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 52.225,
+     "lon": 5.210000000000008,
+     "h": 0.0,
+     "lat_out": 52.224003944743885,
+     "lon_out": 5.209591047240526
+    },
+    {
+     "lat": 51.4875,
+     "lon": 4.2050000000000125,
+     "h": 0.0,
+     "lat_out": 51.486592594595166,
+     "lon_out": 4.204733551530675
+    },
+    {
+     "lat": 51.4875,
+     "lon": 6.215000000000003,
+     "h": 0.0,
+     "lat_out": 51.48658933306996,
+     "lon_out": 6.214442270076423
+    },
+    {
+     "lat": 52.962500000000006,
+     "lon": 4.2050000000000125,
+     "h": 0.0,
+     "lat_out": 52.96141970549458,
+     "lon_out": 4.204744846946979
+    },
+    {
+     "lat": 52.962500000000006,
+     "lon": 6.215000000000003,
+     "h": 0.0,
+     "lat_out": 52.96141645114149,
+     "lon_out": 6.214443655886987
+    }
+   ]
+  },
+  {
+   "code": 1753,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=bessel step proj=helmert x=660.077 y=13.551 z=369.344 rx=0.804815999999999 ry=0.577691999999999 rz=0.952235999999999 s=5.66 convention=coordinate_frame step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 46.81,
+     "lon": 8.224999999999994,
+     "h": 0.0,
+     "lat_out": 46.808699401740206,
+     "lon_out": 8.223932440055023
+    },
+    {
+     "lat": 46.31,
+     "lon": 7.087500000000006,
+     "h": 0.0,
+     "lat_out": 46.308751447903354,
+     "lon_out": 7.0866040650339
+    },
+    {
+     "lat": 46.31,
+     "lon": 9.362500000000011,
+     "h": 0.0,
+     "lat_out": 46.30876267720759,
+     "lon_out": 9.361271584819972
+    },
+    {
+     "lat": 47.31,
+     "lon": 7.087500000000006,
+     "h": 0.0,
+     "lat_out": 47.30863757987859,
+     "lon_out": 7.086596497313735
+    },
+    {
+     "lat": 47.31,
+     "lon": 9.362500000000011,
+     "h": 0.0,
+     "lat_out": 47.30864915328806,
+     "lon_out": 9.361257886433465
+    }
+   ]
+  },
+  {
+   "code": 15929,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=intl step proj=helmert x=-106.8686 y=52.2978 z=-103.7239 rx=-0.3366 ry=0.457 rz=-1.8422 s=-1.2747 convention=coordinate_frame step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 50.504999999999995,
+     "lon": 4.449999999999989,
+     "h": 0.0,
+     "lat_out": 50.504445059597295,
+     "lon_out": 4.451263096909606
+    },
+    {
+     "lat": 50.0025,
+     "lon": 3.4749999999999943,
+     "h": 0.0,
+     "lat_out": 50.0019365225917,
+     "lon_out": 3.4762288322818664
+    },
+    {
+     "lat": 50.0025,
+     "lon": 5.425000000000011,
+     "h": 0.0,
+     "lat_out": 50.001925191472004,
+     "lon_out": 5.426282873775599
+    },
+    {
+     "lat": 51.0075,
+     "lon": 3.4749999999999943,
+     "h": 0.0,
+     "lat_out": 51.00696502231248,
+     "lon_out": 3.476242702314935
+    },
+    {
+     "lat": 51.0075,
+     "lon": 5.425000000000011,
+     "h": 0.0,
+     "lat_out": 51.00695348673239,
+     "lon_out": 5.426297983673859
+    }
+   ]
+  },
+  {
+   "code": 15865,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=krass step proj=helmert x=25 y=-141 z=-78.5 rx=0 ry=-0.35 rz=-0.736 s=0 convention=coordinate_frame step inv proj=cart ellps=WGS84 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 58.525,
+     "lon": 105.30000000000001,
+     "h": 0.0,
+     "lat_out": 58.525771127445275,
+     "lon_out": 105.30027699963107
+    },
+    {
+     "lat": 46.832499999999996,
+     "lon": 62.435,
+     "h": 0.0,
+     "lat_out": 46.832740385796754,
+     "lon_out": 62.43396745281975
+    },
+    {
+     "lat": 46.832499999999996,
+     "lon": 148.16499999999996,
+     "h": 0.0,
+     "lat_out": 46.832751049966284,
+     "lon_out": 148.16654742325616
+    },
+    {
+     "lat": 70.2175,
+     "lon": 62.435,
+     "h": 0.0,
+     "lat_out": 70.21818924712473,
+     "lon_out": 62.43265318327242
+    },
+    {
+     "lat": 70.2175,
+     "lon": 148.16499999999996,
+     "h": 0.0,
+     "lat_out": 70.2181659315709,
+     "lon_out": 148.16788395966788
+    }
+   ]
+  },
+  {
+   "code": 8048,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=GRS80 step proj=helmert x=0.06155 y=-0.01087 z=-0.04019 rx=-0.0394924 ry=-0.0327221 rz=-0.0328979 s=-0.009994 convention=coordinate_frame step inv proj=cart ellps=GRS80 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": -34.51,
+     "lon": 133.375,
+     "h": 0.0,
+     "lat_out": -34.509986305932415,
+     "lon_out": 133.375008099288
+    },
+    {
+     "lat": -47.53,
+     "lon": 113.39249999999998,
+     "h": 0.0,
+     "lat_out": -47.529986805039584,
+     "lon_out": 113.39251277180814
+    },
+    {
+     "lat": -47.53,
+     "lon": 153.35750000000002,
+     "h": 0.0,
+     "lat_out": -47.529987607291616,
+     "lon_out": 153.35750268357384
+    },
+    {
+     "lat": -21.489999999999995,
+     "lon": 113.39249999999998,
+     "h": 0.0,
+     "lat_out": -21.48998670825679,
+     "lon_out": 113.3925101939998
+    },
+    {
+     "lat": -21.489999999999995,
+     "lon": 153.35750000000002,
+     "h": 0.0,
+     "lat_out": -21.489987429272066,
+     "lon_out": 153.35750672510326
+    }
+   ]
+  },
+  {
+   "code": 6276,
+   "proj_definition": "proj=helmert x=-0.08468 y=-0.01942 z=0.03201 rx=-0.0004254 ry=0.0022578 rz=0.0024015 s=0.00971 dx=0.00142 dy=0.00134 dz=0.0009 drx=0.0015461 dry=0.001182 drz=0.0011551 ds=0.000109 t_epoch=1994 convention=coordinate_frame ellps=GRS80",
+   "source_type": "geocentric",
+   "points": [
+    {
+     "xyz": [
+      -4067219.872123498,
+      3898280.1429833374,
+      -2980465.4813636285
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -4067218.6419034535,
+      3898280.2853481392,
+      -2980467.1772519057
+     ]
+    },
+    {
+     "xyz": [
+      -2734404.1411819137,
+      4255595.268609713,
+      -3872182.982607401
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -2734402.651899025,
+      4255594.949277987,
+      -3872184.516238665
+     ]
+    },
+    {
+     "xyz": [
+      -4367703.917340032,
+      2551513.195728903,
+      -3872182.982607401
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -4367702.77482975,
+      2551513.1656145384,
+      -3872184.428393868
+     ]
+    },
+    {
+     "xyz": [
+      -3271575.1072494336,
+      5091602.714328164,
+      -2006774.7367034361
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -3271573.827997866,
+      5091602.952141051,
+      -2006776.5489018983
+     ]
+    },
+    {
+     "xyz": [
+      -5225734.995277296,
+      3052755.4179891776,
+      -2006774.7367034361
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -5225734.130921468,
+      3052756.001835888,
+      -2006776.443800078
+     ]
+    }
+   ]
+  },
+  {
+   "code": 7790,
+   "proj_definition": "proj=helmert x=-0.0016 y=-0.0019 z=-0.0024 rx=0 ry=0 rz=0 s=2e-05 dx=0 dy=0 dz=0.0001 drx=0 dry=0 drz=0 ds=-3e-05 t_epoch=2010 ellps=GRS80",
+   "source_type": "geocentric",
+   "points": [
+    {
+     "xyz": [
+      6378237.0,
+      0.0,
+      0.0
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      6378236.995466011,
+      -0.0019,
+      -0.0007999999999999997
+     ]
+    },
+    {
+     "xyz": [
+      2.766269902645354e-10,
+      -4517661.589564173,
+      -4487419.119432918
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -0.0015999997233730099,
+      -4517661.589386048,
+      -4487419.118168704
+     ]
+    },
+    {
+     "xyz": [
+      2.766269902645354e-10,
+      4517661.589564173,
+      -4487419.119432918
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -0.0015999997233730099,
+      4517661.585586049,
+      -4487419.118168704
+     ]
+    },
+    {
+     "xyz": [
+      2.766269902645354e-10,
+      -4517661.589564173,
+      4487419.119432918
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -0.0015999997233730099,
+      -4517661.589386048,
+      4487419.116568705
+     ]
+    },
+    {
+     "xyz": [
+      2.766269902645354e-10,
+      4517661.589564173,
+      4487419.119432918
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -0.0015999997233730099,
+      4517661.585586049,
+      4487419.116568705
+     ]
+    }
+   ]
+  },
+  {
+   "code": 8049,
+   "proj_definition": "proj=helmert x=0 y=0 z=0 rx=0 ry=0 rz=0 s=0 dx=0 dy=0 dz=0 drx=0.00150379 dry=0.00118346 drz=0.00120716 ds=0 t_epoch=2020 convention=coordinate_frame ellps=GRS80",
+   "source_type": "geocentric",
+   "points": [
+    {
+     "xyz": [
+      -3613440.713898488,
+      3824447.712522325,
+      -3593262.756694254
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -3613440.455903829,
+      3824447.6822259836,
+      -3593263.048383242
+     ]
+    },
+    {
+     "xyz": [
+      -1712966.7997861416,
+      3959854.7665650346,
+      -4681824.246502281
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -1712966.4995624577,
+      3959854.6219163504,
+      -4681824.478689764
+     ]
+    },
+    {
+     "xyz": [
+      -3856373.1526719504,
+      1934706.9899104617,
+      -4681824.246502281
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -3856372.923561049,
+      1934706.9205271932,
+      -4681824.463890498
+     ]
+    },
+    {
+     "xyz": [
+      -2357352.041131754,
+      5449476.147297663,
+      -2321997.356072666
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -2357351.769838339,
+      5449476.128503513,
+      -2321997.6756046247
+     ]
+    },
+    {
+     "xyz": [
+      -5307066.73588296,
+      2662506.6359877484,
+      -2321997.356072666
+     ],
+     "epoch": 2026.0,
+     "xyz_out": [
+      -5307066.562453592,
+      2662506.7207724187,
+      -2321997.6552381585
+     ]
+    }
+   ]
+  },
+  {
+   "code": 1771,
+   "proj_definition": "proj=pipeline step proj=axisswap order=2,1 step proj=unitconvert xy_in=deg xy_out=rad step proj=push v_3 step proj=cart ellps=intl step proj=molobadekas x=-270.933 y=115.599 z=-360.226 rx=-5.266 ry=-1.238 rz=2.381 s=-5.109 px=2464351.59 py=-5783466.61 pz=974809.81 convention=coordinate_frame step inv proj=cart ellps=GRS80 step proj=pop v_3 step proj=unitconvert xy_in=rad xy_out=deg step proj=axisswap order=2,1",
+   "source_type": "geographic 2D",
+   "points": [
+    {
+     "lat": 6.444999999999999,
+     "lon": -66.59,
+     "h": 0.0,
+     "lat_out": 6.441804788309258,
+     "lon_out": -66.59182844536626
+    },
+    {
+     "lat": 3.5425,
+     "lon": -69.985,
+     "h": 0.0,
+     "lat_out": 3.539267082937154,
+     "lon_out": -69.98691256706128
+    },
+    {
+     "lat": 3.5425,
+     "lon": -63.19499999999999,
+     "h": 0.0,
+     "lat_out": 3.5393070692592263,
+     "lon_out": -63.19670337640736
+    },
+    {
+     "lat": 9.3475,
+     "lon": -69.985,
+     "h": 0.0,
+     "lat_out": 9.344306177121316,
+     "lon_out": -69.98694486745438
+    },
+    {
+     "lat": 9.3475,
+     "lon": -63.19499999999999,
+     "h": 0.0,
+     "lat_out": 9.344359709606444,
+     "lon_out": -63.19675102986732
+    }
+   ]
+  }
+ ],
+ "tm_reference": [
+  {
+   "crs": "EPSG:2401",
+   "lat": 30.0,
+   "lon": 74.0,
+   "E": 25403509.62968605,
+   "N": 3320593.4523899304
+  },
+  {
+   "crs": "EPSG:2401",
+   "lat": 40.0,
+   "lon": 76.2,
+   "E": 25602475.66105304,
+   "N": 4430297.212943372
+  },
+  {
+   "crs": "EPSG:2431",
+   "lat": 25.0,
+   "lon": 102.5,
+   "E": 550476.310225615,
+   "N": 2766196.5128175584
+  },
+  {
+   "crs": "EPSG:2431",
+   "lat": 35.0,
+   "lon": 101.0,
+   "E": 408708.6998887032,
+   "N": 3875118.58035747
+  },
+  {
+   "crs": "EPSG:2421",
+   "lat": 45.0,
+   "lon": 134.0,
+   "E": 45421151.84220113,
+   "N": 4985518.861347013
+  },
+  {
+   "crs": "EPSG:23031",
+   "lat": 52.0,
+   "lon": 3.0,
+   "E": 500000.0000000006,
+   "N": 5761157.980549706
+  },
+  {
+   "crs": "EPSG:23031",
+   "lat": 43.0,
+   "lon": 1.5,
+   "E": 377730.85463788424,
+   "N": 4761992.207415324
+  },
+  {
+   "crs": "EPSG:23038",
+   "lat": 40.0,
+   "lon": 46.0,
+   "E": 585364.3213782875,
+   "N": 4428311.984619453
+  }
+ ]
+}

@@ -934,7 +934,12 @@ def render_markdown(data: Mapping[str, Any]) -> str:
             par = (f"tX {_fmt(h.get('tx'), 4)} / tY {_fmt(h.get('ty'), 4)} / tZ {_fmt(h.get('tz'), 4)} m；"
                    f"rX {_fmt(h.get('rx'), 5)} / rY {_fmt(h.get('ry'), 5)} / rZ {_fmt(h.get('rz'), 5)}″；dS {_fmt(h.get('ds'), 5)} ppm")
             direction = "正算" if rec.get("direction") == "forward" else f"反算（{rec.get('reverse_method')}）"
-            rows.append([str(rec.get("at") or "—"), str(h.get("method") or "—"), par,
+            lib = rec.get("library") or {}
+            method = str(h.get("method") or "—")
+            if lib:
+                method = (f"{lib.get('epsg')} {lib.get('name')}（内置参数库；{(lib.get('provenance') or {}).get('source', '')}，"
+                          f"精度 {lib.get('accuracy_m')} m）；{method}")
+            rows.append([str(rec.get("at") or "—"), method, par,
                          direction + ("，严密旋转" if rec.get("exact_rotation") else "，小角旋转"),
                          f"{rec.get('source_crs') or '—'} → {rec.get('target_crs') or '—'}",
                          f"{rec.get('points')} 点 / {rec.get('gnss3d_baselines')} 条 GNSS 基线"])

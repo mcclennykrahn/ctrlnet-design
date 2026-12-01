@@ -195,7 +195,39 @@ def run_helmert_panel(page):
     page.locator('#helmert-block').screenshot(path=str(out / 'helmert-snoop-panel.png'))
     page.locator('#helmert-removed').scroll_into_view_if_needed()
     page.locator('#helmert-result').screenshot(path=str(out / 'helmert-snoop-result.png'))
-    return {'parameters': {k: p[k] for k in ('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds')}, 'sigma': est['sigma'],
+    # built-in EPSG library: Beijing 1954 → WGS 84 (1) is valid in the Ordos basin only and ends on another ellipsoid:
+    # the preview must say both; the time-dependent ITRF entry needs (and gets) a coordinate epoch
+    page.wait_for_function('window.ctrlnetHelmertLibrary')
+    lib_count = page.evaluate('window.ctrlnetHelmertLibrary')
+    assert lib_count == 17, lib_count
+    page.select_option('#helmert-library', '15918')
+    lib_info = page.inner_text('#helmert-library-info')
+    assert 'Ordos' in lib_info and 'EPSG Dataset v12.029' in lib_info, lib_info
+    assert page.is_hidden('#helmert-library-epoch-label')
+    page.evaluate('window.ctrlnetHelmertPreview = null')
+    page.click('#helmert-library-apply')
+    page.wait_for_function('window.ctrlnetHelmertPreview')
+    lib_prev = page.evaluate('window.ctrlnetHelmertPreview')
+    assert lib_prev['record']['library']['epsg'] == 'EPSG:15918'
+    assert any('适用区域' in w for w in lib_prev['warnings']), lib_prev['warnings']
+    lib_status = page.inner_text('#helmert-status')
+    assert lib_status.startswith('EPSG:15918 预览') and '适用区域' in lib_status, lib_status
+    page.locator('#helmert-block').screenshot(path=str(out / 'helmert-library-panel.png'))
+    page.locator('#helmert-status').scroll_into_view_if_needed()
+    page.locator('#helmert-status').screenshot(path=str(out / 'helmert-library-status.png'))
+    page.select_option('#helmert-library', '7790')
+    assert page.is_visible('#helmert-library-epoch-label')
+    page.fill('#helmert-library-epoch', '2026.0')
+    page.evaluate('window.ctrlnetHelmertPreview = null')
+    page.click('#helmert-library-apply')
+    page.wait_for_function('window.ctrlnetHelmertPreview')
+    itrf_prev = page.evaluate('window.ctrlnetHelmertPreview')
+    assert itrf_prev['record']['epoch'] == 2026.0 and itrf_prev['record']['library']['epsg'] == 'EPSG:7790'
+    library = {'count': lib_count, 'info': lib_info, 'ordos_preview_warnings': lib_prev['warnings'],
+               'ordos_preview_max_shift_m': lib_prev['max_horizontal_shift_m'],
+               'itrf_7790_epoch_2026_max_shift_m': itrf_prev['max_horizontal_shift_m'],
+               'itrf_7790_warnings': itrf_prev['warnings']}
+    return {'library': library, 'parameters': {k: p[k] for k in ('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds')}, 'sigma': est['sigma'],
             'true': dict(zip(('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds'), true.values.tolist())),
             'sigma0_mm': est['sigma0_mm'], 'dof': est['dof'], 'max_z': max(z),
             'preview_max_shift_m': prev['max_horizontal_shift_m'], 'status': status,

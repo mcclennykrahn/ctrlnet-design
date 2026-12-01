@@ -55,6 +55,7 @@ where = ["src"]
 include = ["ctrlnet*"]
 
 [tool.setuptools.package-data]
+"ctrlnet" = ["helmert_library.json"]
 "ctrlnet.webmap" = [
     "static/*.html",
     "static/*.css",

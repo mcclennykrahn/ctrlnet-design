@@ -2233,5 +2233,5 @@ editor integration remain outside this workflow.
 ### EPSG Helmert 七参数 / 三参数基准转换
 
 PV/CF/三参数、严密旋转矩阵、时间相关参数、Molodensky–Badekas、公共点估计（含精度与 ENU 残差）、
-工程坐标与 GNSS 转换，以及 CLI/API/面板/报告入口，见 [Helmert 基准转换](helmert.md)。
+工程坐标与 GNSS 转换，以及 CLI/API/面板/报告入口，见 [Helmert 基准转换](helmert.md)。内置 EPSG 参数库（17 个条目，数据来自 EPSG Dataset v12.029，并逐条与 PROJ 比较）见同一文档的“内置参数库”一节。
 上文第 23 节与 JSON 工作流描述的旧版弧度一阶接口保持不变。

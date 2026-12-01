@@ -258,29 +258,70 @@ def estimate_markdown(result: Mapping[str, Any], *, title: str = "坐标基准�
 # ---------------------------------------------------------------------------
 # projects
 # ---------------------------------------------------------------------------
-def _ellipsoid_for(crs: Any, override: Any) -> str:
+def _ellipsoid_for(crs: Any, override: Any) -> Any:
+    from .geodesy import Ellipsoid
     from .tmcrs import tm_params
+    if isinstance(override, Ellipsoid):
+        return override
     if override:
         return str(override)
     p = tm_params(crs)
     return p["ellipsoid"] if p else "WGS84"
 
 
-def transform_project(path: Any, helmert: Helmert, *, out_path: Any = None, reverse: bool = False,
+def _ell_name(e: Any) -> str:
+    return str(getattr(e, "name", e))
+
+
+def _same_ellipsoid(a: Any, b: Any) -> bool:
+    from .geodesy import get_ellipsoid
+    ea, eb = get_ellipsoid(a), get_ellipsoid(b)
+    return abs(ea.a - eb.a) < 1e-3 and abs(ea.f - eb.f) < 1e-12
+
+
+def transform_project(path: Any, helmert: Optional[Helmert] = None, *, out_path: Any = None, reverse: bool = False,
                       method: str = "exact", exact: bool = False, epoch: Optional[float] = None,
                       target_crs: Optional[str] = None, source_ellipsoid: Any = None, target_ellipsoid: Any = None,
-                      dry_run: bool = False, overwrite: bool = False) -> Dict[str, Any]:
-    """Transform every point (and 3-D GNSS baseline) of a project; write a new project unless ``dry_run``."""
+                      dry_run: bool = False, overwrite: bool = False, epsg: Any = None) -> Dict[str, Any]:
+    """Transform every point (and 3-D GNSS baseline) of a project; write a new project unless ``dry_run``.
+
+    ``epsg``: use a transformation of the built-in library (:mod:`ctrlnet.helmert_library`) instead of ``helmert``;
+    its source / target ellipsoids are used (swapped for ``reverse``) unless overridden, and the EPSG code and
+    dataset provenance go into the audit record."""
     from .store import load_project, save_project
     from .tmcrs import tm_forward, tm_inverse, tm_params
 
     if method not in REVERSE_METHODS:
         raise DatumTransformError(f"method 只能是 {REVERSE_METHODS}")
+    library = None
+    entry = None
+    if epsg not in (None, ""):
+        from .helmert_library import get_transformation, provenance
+        try:
+            entry = get_transformation(epsg)
+        except HelmertError as exc:
+            raise DatumTransformError(str(exc)) from exc
+        helmert = entry.helmert
+        sides = ("target", "source") if reverse else ("source", "target")
+        source_ellipsoid = source_ellipsoid or entry.ellipsoid(sides[0])
+        target_ellipsoid = target_ellipsoid or entry.ellipsoid(sides[1])
+        library = {"epsg": f"EPSG:{entry.code}", "name": entry.name, "method": entry.data["method"],
+                   "accuracy_m": entry.data.get("accuracy_m"), "area_of_use": entry.data["area_of_use"]["name"],
+                   "provenance": provenance()}
+    if helmert is None:
+        raise DatumTransformError("需要转换参数（helmert）或内置参数库的 EPSG 代码")
     project = load_project(path)
     src_crs = project.get("crs")
     dst_crs = target_crs or src_crs
     src_tm, dst_tm = tm_params(src_crs), tm_params(dst_crs)
     src_ell, dst_ell = _ellipsoid_for(src_crs, source_ellipsoid), _ellipsoid_for(dst_crs, target_ellipsoid)
+    crs_warnings: List[str] = []
+    if src_tm is not None and not _same_ellipsoid(src_tm["ellipsoid"], src_ell):
+        crs_warnings.append(f"工程 CRS {src_crs} 的椭球（{src_tm['ellipsoid']}）与转换源椭球（{_ell_name(src_ell)}）不一致："
+                            "平面坐标按工程 CRS 反算经纬度，再按源椭球转地心坐标——请确认工程 CRS")
+    if dst_tm is not None and not _same_ellipsoid(dst_tm["ellipsoid"], dst_ell):
+        crs_warnings.append(f"目标 CRS {dst_crs} 的椭球（{dst_tm['ellipsoid']}）与转换目标椭球（{_ell_name(dst_ell)}）不一致："
+                            "请用 target_crs 指定目标基准下的投影")
     if dst_tm is None and dst_crs not in (None, "") and str(dst_crs).upper() != "LOCAL":
         raise DatumTransformError(f"目标 CRS {dst_crs} 不是支持的横轴墨卡托投影（UTM / CGCS2000 3° / MGA）")
 
@@ -290,6 +331,7 @@ def transform_project(path: Any, helmert: Helmert, *, out_path: Any = None, reve
     rows: List[Dict[str, Any]] = []
     problems: List[str] = []
     no_height: List[str] = []
+    outside: List[str] = []
     new_points: List[Dict[str, Any]] = []
     for p in project.get("points") or []:
         meta = dict(p.get("metadata") or {})
@@ -311,6 +353,10 @@ def transform_project(path: Any, helmert: Helmert, *, out_path: Any = None, reve
             else:
                 raise ValueError("无地心/经纬度坐标且工程 CRS 不是横轴墨卡托，无法转换")
             xt = fwd(xs)
+            if entry is not None:
+                lat_s, lon_s, _ = geocentric_to_geodetic(xs, src_ell)
+                if not entry.contains(lat_s, lon_s):
+                    outside.append(name)
             lat_t, lon_t, h_t = geocentric_to_geodetic(xt, dst_ell)
             if dst_tm is not None:
                 e_t, n_t = tm_forward(lat_t, lon_t, dst_tm)
@@ -359,14 +405,20 @@ def transform_project(path: Any, helmert: Helmert, *, out_path: Any = None, reve
     record = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "helmert": helmert.as_dict(),
               "direction": "reverse" if reverse else "forward", "reverse_method": method if reverse else None,
               "exact_rotation": bool(exact), "epoch": epoch, "source_crs": src_crs, "target_crs": dst_crs,
-              "source_ellipsoid": src_ell, "target_ellipsoid": dst_ell, "points": len(new_points),
+              "source_ellipsoid": _ell_name(src_ell), "target_ellipsoid": _ell_name(dst_ell), "points": len(new_points),
               "gnss3d_baselines": n_gnss, "source_project": str(path),
-              "points_without_height": no_height}
+              "points_without_height": no_height, **({"library": library} if library else {})}
     shifts = [math.hypot(r["dE_m"], r["dN_m"]) for r in rows if r["dE_m"] is not None]
+    if outside:
+        a = entry.data["area_of_use"]
+        crs_warnings.append(f"{len(outside)} 个点不在 EPSG:{entry.code} 的适用区域（{a['name']}：纬度 {a['south']}–{a['north']}，"
+                            f"经度 {a['west']}–{a['east']}）内：{', '.join(outside[:10])}{' …' if len(outside) > 10 else ''}"
+                            "——该参数在区域外没有精度保证")
+        record["points_outside_area_of_use"] = outside
     summary: Dict[str, Any] = {"record": record, "rows": rows, "dry_run": bool(dry_run),
                                "max_horizontal_shift_m": max(shifts) if shifts else None,
-                               "warnings": ([f"以下点无高程/大地高，按 h = 0 转换（平面影响通常可忽略）：{', '.join(no_height)}"]
-                                            if no_height else [])}
+                               "warnings": crs_warnings + ([f"以下点无高程/大地高，按 h = 0 转换（平面影响通常可忽略）：{', '.join(no_height)}"]
+                                                           if no_height else [])}
     if any((o.get("metadata") or {}).get("reduction") for sc in scenarios for o in sc["observations"]) and dst_crs != src_crs:
         summary["warnings"].append("工程含已归算至原投影面的观测（metadata.reduction）；更换 CRS 后需重新归算原始观测")
     if dry_run:

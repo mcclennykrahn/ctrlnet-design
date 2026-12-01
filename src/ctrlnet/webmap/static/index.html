@@ -131,6 +131,11 @@
           <label>源 σ (mm) <input id="helmert-sigma-s" type="number" min="0" step="0.1" placeholder="同目标" aria-label="源坐标中误差 mm"></label>
           <label><input id="helmert-snoop" type="checkbox"> 粗差探测并剔除（data snooping）</label>
           <label>α <input id="helmert-alpha" type="number" min="0.0001" max="0.1" step="0.0005" value="0.001" aria-label="检验显著水平"></label>
+          <label>内置参数库（EPSG） <select id="helmert-library"><option value="">— 由公共点估计 —</option></select></label>
+          <label><input id="helmert-library-reverse" type="checkbox"> 反向</label>
+          <label id="helmert-library-epoch-label" hidden>坐标历元 <input id="helmert-library-epoch" type="number" step="0.1" placeholder="如 2026.0" aria-label="坐标历元（时间相关参数）"></label>
+          <button id="helmert-library-apply" class="btn" type="button" disabled>用库参数预览</button>
+          <p id="helmert-library-info" class="measured-hint"></p>
           <button id="helmert-run" class="btn" type="button">估计参数</button>
           <button id="helmert-apply" class="btn" type="button" disabled>应用到本工程（预览）</button>
         </div>

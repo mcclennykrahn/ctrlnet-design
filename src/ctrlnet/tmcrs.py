@@ -27,6 +27,17 @@ def tm_params(crs: Any) -> Optional[Dict[str, Any]]:
         zone = code - 28300 if code >= 28348 else code - 7800
         return {"crs": f"EPSG:{code}", "ellipsoid": "GRS80", "cm": -183.0 + 6.0 * zone, "k0": 0.9996,
                 "fe": 500000.0, "fn": 10000000.0, "zone_width": 6.0}
+    if 23028 <= code <= 23038:  # ED50 / UTM zones 28N–38N (International 1924)
+        zone = code - 23000
+        return {"crs": f"EPSG:{code}", "ellipsoid": "INTL1924", "cm": -183.0 + 6.0 * zone, "k0": 0.9996,
+                "fe": 500000.0, "fn": 0.0, "zone_width": 6.0}
+    if 2401 <= code <= 2421:  # Beijing 1954 / 3-degree Gauss-Kruger zone 25–45 (Krassowsky, zone-prefixed FE)
+        zone = 25 + (code - 2401)
+        return {"crs": f"EPSG:{code}", "ellipsoid": "KRASS", "cm": 3.0 * zone, "k0": 1.0,
+                "fe": zone * 1_000_000.0 + 500000.0, "fn": 0.0, "zone_width": 3.0}
+    if 2422 <= code <= 2442:  # Beijing 1954 / 3-degree Gauss-Kruger CM 75E–135E
+        return {"crs": f"EPSG:{code}", "ellipsoid": "KRASS", "cm": 75.0 + 3.0 * (code - 2422), "k0": 1.0,
+                "fe": 500000.0, "fn": 0.0, "zone_width": 3.0}
     if 4534 <= code <= 4554:
         return {"crs": f"EPSG:{code}", "ellipsoid": "CGCS2000", "cm": 75.0 + 3.0 * (code - 4534), "k0": 1.0,
                 "fe": 500000.0, "fn": 0.0, "zone_width": 3.0}

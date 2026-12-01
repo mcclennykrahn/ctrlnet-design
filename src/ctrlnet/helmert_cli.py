@@ -39,8 +39,17 @@ def main(argv=None):
         prog="ctrlnet helmert",
         description="Helmert 7/3-parameter (EPSG 1033/1032/1031, Molodensky-Badekas, time-dependent) datum transformations.",
     )
-    parser.add_argument("operation", choices=["estimate", "forward", "inverse", "project"])
-    parser.add_argument("input", type=Path, help="JSON / CSV input, or the project .sqlite for 'project'")
+    parser.add_argument("operation", choices=["estimate", "forward", "inverse", "project", "library"])
+    parser.add_argument("input", type=Path, nargs="?",
+                        help="JSON / CSV input, or the project .sqlite for 'project' (not used by 'library')")
+    parser.add_argument("--epsg", help="forward/inverse/project: use this transformation of the built-in EPSG library "
+                                       "(see 'ctrlnet helmert library'); library: show one entry in full")
+    parser.add_argument("--search", default="", help="library: filter by name / CRS / area text")
+    parser.add_argument("--at", nargs=2, type=float, metavar=("LAT", "LON"),
+                        help="library: only transformations whose area of use contains this point")
+    parser.add_argument("--geographic", action="store_true",
+                        help="forward/inverse with --epsg: points are [lat, lon, h] on the source (inverse: target) "
+                             "ellipsoid instead of geocentric XYZ")
     parser.add_argument("--out", type=Path, help="Output JSON (default stdout); for 'project' the new project file")
     parser.add_argument("--model", choices=("7p", "3p"), default="7p")
     parser.add_argument("--convention", choices=("position_vector", "coordinate_frame", "pv", "cf"), default="position_vector")
@@ -75,9 +84,21 @@ def main(argv=None):
     parser.add_argument("--rows", action="store_true", help="project: print per-point rows")
     args = parser.parse_args(argv)
     try:
+        if args.operation == "library":
+            return _library(args)
+        if args.input is None:
+            parser.error(f"{args.operation} 需要输入文件")
         if args.operation == "project":
             return _project(args, parser)
         text = args.input.read_text(encoding="utf-8-sig")
+        if args.epsg and args.operation in ("forward", "inverse"):
+            output = _library_points(args, json.loads(text))
+            content = json.dumps(output, indent=2, allow_nan=False, ensure_ascii=False) + "\n"
+            if args.out:
+                args.out.write_text(content, encoding="utf-8")
+            else:
+                print(content, end="")
+            return 0
         if args.operation == "estimate" and args.input.suffix.lower() in (".csv", ".txt", ".tsv"):
             from .datum_transform import DatumTransformError, estimate_from_text
             try:
@@ -135,18 +156,57 @@ def main(argv=None):
     return 0
 
 
+def _library(args):
+    from .helmert_library import get_transformation, provenance, search_transformations
+    if args.epsg:
+        out = get_transformation(args.epsg).summary()
+    else:
+        lat, lon = args.at if args.at else (None, None)
+        out = {"provenance": provenance(),
+               "transformations": [{k: e.summary()[k] for k in ("epsg", "name", "method", "accuracy_m", "area_of_use",
+                                                                  "source_crs", "target_crs", "time_dependent")}
+                                   for e in search_transformations(args.search, lat, lon)]}
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _library_points(args, payload):
+    from .helmert_library import get_transformation
+    entry = get_transformation(args.epsg)
+    pts = payload.get("points") if isinstance(payload, dict) else payload
+    if not isinstance(pts, list) or not pts:
+        raise ValueError("需要 points 列表")
+    epoch = args.epoch if args.epoch is not None else (payload.get("epoch") if isinstance(payload, dict) else None)
+    reverse = args.operation == "inverse"
+    if args.geographic:
+        res = [list(entry.transform_geographic(float(p[0]), float(p[1]), float(p[2]) if len(p) > 2 else 0.0,
+                                               reverse=reverse, epoch=epoch, method=args.method)) for p in pts]
+        unit = "lat/lon degrees, h metre"
+    else:
+        h = entry.helmert
+        res = (h.reverse(pts, method=args.method, epoch=epoch) if reverse else h.apply(pts, epoch=epoch)).tolist()
+        unit = "geocentric metre"
+    return {"operation": args.operation, "epsg": f"EPSG:{entry.code}", "name": entry.name, "points": res,
+            "coordinates": unit, "epoch": epoch, "method": args.method if reverse else None,
+            "source_ellipsoid": entry.data["source_crs"]["ellipsoid"]["name"],
+            "target_ellipsoid": entry.data["target_crs"]["ellipsoid"]["name"],
+            "provenance": entry.summary()["provenance"]}
+
+
 def _project(args, parser):
     from .datum_transform import DatumTransformError, transform_project
     if not args.input.is_file():
         parser.error(f"工程文件不存在：{args.input}")
-    if args.params is None:
-        parser.error("project 需要 --params 参数文件")
-    h = _helmert_from(json.loads(args.params.read_text(encoding="utf-8-sig")))
+    if args.params is None and not args.epsg:
+        parser.error("project 需要 --params 参数文件或 --epsg 代码")
+    if args.params is not None and args.epsg:
+        parser.error("--params 与 --epsg 只能二选一")
+    h = _helmert_from(json.loads(args.params.read_text(encoding="utf-8-sig"))) if args.params is not None else None
     try:
         summary = transform_project(args.input, h, out_path=args.out, reverse=args.reverse, method=args.method,
                                     exact=args.exact, epoch=args.epoch, target_crs=args.target_crs,
                                     source_ellipsoid=args.source_ellipsoid, target_ellipsoid=args.target_ellipsoid,
-                                    dry_run=args.dry_run, overwrite=args.overwrite)
+                                    dry_run=args.dry_run, overwrite=args.overwrite, epsg=args.epsg)
     except (DatumTransformError, HelmertError, KeyError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
