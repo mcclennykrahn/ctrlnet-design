@@ -59,6 +59,38 @@ Angle value = azimuth(station→foresight) − azimuth(station→backsight).
 
 Levelling formats are not imported: projects hold planar networks only.
 
+## New project from generic files
+
+```bash
+ctrlnet new site.sqlite --points points.csv --observations obs.csv --crs EPSG:4547
+ctrlnet new ghilani.sqlite --points pts.csv --observations obs.csv --unit usft --crs LOCAL
+```
+
+Points CSV (comma, semicolon or tab; `#` comments):
+
+| column (aliases) | meaning |
+|---|---|
+| `name` (point, pt, id, station, 点号, 点名) | free text, ≤ 64 characters, unique |
+| `E`, `N` (east/easting/东坐标, north/northing/北坐标) | planar coordinates in `--unit` |
+| `x`, `y` | used only when E/N are absent: `--xy survey` (default, x = north) or `--xy math` (x = east) |
+| `H` (z, elev, elevation, height, 高程) | optional elevation, same unit |
+| `fixed` (control, known, 固定, 已知) | 1/0, true/false, yes/no, 是/否; blank = free |
+| `sigma_E_mm`, `sigma_N_mm` (or `sigma_E`, `sigma_N` in `--unit`) | weighted-datum prior on a free point |
+
+JSON points: `[{"name": ..., "E": ..., "N": ..., "fixed": ...}]` or `{"points": [...]}`.
+Observations use any import format above; rows without `value` are kept as design-only
+observations (design precision works, `--measured` reports which values are missing).
+The CRS string is stored as given (EPSG codes upper-cased) and never used to transform
+coordinates; zone-prefixed eastings (e.g. 38 500 000) are fine. The command prints warnings for
+no datum (no fixed or weighted points), free points without observations, and missing values.
+The project stores no DEM. Known limitation: the web dashboard still falls back to the bundled
+sample DEM for terrain layers of such a project, which is meaningless there; use CLI/report output
+for imported projects until the dashboard handles DEM-less projects.
+
+Check: Ghilani & Wolf Example 16.2 built this way (letter point names, US survey feet, `LOCAL`)
+gives the same numbers as `tests/test_textbook_ghilani.py`: reference variance 2.1959 with 13 dof,
+w-test removes QTR, final 0.1243 with 12 dof (`tests/test_project_import.py`).
+
 ## Export (measured adjustment)
 
 ```bash

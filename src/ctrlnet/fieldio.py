@@ -24,6 +24,13 @@ Import (into a project scenario, ``import_observations``):
 
 Levelling formats are not imported: projects store planar networks only.
 
+New project (``create_project`` / ``ctrlnet new``): a points file (CSV header ``name,E,N`` plus
+optional ``H``, ``fixed``, ``sigma_E_mm``/``sigma_N_mm``; ``x``/``y`` read as survey x = north
+unless ``xy="math"``; Chinese headers 点号/高程/固定 accepted; or JSON ``[...]`` /
+``{"points": [...]}``) and an optional observation file in any import format.  Point names are
+free text (≤ 64 characters), coordinates are planar in whatever CRS the user names (stored, never
+transformed), and observations without a value are kept for design-precision analysis.
+
 Export (``export_measured``): ``csv`` (adjusted points), ``obs-csv`` (observations with
 residuals), ``geojson`` (points + observation lines in the project's planar E/N coordinates,
 a non-standard ``crs`` member names the project CRS) and ``dxf`` (AutoCAD R12 ASCII:
@@ -121,7 +128,7 @@ _ALIASES = {
 }
 
 
-def parse_csv(text: str) -> List[Dict[str, Any]]:
+def parse_csv(text: str, *, require_value: bool = True) -> List[Dict[str, Any]]:
     text = text.lstrip("\ufeff")
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     if not lines:
@@ -133,14 +140,14 @@ def parse_csv(text: str) -> List[Dict[str, Any]]:
     reader = csv.reader(lines, dialect)
     header = [h.strip().lower() for h in next(reader)]
     cols = [_ALIASES.get(h, h) for h in header]
-    if "type" not in cols or "value" not in cols:
+    if "type" not in cols or ("value" not in cols and require_value):
         raise FieldImportError("CSV 表头至少需要 type 与 value 列（另需 from/to，角度需 backsight）")
     out: List[Dict[str, Any]] = []
     problems: List[str] = []
     for line_no, raw in enumerate(reader, start=2):
         row = {c: (v.strip() if isinstance(v, str) else v) for c, v in zip(cols, raw)}
         try:
-            out.append(_row_to_observation(row, line_no))
+            out.append(_row_to_observation(row, line_no, require_value=require_value))
         except (ValueError, KeyError) as exc:
             problems.append(f"第 {line_no} 行：{exc}")
     if problems:
@@ -148,7 +155,7 @@ def parse_csv(text: str) -> List[Dict[str, Any]]:
     return out
 
 
-def _row_to_observation(row: Mapping[str, Any], line_no: int) -> Dict[str, Any]:
+def _row_to_observation(row: Mapping[str, Any], line_no: int, *, require_value: bool = True) -> Dict[str, Any]:
     kind = str(row.get("type") or "").lower()
     if kind not in KINDS:
         raise ValueError(f"观测类型 {kind!r} 不支持（{', '.join(KINDS)}）")
@@ -157,18 +164,23 @@ def _row_to_observation(row: Mapping[str, Any], line_no: int) -> Dict[str, Any]:
         raise ValueError("缺少 from / to")
     ident = str(row.get("id") or "") or None
     unit = str(row.get("unit") or "").strip()
+    has_value = row.get("value") not in (None, "")
+    if not has_value and require_value:
+        raise ValueError("缺少观测值 value")
     if kind == "distance":
-        obs: Dict[str, Any] = {"kind": "distance", "from": frm, "to": to,
-                               "value_m": _distance_m(row["value"], unit or "m")}
+        obs: Dict[str, Any] = {"kind": "distance", "from": frm, "to": to}
+        if has_value:
+            obs["value_m"] = _distance_m(row["value"], unit or "m")
+            if obs["value_m"] <= 0:
+                raise ValueError("距离必须为正")
         if row.get("a_mm") not in (None, ""):
             obs["a_m"] = float(row["a_mm"]) / 1000.0
         if row.get("b_ppm") not in (None, ""):
             obs["b_ppm"] = float(row["b_ppm"])
-        if obs["value_m"] <= 0:
-            raise ValueError("距离必须为正")
     else:
-        value = parse_angle(row["value"], unit or "dms")
-        obs = {"kind": kind, "value_deg": value % 360.0}
+        obs = {"kind": kind}
+        if has_value:
+            obs["value_deg"] = parse_angle(row["value"], unit or "dms") % 360.0
         if kind == "angle":
             bs = str(row.get("backsight") or "")
             if not bs:
@@ -315,10 +327,10 @@ def parse_gsi(text: str, *, a_mm: Optional[float] = None, b_ppm: Optional[float]
     return out
 
 
-def parse_observations(text: str, fmt: str, **options: Any) -> List[Dict[str, Any]]:
+def parse_observations(text: str, fmt: str, *, require_value: bool = True, **options: Any) -> List[Dict[str, Any]]:
     fmt = str(fmt).lower()
     if fmt == "csv":
-        return parse_csv(text)
+        return parse_csv(text, require_value=require_value)
     if fmt == "json":
         return parse_json(text)
     if fmt == "gsi":
@@ -425,6 +437,207 @@ def _scenario_id(path: Path | str, scenario_id: Optional[str]) -> str:
         return _resolve_scenario_id(conn, scenario_id)
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# points and whole-project creation
+# ---------------------------------------------------------------------------
+_POINT_ALIASES = {
+    "name": "name", "point": "name", "pt": "name", "id": "name", "station": "name", "点号": "name", "点名": "name",
+    "e": "E", "east": "E", "easting": "E", "东": "E", "东坐标": "E",
+    "n": "N", "north": "N", "northing": "N", "北": "N", "北坐标": "N",
+    "x": "x", "y": "y",
+    "h": "elevation_m", "z": "elevation_m", "elev": "elevation_m", "elevation": "elevation_m",
+    "height": "elevation_m", "elevation_m": "elevation_m", "高程": "elevation_m",
+    "fixed": "fixed", "control": "fixed", "known": "fixed", "固定": "fixed", "已知": "fixed",
+    "sigma_e": "sigma_E", "sigma_n": "sigma_N", "sigma_e_mm": "sigma_E_mm", "sigma_n_mm": "sigma_N_mm",
+}
+_TRUE = {"1", "true", "yes", "y", "t", "fixed", "control", "known", "是", "固定", "已知"}
+_FALSE = {"", "0", "false", "no", "n", "f", "free", "unknown", "否", "待定"}
+COORD_UNITS = {"m": 1.0, "ft": FOOT, "usft": US_FOOT}
+
+
+def _flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value if value is not None else "").strip().lower()
+    if text in _TRUE:
+        return True
+    if text in _FALSE:
+        return False
+    raise ValueError(f"fixed 列无法识别 {value!r}（可用 1/0、true/false、yes/no）")
+
+
+def _point_from_row(row: Mapping[str, Any], *, scale: float, xy: str) -> Dict[str, Any]:
+    name = str(row.get("name") or "").strip()
+    if not name:
+        raise ValueError("点名为空")
+    if len(name) > 64:
+        raise ValueError(f"点名过长（>64）：{name[:20]}…")
+    e, n = row.get("E"), row.get("N")
+    if e in (None, "") and n in (None, "") and ("x" in row or "y" in row):
+        # survey convention (default): x = northing, y = easting; ``math``: x = easting.
+        e, n = (row.get("y"), row.get("x")) if xy == "survey" else (row.get("x"), row.get("y"))
+    if e in (None, "") or n in (None, ""):
+        raise ValueError("缺少坐标（E/N，或 x/y）")
+    point: Dict[str, Any] = {"name": name, "E": float(e) * scale, "N": float(n) * scale,
+                             "fixed": _flag(row.get("fixed"))}
+    if not (isfinite(point["E"]) and isfinite(point["N"])):
+        raise ValueError("坐标须为有限数")
+    if row.get("elevation_m") not in (None, ""):
+        point["elevation_m"] = float(row["elevation_m"]) * scale
+    for axis in ("E", "N"):
+        if row.get(f"sigma_{axis}_mm") not in (None, ""):
+            point[f"sigma_{axis}"] = float(row[f"sigma_{axis}_mm"]) / 1000.0
+        elif row.get(f"sigma_{axis}") not in (None, ""):
+            point[f"sigma_{axis}"] = float(row[f"sigma_{axis}"]) * scale
+        if point.get(f"sigma_{axis}") is not None and not (point[f"sigma_{axis}"] > 0 and isfinite(point[f"sigma_{axis}"])):
+            raise ValueError(f"sigma_{axis} 须为正")
+    return point
+
+
+def parse_points(text: str, fmt: str = "csv", *, unit: str = "m", xy: str = "survey") -> List[Dict[str, Any]]:
+    """Points from CSV (header row) or JSON (``[...]`` / ``{"points": [...]}``); any point names.
+
+    Coordinates are planar in the project CRS; ``unit`` (m | ft | usft) scales coordinates,
+    elevations and ``sigma_E``/``sigma_N``; ``sigma_E_mm``/``sigma_N_mm`` are always millimetres.
+    A point with ``sigma_E``/``sigma_N`` and ``fixed`` false is a weighted datum point.
+    """
+    if unit not in COORD_UNITS:
+        raise FieldImportError(f"坐标单位 {unit!r} 不支持（{', '.join(COORD_UNITS)}）")
+    if xy not in ("survey", "math"):
+        raise FieldImportError("xy 须为 survey（x=北）或 math（x=东）")
+    scale = COORD_UNITS[unit]
+    fmt = str(fmt).lower()
+    rows: List[Tuple[int, Dict[str, Any]]] = []
+    if fmt == "json":
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise FieldImportError(f"JSON 无法解析：{exc}") from exc
+        items = data.get("points") if isinstance(data, Mapping) else data
+        if not isinstance(items, list) or not all(isinstance(i, Mapping) for i in items):
+            raise FieldImportError('点 JSON 需为列表或 {"points": [...]}')
+        for n, item in enumerate(items, start=1):
+            rows.append((n, {_POINT_ALIASES.get(str(k).strip().lower(), _POINT_ALIASES.get(str(k), k)): v
+                             for k, v in item.items()}))
+    elif fmt == "csv":
+        lines = [ln for ln in text.lstrip("\ufeff").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+        if not lines:
+            raise FieldImportError("点 CSV 为空")
+        try:
+            dialect = csv.Sniffer().sniff(lines[0], delimiters=",;\t")
+        except csv.Error:
+            dialect = csv.excel
+        reader = csv.reader(lines, dialect)
+        cols = [_POINT_ALIASES.get(h.strip().lower(), h.strip()) for h in next(reader)]
+        if "name" not in cols:
+            raise FieldImportError("点 CSV 表头需要 name（或 point/id/点号）列，以及 E/N 或 x/y")
+        for line_no, raw in enumerate(reader, start=2):
+            rows.append((line_no, {c: v.strip() for c, v in zip(cols, raw)}))
+    else:
+        raise FieldImportError(f"未知点格式 {fmt!r}（csv, json）")
+    points, problems, seen = [], [], set()
+    for where, row in rows:
+        try:
+            point = _point_from_row(row, scale=scale, xy=xy)
+        except (ValueError, TypeError) as exc:
+            problems.append(f"第 {where} {'行' if fmt == 'csv' else '条'}：{exc}")
+            continue
+        if point["name"] in seen:
+            problems.append(f"第 {where} {'行' if fmt == 'csv' else '条'}：点名重复 {point['name']!r}")
+            continue
+        seen.add(point["name"])
+        points.append(point)
+    if problems:
+        raise FieldImportError("点文件有误：\n" + "\n".join(problems))
+    if not points:
+        raise FieldImportError("点文件中没有点")
+    return points
+
+
+def build_project(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
+                  name: str, crs: Optional[str] = None, description: Optional[str] = None,
+                  scenario_name: str = "基准方案", source: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Validate a whole topology and return a ``store.save_project`` payload (no DEM, no thesis rules)."""
+    names = {str(p["name"]) for p in points}
+    missing = sorted({n for o in observations for n in _endpoints(o)[1:] if n not in names})
+    if missing:
+        raise FieldImportError("观测引用了点文件中不存在的点：" + ", ".join(missing))
+    if crs is not None:
+        crs = str(crs).strip()
+        if not crs or len(crs) > 64:
+            raise FieldImportError("CRS 须为 1–64 个字符，例如 EPSG:4547 或 LOCAL")
+        if re.fullmatch(r"(?i)epsg:\d+", crs):
+            crs = crs.upper()
+    given = [str(o["id"]) for o in observations if o.get("id")]
+    duplicates = sorted({i for i in given if given.count(i) > 1})
+    if duplicates:
+        raise FieldImportError("观测编号重复：" + ", ".join(duplicates))
+    ids, used = [], set(given)
+    for i, obs in enumerate(observations, start=1):
+        ident = str(obs.get("id") or "")
+        if not ident:
+            ident, k = f"{obs['kind'][:3]}-{i}", i
+            while ident in used:
+                k += 1000
+                ident = f"{obs['kind'][:3]}-{k}"
+            used.add(ident)
+        ids.append(dict(obs, id=ident))
+    return {"name": str(name or "导入工程"), "description": description, "crs": crs, "points": list(points),
+            "metadata": {"source": dict(source or {}), "created_by": "ctrlnet.fieldio.create_project"},
+            "scenarios": [{"id": "base", "name": scenario_name, "version": 1, "observations": ids}]}
+
+
+def project_warnings(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]]) -> List[str]:
+    """Plain checks a user should see before adjusting (nothing is changed)."""
+    warnings = []
+    fixed = [p for p in points if p.get("fixed")]
+    weighted = [p for p in points if not p.get("fixed") and p.get("sigma_E") is not None]
+    if not fixed and not weighted:
+        warnings.append("没有固定点或加权基准点：平差需要自由网/最小约束基准")
+    used = {n for o in observations for n in _endpoints(o)[1:]}
+    unused = sorted(str(p["name"]) for p in points if str(p["name"]) not in used and not p.get("fixed"))
+    if unused:
+        warnings.append("以下待定点没有任何观测：" + ", ".join(unused[:20]) + (" …" if len(unused) > 20 else ""))
+    without = sum(1 for o in observations if o.get("value_m") is None and o.get("value_deg") is None
+                  and o.get("value_rad") is None)
+    if without:
+        warnings.append(f"{without} 条观测没有观测值：可做设计精度分析，不能做实测平差")
+    return warnings
+
+
+def create_project(path: Path | str, points_text: str, *, points_format: str = "csv",
+                   observations_text: Optional[str] = None, observations_format: str = "csv",
+                   name: str = "导入工程", crs: Optional[str] = None, unit: str = "m", xy: str = "survey",
+                   overwrite: bool = False, source: Optional[Mapping[str, Any]] = None,
+                   **gsi_options: Any) -> Dict[str, Any]:
+    """Create a SQLite project from generic point + observation files and return a summary."""
+    from .store import save_project
+
+    points = parse_points(points_text, points_format, unit=unit, xy=xy)
+    observations: List[Dict[str, Any]] = []
+    if observations_text is not None and observations_text.strip():
+        observations = parse_observations(observations_text, observations_format, require_value=False, **gsi_options)
+    payload = build_project(points, observations, name=name, crs=crs, source=source)
+    db_path = Path(path)
+    if db_path.exists() and not overwrite:
+        raise FieldImportError(f"{db_path} 已存在；如需覆盖请加 --overwrite")
+    if db_path.exists():
+        with open(db_path, "rb") as fh:
+            if fh.read(16) != b"SQLite format 3\x00":
+                raise FieldImportError(f"{db_path} 不是 SQLite 工程文件，拒绝覆盖")
+        for sidecar in ("-wal", "-shm", "-journal"):
+            Path(str(db_path) + sidecar).unlink(missing_ok=True)
+        db_path.unlink()
+    saved = save_project(db_path, payload)
+    kinds: Dict[str, int] = {}
+    for o in saved["scenarios"][0]["observations"]:
+        kinds[o["kind"]] = kinds.get(o["kind"], 0) + 1
+    return {"path": str(db_path), "project_id": saved["id"], "name": saved["name"], "crs": saved.get("crs"),
+            "points": len(saved["points"]), "fixed": sum(1 for p in saved["points"] if p.get("fixed")),
+            "observations": kinds, "scenario": saved["scenarios"][0]["id"],
+            "warnings": project_warnings(saved["points"], saved["scenarios"][0]["observations"])}
 
 
 # ---------------------------------------------------------------------------

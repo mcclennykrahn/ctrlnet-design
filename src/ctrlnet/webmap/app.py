@@ -346,7 +346,10 @@ def create_app(
         from ..geodesy import gauss_inverse
         crs = str(store.project.get("crs") or "EPSG:32650")
         try:
-            epsg = int(crs.split(":")[-1])
+            prefix, _, code = crs.partition(":")
+            if prefix.upper() != "EPSG" or not code.isdigit():
+                raise ValueError(f"仅支持 WGS84 UTM EPSG:326xx/327xx（当前工程 CRS：{crs}）")
+            epsg = int(code)
             south = 32701 <= epsg <= 32760
             zone = epsg - (32700 if south else 32600)
             if not 1 <= zone <= 60:

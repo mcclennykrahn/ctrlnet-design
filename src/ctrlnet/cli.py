@@ -88,6 +88,46 @@ def import_main(argv=None):
     return 0
 
 
+def new_main(argv=None):
+    parser = argparse.ArgumentParser(prog="ctrlnet new", description="由通用点文件 + 观测文件新建 SQLite 工程（任意点名、任意平面坐标系）")
+    parser.add_argument("project", type=Path, help="要创建的 .sqlite 工程文件")
+    parser.add_argument("--points", required=True, type=Path, help="点文件（CSV 表头 name,E,N[,H,fixed,sigma_E_mm,sigma_N_mm] 或 JSON）")
+    parser.add_argument("--observations", type=Path, help="可选观测文件（CSV / JSON / GSI；无 value 的观测仅用于设计）")
+    parser.add_argument("--points-format", choices=("auto", "csv", "json"), default="auto")
+    parser.add_argument("--format", choices=("auto", "csv", "json", "gsi"), default="auto", help="观测文件格式")
+    parser.add_argument("--name", default=None, help="工程名（默认取文件名）")
+    parser.add_argument("--crs", default=None, help="平面坐标系标识，如 EPSG:4547、EPSG:32650 或 LOCAL；仅记录，不做转换")
+    parser.add_argument("--unit", choices=("m", "ft", "usft"), default="m", help="点坐标单位（换算为米保存）")
+    parser.add_argument("--xy", choices=("survey", "math"), default="survey",
+                        help="只有 x/y 列时的含义：survey（测量习惯 x=北, y=东，默认）或 math（x=东）")
+    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--a-mm", type=float, help="GSI 距离先验 a（mm）")
+    parser.add_argument("--b-ppm", type=float, help="GSI 距离先验 b（ppm）")
+    parser.add_argument("--sigma", type=float, help="GSI 方向先验 σ（″）")
+    args = parser.parse_args(argv)
+    if not args.points.is_file():
+        parser.error(f"点文件不存在：{args.points}")
+    if args.observations is not None and not args.observations.is_file():
+        parser.error(f"观测文件不存在：{args.observations}")
+    from .fieldio import FieldImportError, create_project, guess_format
+    pfmt = ("json" if args.points.suffix.lower() == ".json" else "csv") if args.points_format == "auto" else args.points_format
+    ofmt = (guess_format(args.observations.name) if args.observations else "csv") if args.format == "auto" else args.format
+    options = {"a_mm": args.a_mm, "b_ppm": args.b_ppm, "sigma_arcsec": args.sigma} if ofmt == "gsi" else {}
+    try:
+        summary = create_project(
+            args.project, args.points.read_text(encoding="utf-8-sig"), points_format=pfmt,
+            observations_text=args.observations.read_text(encoding="utf-8-sig") if args.observations else None,
+            observations_format=ofmt, name=args.name or args.project.stem, crs=args.crs, unit=args.unit, xy=args.xy,
+            overwrite=args.overwrite,
+            source={"points": args.points.name, "observations": args.observations.name if args.observations else None},
+            **options)
+    except (FieldImportError, KeyError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
 def tiles_main(argv=None):
     parser = argparse.ArgumentParser(prog="ctrlnet tiles", description="检查离线 MBTiles 或导出 XYZ PNG 目录（需要 tiles extra）")
     parser.add_argument("path", type=Path, help="MBTiles 文件")
@@ -104,7 +144,7 @@ def tiles_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "import": "导入外业观测（CSV/JSON/GSI）", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "import": "导入外业观测（CSV/JSON/GSI）", "new": "由通用点/观测文件新建工程", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -120,6 +160,8 @@ def main(argv=None):
         return adjust_main(argv[1:])
     if args.command == "import":
         return import_main(argv[1:])
+    if args.command == "new":
+        return new_main(argv[1:])
     if args.command == "tiles":
         return tiles_main(argv[1:])
     if args.command == "report":
