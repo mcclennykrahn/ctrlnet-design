@@ -7,7 +7,11 @@ height ``h`` (only for points in levelling or GNSS observations), plus an option
 * ``none``     – zeta = 0 (H and h are the same height; use when heights are ellipsoidal or for tests);
 * ``given``    – zeta per point from ``zeta_m`` (no unknowns);
 * ``constant`` – one unknown zeta0;
-* ``plane``    – zeta0 + a*(E-E0)/km + b*(N-N0)/km (three unknowns).
+* ``plane``    – zeta0 + a*(E-E0)/km + b*(N-N0)/km (three unknowns);
+* ``grid``     – zeta from an imported geoid / height-anomaly grid (:mod:`ctrlnet.geoidgrid`, bilinear) at
+  the point's current lat/lon (TM inverse of E/N; TM CRS required), no unknowns;
+* ``grid_offset`` – grid value + one unknown constant zeta0 (absorbs a datum offset between the grid and
+  the local levelling datum).
 
 Observation equations:
 
@@ -36,7 +40,8 @@ from .tmcrs import tm_forward, tm_inverse, tm_params
 
 ARCSEC = pi / (180.0 * 3600.0)
 FIX_SIGMA_M = 1e-6
-ZETA_MODELS = ("none", "given", "constant", "plane")
+ZETA_MODELS = ("none", "given", "constant", "plane", "grid", "grid_offset")
+GRID_MODELS = ("grid", "grid_offset")
 PLANAR = ("distance", "angle", "azimuth", "direction")
 TWO_PI = 2.0 * pi
 
@@ -67,14 +72,20 @@ class _Model:
     """Parameter bookkeeping and observation functions for one hybrid system."""
 
     def __init__(self, points: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
-                 crs: Optional[str], zeta: str):
+                 crs: Optional[str], zeta: str, geoid: Any = None):
         if zeta not in ZETA_MODELS:
             raise HybridError(f"zeta 只能是 {'/'.join(ZETA_MODELS)}")
         self.zeta_model = zeta
+        self.geoid = geoid
         self.rows = list(rows)
         self.pts = {str(p["name"]): dict(p) for p in points}
         kinds = {r["kind"] for r in self.rows}
         self.tm = tm_params(crs)
+        if zeta in GRID_MODELS:
+            if geoid is None:
+                raise HybridError(f"zeta={zeta} 需要先为项目导入大地水准面/高程异常格网（ctrlnet geoid import）")
+            if self.tm is None:
+                raise HybridError(f"zeta={zeta} 需要横轴墨卡托 CRS 以由 E/N 反算经纬度，当前 CRS = {crs!r}")
         if "gnss3d" in kinds and self.tm is None:
             raise HybridError(f"联合平差含 GNSS 三维基线时需要横轴墨卡托 CRS（UTM EPSG:326xx/327xx 或 CGCS2000 3° 带），"
                               f"当前 CRS = {crs!r}")
@@ -107,10 +118,13 @@ class _Model:
         zeta_pts = [n for n in need_h]
         self.E0 = float(np.mean([self.pts[n]["E"] for n in zeta_pts])) if zeta_pts else 0.0
         self.N0 = float(np.mean([self.pts[n]["N"] for n in zeta_pts])) if zeta_pts else 0.0
-        if zeta in ("constant", "plane"):
+        if zeta in ("constant", "plane", "grid_offset"):
             self._add(("z", "0"))
         if zeta == "plane":
             self._add(("z", "E")), self._add(("z", "N"))
+        if zeta in GRID_MODELS:  # every height point must lie inside the grid (clear message instead of a NaN)
+            for n in sorted(need_h | {n for n, p in self.pts.items() if p.get("fixed_h")}):
+                self.grid_zeta(float(self.pts[n]["E"]), float(self.pts[n]["N"]), n)
         if zeta == "given":
             lacking = sorted(n for n in need_h | {n for n, p in self.pts.items() if p.get("fixed_h")}
                              if self.pts[n].get("zeta_m") is None)
@@ -143,6 +157,8 @@ class _Model:
                     x[i] = ecef_to_geodetic(p["ecef"])[2]
                 elif p.get("h") is not None:
                     x[i] = float(p["h"])
+                elif self.zeta_model in GRID_MODELS:
+                    x[i] = float(p.get("H") or 0.0) + self.grid_zeta(float(p["E"]), float(p["N"]), name)
                 else:
                     x[i] = float(p.get("H") or 0.0) + float(p.get("zeta_m") or 0.0)
         for st in self.stations:
@@ -167,6 +183,13 @@ class _Model:
             return float(p["h"])
         raise HybridError(f"点 {name} 没有椭球高参数")
 
+    def grid_zeta(self, e: float, n: float, name: str) -> float:
+        lat, lon = tm_inverse(e, n, self.tm)
+        try:
+            return float(self.geoid.undulation(lat, lon))
+        except ValueError as exc:  # GeoidGridError: outside the grid or next to a nodata node
+            raise HybridError(f"点 {name}（{lat:.5f}°, {lon:.5f}°）无法从格网内插高程异常：{exc}") from exc
+
     def zeta(self, x: np.ndarray, name: str) -> Tuple[float, Dict[int, float]]:
         """zeta at a point and its partials w.r.t. zeta parameters (E/N dependence of the plane ignored
         in the partials: |a|,|b| ~ 1e-5 m per m make that term < 1e-5 of the coordinate update)."""
@@ -176,6 +199,14 @@ class _Model:
         if m == "given":
             return float(self.pts[name]["zeta_m"]), {}
         e, n = self.coord(x, name)
+        if m in GRID_MODELS:
+            # grid partials w.r.t. E/N ignored (geoid slopes ~1e-4 m/m: < 1e-4 of the coordinate update,
+            # removed by the iteration); the value follows the current E/N
+            z = self.grid_zeta(e, n, name)
+            if m == "grid":
+                return z, {}
+            j = self.index[("z", "0")]
+            return z + float(x[j]), {j: 1.0}
         z = x[self.index[("z", "0")]]
         d = {self.index[("z", "0")]: 1.0}
         if m == "plane":
@@ -340,11 +371,13 @@ def _solve(model: _Model, active: Sequence[int], max_iter: int):
 
 def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
                   crs: Optional[str] = None, zeta: str = "none", test: str = "w", alpha: float = 0.001,
-                  global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30) -> Dict[str, Any]:
+                  global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30,
+                  geoid: Any = None) -> Dict[str, Any]:
     """Combined measured adjustment; see the module docstring for the model.
 
     ``points``: name, E, N, fixed (planar), H (levelled height, for ``fixed_h``), fixed_h, fixed_3d, ecef
     [X, Y, Z], h (ellipsoidal, optional approximation), zeta_m (for ``zeta='given'``).
+    ``geoid``: a :class:`ctrlnet.geoidgrid.GeoidGrid` for ``zeta='grid'`` / ``'grid_offset'``.
     ``observations``: rows as stored (kind, from/to/station..., value_m / value_deg / dX..., sigmas).
     """
     from scipy.stats import chi2, norm
@@ -364,7 +397,7 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
             problems.append(f"{ident}: 缺少基线分量")
     if problems:
         raise HybridError("联合平差输入不完整：\n" + "\n".join(problems))
-    model = _Model(points, rows, crs, zeta)
+    model = _Model(points, rows, crs, zeta, geoid)
     active = list(range(len(rows)))
     crit = float(norm.ppf(1.0 - alpha / 2.0))
     history: List[Dict[str, Any]] = []
@@ -413,6 +446,7 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     result.update({
         "engine": "ctrlnet.hybrid gauss-newton LS", "mode": "measured", "network_type": "hybrid",
         "network_types": sorted({r["kind"] for r in rows}, key=lambda k: (k not in PLANAR, k)),
+        "zeta_grid": geoid.describe() if zeta in GRID_MODELS else None,
         "zeta_model": zeta, "crs": (model.tm or {}).get("crs", crs), "converged": converged, "iterations": iters,
         "n_observations": len(rows), "n_active": len(active), "n_rows": int(n), "n_unknowns": int(u), "dof": int(dof),
         "sigma0_prior": 1.0, "sigma0_hat": s0, "vtpv": vtpv, "global_test_initial": g0, "global_test": gt,
@@ -537,6 +571,17 @@ def hybrid_inputs_from_payload(payload: Mapping[str, Any]) -> Tuple[List[Dict[st
     return list(pts.values()), rows, crs
 
 
+def _grid_line(g: Optional[Mapping[str, Any]]) -> List[str]:
+    """One Markdown bullet naming the zeta grid (provenance for the report)."""
+    if not g:
+        return []
+    src = g.get("source_file") or g.get("name") or "—"
+    sha = str(g.get("source_sha256") or "")[:12]
+    return [f"- ζ 格网：{g.get('name') or '—'}（{g.get('format')}，{g['nrows']}×{g['ncols']} 节点，间距 "
+            f"{g['dlat_deg'] * 60:.2f}′×{g['dlon_deg'] * 60:.2f}′，{g['lat_min']:.3f}…{g['lat_max']:.3f}°N "
+            f"{g['lon_min']:.3f}…{g['lon_max']:.3f}°E；双线性内插；来源 {src}" + (f"，sha256 {sha}…" if sha else "") + "）"]
+
+
 def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差报告（平面 + 水准 + GNSS 三维）") -> str:
     def f(v: Any, d: int = 2) -> str:
         return "—" if v is None else (f"{v:.{d}f}" if isinstance(v, (int, float)) else str(v))
@@ -556,6 +601,8 @@ def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差
             lines.append(f"- 第 {h['round']} 轮：{h['removed']} 与 {', '.join(h['tied_with'])} 的 |w| 相同（{f(h['statistic'])}），"
                          "粗差无法区分在哪一条观测上（如串联水准路线），剔除对象为任选")
     lines.append("")
+    if result.get("zeta_grid"):
+        lines += ["## 高程异常格网", ""] + _grid_line(result["zeta_grid"]) + [""]
     if result.get("zeta"):
         lines += ["## 高程异常模型", "", "| 参数 | 值 | σ |", "|---|---:|---:|"]
         lines += [f"| {z['name']} | {z['value']:.4f} | {z['sigma']:.4f} |" for z in result["zeta"]]
@@ -584,7 +631,7 @@ __all__ = ["HybridError", "ZETA_MODELS", "adjust_hybrid", "hybrid_inputs_from_pa
 # ---------------------------------------------------------------------------------------------------------
 # design (pre-analysis) of the combined system
 # ---------------------------------------------------------------------------------------------------------
-def _synthesise_values(points, rows, crs, zeta):
+def _synthesise_values(points, rows, crs, zeta, geoid=None):
     """Observation values computed from the approximate coordinates (misclosures zero), so that a design
     needs no field values. Two passes: distance sigmas depend on the observed length."""
     filled = []
@@ -599,7 +646,7 @@ def _synthesise_values(points, rows, crs, zeta):
             d.update(dX=0.0, dY=0.0, dZ=0.0)
         filled.append(d)
     for _ in range(2):
-        model = _Model(points, filled, crs, zeta)
+        model = _Model(points, filled, crs, zeta, geoid)
         A, l, Q, owner, comp = model.linearise(model.x0, list(range(len(filled))))
         out = [dict(r) for r in filled]
         for i, k in enumerate(owner):
@@ -619,7 +666,8 @@ def _synthesise_values(points, rows, crs, zeta):
 
 
 def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
-                  crs: Optional[str] = None, zeta: str = "none", confidence: float = 0.95) -> Dict[str, Any]:
+                  crs: Optional[str] = None, zeta: str = "none", confidence: float = 0.95,
+                  geoid: Any = None) -> Dict[str, Any]:
     """A-priori precision and reliability of the combined planar + levelling + 3-D GNSS system.
 
     Same model, datum and stochastic model as :func:`adjust_hybrid`; observed values are not needed (they
@@ -634,8 +682,8 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     rows = [dict(r) for r in observations if r.get("enabled", True)]
     if not rows:
         raise HybridError("没有可用于联合设计的观测")
-    rows = _synthesise_values(points, rows, crs, zeta)
-    model = _Model(points, rows, crs, zeta)
+    rows = _synthesise_values(points, rows, crs, zeta, geoid)
+    model = _Model(points, rows, crs, zeta, geoid)
     A, _l, Q, owner, comp = model.linearise(model.x0, list(range(len(rows))))
     P = np.linalg.inv(Q)
     N = A.T @ P @ A
@@ -717,6 +765,7 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     summary["max_mdb_by_kind"] = by_kind
     return {"engine": "ctrlnet.hybrid design", "mode": "design", "network_type": "hybrid",
             "network_types": sorted({r["kind"] for r in rows}, key=lambda k: (k not in PLANAR, k)),
+            "zeta_grid": geoid.describe() if zeta in GRID_MODELS else None,
             "zeta_model": zeta, "crs": (model.tm or {}).get("crs", crs), "lambda0": LAMBDA0_DEFAULT,
             "confidence": confidence, "summary": summary, "points": pts_out, "zeta": zeta_out,
             "observations": obs_out}
@@ -732,7 +781,7 @@ def hybrid_design_markdown(result: Mapping[str, Any], heading: str = "##") -> Li
              f"观测 {s['n_observations']}（{s['n_rows']} 行），未知数 {s['n_unknowns']}，多余观测 {s['dof']}；"
              f"λ0 = {f(result['lambda0'], 3)}",
              f"- 最大 σE / σN / mp：{f(s['max_sigma_E_mm'])} / {f(s['max_sigma_N_mm'])} / {f(s['max_mp_mm'])} mm；"
-             f"最大 σH：{f(s['max_sigma_H_mm'])} mm；最小 r_i：{f(s['min_r_i'], 3)}", ""]
+             f"最大 σH：{f(s['max_sigma_H_mm'])} mm；最小 r_i：{f(s['min_r_i'], 3)}"] + _grid_line(result.get("zeta_grid")) + [""]
     if result.get("zeta"):
         lines += [" · ".join(f"σ({z['name']}) = {f(z['sigma'], 4)}" for z in result["zeta"]), ""]
     lines += [f"{heading} 联合设计：点位先验精度", "",

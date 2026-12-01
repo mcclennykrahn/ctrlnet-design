@@ -273,7 +273,9 @@ def _collect_dependencies(
     """返回 (manifest.dependencies, [(archive_path, source_path)...])。"""
     references: List[str] = []
     seen: set = set()
-    for value in _iter_resource_strings(project.get("metadata") or {}):
+    # metadata.geoid embeds the grid values (its file names are provenance only, not dependencies)
+    metadata = {k: v for k, v in (project.get("metadata") or {}).items() if k != "geoid"}
+    for value in _iter_resource_strings(metadata):
         text = value.strip()
         if text and text not in seen:
             seen.add(text)

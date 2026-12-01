@@ -1,0 +1,50 @@
+Example 2 (the same of Example 1, but with “deg” coordinate units)
+
+These data are freely available under a Creative Commons Attribution 4.0
+International Licence (CC BY 4.0)
+
+When using the data, please cite:
+A. Name1, B. Name2 (year). Title. Version 1.0. GFZ Data Services.
+http://doi.org/10.5880/isg.2020.001
+
+The original data were provided by C. Name3 (email of dd/mm/yyyy to ISG).
+The present file is distributed by ISG.
+
+This is an example.
+Here some information about model computation can be provided.
+
+Bibliographic reference:
+D. Name4, E. Name5 (year). Title. Journal, Volume(Number), pp. xxx-yyy.
+
+begin_of_head ================================================
+model name     : EXAMPLE
+model year     : 2020
+model type     : gravimetric
+data type      : geoid
+data units     : meters
+data format    : grid
+data ordering : N-S, W-E
+ref ellipsoid : GRS80
+ref frame      : ITRF2014
+height datum   : ---
+tide system    : mean-tide
+coord type     : geodetic
+coord units    : deg
+map projection : ---
+EPSG code      : 7912
+lat min        =   40.000000
+lat max        =   41.000000
+lon min        = 120.000000
+lon max        = 121.666667
+delta lat      =    0.333333
+delta lon      =    0.333333
+nrows          =            4
+ncols          =            6
+nodata         = -9999.0000
+creation date = 31/05/2020
+ISG format     =          2.0
+end_of_head ==================================================
+   30.1234    31.2222     32.3456   33.4444    34.5678    36.6666
+   41.1111    42.2345     43.3333   44.4567    45.5555    46.6789
+   51.4321    52.9753     53.6543   54.8642 -9999.0000 -9999.0000
+   61.9999    62.8888     63.7777   64.6666 -9999.0000 -9999.0000

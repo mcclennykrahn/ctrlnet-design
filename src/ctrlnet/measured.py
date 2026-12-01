@@ -317,7 +317,8 @@ def run_measured_adjustment(
 
     ``model="separate"`` (default) adjusts each network type on its own; ``model="hybrid"`` runs the
     combined planar + levelling + 3-D GNSS adjustment of :mod:`ctrlnet.hybrid` with height-anomaly model
-    ``zeta`` (none | given | constant | plane).
+    ``zeta`` (none | given | constant | plane | grid | grid_offset; the grid ones use the grid imported
+    into the project, see :func:`ctrlnet.geoidgrid.import_project_geoid`).
     """
     from .store import get_or_compute_result
 
@@ -350,7 +351,8 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
 
         points, rows, crs = hybrid_inputs_from_payload(payload)
         try:
-            return _finite_or_none(design_hybrid(points, rows, crs=crs, zeta=zeta, confidence=confidence))
+            return _finite_or_none(design_hybrid(points, rows, crs=crs, zeta=zeta, confidence=confidence,
+                                                 geoid=_payload_geoid(payload, zeta)))
         except HybridError as exc:
             raise MeasuredDataError(str(exc)) from exc
 
@@ -364,10 +366,23 @@ def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", tes
 
     points, rows, crs = hybrid_inputs_from_payload(payload)
     try:
-        result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha)
+        result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha,
+                               geoid=_payload_geoid(payload, zeta))
     except HybridError as exc:
         raise MeasuredDataError(str(exc)) from exc
     return _finite_or_none(result)
+
+
+def _payload_geoid(payload: Mapping[str, Any], zeta: str):
+    """The snapshot's imported zeta grid, decoded only for the grid models."""
+    if zeta not in ("grid", "grid_offset"):
+        return None
+    from .geoidgrid import GeoidGridError, geoid_from_payload
+
+    try:
+        return geoid_from_payload(payload)
+    except (GeoidGridError, KeyError, ValueError) as exc:
+        raise MeasuredDataError(f"工程中保存的高程异常格网无法读取：{exc}") from exc
 
 
 def _fmt(value: Any, digits: int = 2) -> str:

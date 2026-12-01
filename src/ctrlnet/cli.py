@@ -19,8 +19,9 @@ def adjust_main(argv=None):
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计")
     parser.add_argument("--model", choices=("separate", "hybrid"), default="separate",
                         help="separate：各网型分别（默认）；hybrid：平面+水准+GNSS 三维联合（需 TM CRS）；不加 --measured 时为联合设计精度")
-    parser.add_argument("--zeta", choices=("none", "given", "constant", "plane"), default="none",
-                        help="联合平差高程异常模型：none / given（点 zeta_m）/ constant / plane")
+    parser.add_argument("--zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
+                        help="联合平差高程异常模型：none / given（点 zeta_m）/ constant / plane / grid（导入的格网，"
+                             "见 ctrlnet geoid）/ grid_offset（格网 + 待估常数）")
     parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "geojson", "dxf"), default="json",
                         help="输出格式（md/csv/obs-csv/geojson/dxf 仅用于 --measured）")
     args = parser.parse_args(argv)
@@ -186,9 +187,51 @@ def network_main(argv=None):
     return 0
 
 
+def geoid_main(argv=None):
+    parser = argparse.ArgumentParser(prog="ctrlnet geoid",
+                                     description="大地水准面 / 高程异常格网：导入（GTX、ISG 2.0、ESRI ASCII、GeoTIFF）、查看、清除")
+    parser.add_argument("action", choices=("import", "show", "clear"))
+    parser.add_argument("file", nargs="?", type=Path, help="import 的格网文件")
+    parser.add_argument("--project", required=True, type=Path)
+    parser.add_argument("--format", choices=("auto", "gtx", "isg", "asc", "tif"), default="auto")
+    parser.add_argument("--margin", type=float, default=0.1, help="裁剪时在工程点范围外保留的经纬度边距（度，默认 0.1）")
+    args = parser.parse_args(argv)
+    if not args.project.is_file():
+        parser.error(f"工程文件不存在：{args.project}")
+    from .geoidgrid import (GeoidGridError, project_point_latlon, clear_project_geoid, import_project_geoid,
+                            project_geoid)
+    if args.action == "import":
+        if args.file is None or not args.file.is_file():
+            parser.error("import 需要一个存在的格网文件")
+        try:
+            info = import_project_geoid(args.project, args.file, fmt=args.format, margin_deg=args.margin)
+        except GeoidGridError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({"stored": info}, ensure_ascii=False, indent=2))
+        return 0
+    if args.action == "clear":
+        clear_project_geoid(args.project)
+        print("已清除工程中的高程异常格网")
+        return 0
+    grid = project_geoid(args.project)
+    if grid is None:
+        print("工程中没有导入高程异常格网")
+        return 1
+    from .store import load_project
+    points = []
+    for name, lat, lon in project_point_latlon(load_project(args.project)):
+        try:
+            points.append({"name": name, "lat": lat, "lon": lon, "zeta_m": grid.undulation(lat, lon)})
+        except GeoidGridError as exc:
+            points.append({"name": name, "lat": lat, "lon": lon, "zeta_m": None, "error": str(exc)})
+    print(json.dumps({"grid": grid.describe(), "points": points}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "import": "导入外业观测（CSV/JSON/GSI）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "import": "导入外业观测（CSV/JSON/GSI）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -202,6 +245,8 @@ def main(argv=None):
         return run(argv[1:])
     if args.command == "adjust":
         return adjust_main(argv[1:])
+    if args.command == "geoid":
+        return geoid_main(argv[1:])
     if args.command == "import":
         return import_main(argv[1:])
     if args.command == "new":

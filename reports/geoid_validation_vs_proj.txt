@@ -1,0 +1,7 @@
+PROJ 9.8.1
+us_nga_egm96_15.tif  sha256 db493027562c9b00…  721x1440, d 0.250000x0.250000 deg, lat -90.0000..90.0000, lon -180.0000..179.7500
+  global (-85..85, -180..180), 2000: max |ours - PROJ| = 8.24e-13 m, rms 5.26e-14 m, N range -103.644..80.688 m
+  Beijing (39.2..41, 115.2..117), 500: max |ours - PROJ| = 2.47e-13 m, rms 6.05e-14 m, N range -12.208..-7.036 m
+egm96_15_downsampled.gtx  sha256 d04f9af2e817e1b4…  180x360, d 1.001389x1.000000 deg, lat -89.6243..89.6243, lon -179.6250..179.3750
+  global (-85..85, -180..180), 2000: max |ours - PROJ| = 5.93e-13 m, rms 4.17e-14 m, N range -103.953..80.483 m
+  Beijing (39.2..41, 115.2..117), 500: max |ours - PROJ| = 2.59e-13 m, rms 7.35e-14 m, N range -12.357..-6.847 m

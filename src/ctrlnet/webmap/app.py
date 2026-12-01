@@ -442,7 +442,7 @@ def create_app(
         scenario: Optional[str] = Query(None, description="方案 id 或名称"),
         format: str = Query("html", description="html、md、docx 或 pdf（pdf 需要 Chrome/Chromium）"),
         measured_model: str = Query("separate", pattern="^(separate|hybrid)$", description="实测平差节的模型"),
-        measured_zeta: str = Query("none", pattern="^(none|given|constant|plane)$", description="联合平差高程异常模型"),
+        measured_zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差高程异常模型"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
@@ -467,7 +467,7 @@ def create_app(
     @app.get("/api/design/hybrid", summary="联合设计精度：平面 + 水准 + GNSS 三维同一法方程的先验 σ、r_i、MDB")
     def design_hybrid_api(
         scenario: Optional[str] = Query(None, description="方案 id 或名称"),
-        zeta: str = Query("none", pattern="^(none|given|constant|plane)$", description="高程异常模型"),
+        zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="高程异常模型"),
         format: str = Query("json", pattern="^(json|md)$"),
     ) -> Response:
         from ..hybrid import hybrid_design_markdown
@@ -491,7 +491,7 @@ def create_app(
         format: str = Query("json", pattern="^(json|md|csv|obs-csv|geojson|dxf)$"),
         model: str = Query("separate", pattern="^(separate|hybrid)$",
                            description="separate（各网型分别平差）| hybrid（平面+水准+GNSS 三维联合）"),
-        zeta: str = Query("none", pattern="^(none|given|constant|plane)$", description="联合平差的高程异常模型"),
+        zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差的高程异常模型"),
     ) -> Response:
         from ..measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
         from ..exceptions import AdjustmentError
@@ -531,6 +531,62 @@ def create_app(
         with store._lock:
             store.project["metadata"] = metadata
         return JSONResponse({"basemap": current}, headers={"Cache-Control": "no-store"})
+
+    def _geoid_state() -> Dict[str, Any]:
+        from ..geoidgrid import GeoidGridError, project_geoid, project_point_latlon
+        from ..store import load_project
+        grid = project_geoid(store.project_path)
+        if grid is None:
+            return {"grid": None, "points": []}
+        pts = []
+        for name, lat, lon in project_point_latlon(load_project(store.project_path)):
+            try:
+                pts.append({"name": name, "lat": lat, "lon": lon, "zeta_m": grid.undulation(lat, lon)})
+            except GeoidGridError as exc:
+                pts.append({"name": name, "lat": lat, "lon": lon, "zeta_m": None, "error": str(exc)})
+        rec = (load_project(store.project_path).get("metadata") or {}).get("geoid") or {}
+        return {"grid": grid.describe(), "imported_from": rec.get("imported_from"), "points": pts}
+
+    @app.get("/api/geoid", summary="工程中导入的高程异常格网及各点内插值")
+    def geoid_info() -> JSONResponse:
+        return JSONResponse(_geoid_state(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/geoid", summary="导入高程异常格网（GTX / ISG 2.0 / ESRI ASCII / GeoTIFF），裁剪到工程范围后保存")
+    def geoid_import(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        import base64
+        import binascii
+        import tempfile
+        from ..geoidgrid import FORMATS, GeoidGridError, import_project_geoid
+        data = payload.get("data_b64")
+        if not isinstance(data, str) or not data:
+            raise HTTPException(status_code=422, detail="缺少格网文件内容 data_b64")
+        if len(data) > 90_000_000:
+            raise HTTPException(status_code=413, detail="格网文件过大（上限约 64 MB），请先裁剪")
+        fmt = str(payload.get("format") or "auto").lower()
+        if fmt != "auto" and fmt not in FORMATS:
+            raise HTTPException(status_code=422, detail=f"未知格网格式 {fmt!r}")
+        name = Path(str(payload.get("filename") or "grid")).name or "grid"
+        try:
+            raw = base64.b64decode(data, validate=True)
+            margin = float(payload.get("margin_deg", 0.1))
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"参数无法解析：{exc}") from exc
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_bytes(raw)
+            try:
+                import_project_geoid(store.project_path, path, fmt=fmt, margin_deg=margin)
+            except GeoidGridError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        store.reload()
+        return JSONResponse(_geoid_state(), headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/geoid", summary="清除工程中的高程异常格网")
+    def geoid_clear() -> JSONResponse:
+        from ..geoidgrid import clear_project_geoid
+        clear_project_geoid(store.project_path)
+        store.reload()
+        return JSONResponse({"grid": None, "points": []}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/observations/import", summary="导入外业观测（CSV / JSON / Leica GSI）到方案")
     def import_field_observations(payload: Dict[str, Any] = Body(...)) -> JSONResponse:

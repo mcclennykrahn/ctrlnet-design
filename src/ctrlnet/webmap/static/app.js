@@ -1228,8 +1228,54 @@
     });
   }
 
+  function setupGeoid() {
+    const status = document.getElementById("geoid-status");
+    if (!status) return;
+    const f = (v, d) => (v === null || v === undefined || !Number.isFinite(Number(v))) ? "—" : Number(v).toFixed(d);
+    function show(data) {
+      window.ctrlnetGeoid = data;
+      if (!data.grid) { status.textContent = "未导入格网（ζ 模型“格网”需要先导入）"; return; }
+      const g = data.grid, pts = (data.points || []).filter(p => p.zeta_m !== null);
+      const z = pts.map(p => p.zeta_m);
+      status.textContent = "格网 " + (g.name || "—") + "（" + g.format + "）" + g.nrows + "×" + g.ncols + " 节点，间距 " +
+        f(g.dlat_deg * 60, 2) + "′×" + f(g.dlon_deg * 60, 2) + "′；范围 " + f(g.lat_min, 3) + "…" + f(g.lat_max, 3) + "°N, " +
+        f(g.lon_min, 3) + "…" + f(g.lon_max, 3) + "°E\n" +
+        "工程点 " + pts.length + "/" + (data.points || []).length + " 可内插，ζ " + (z.length ? f(Math.min(...z), 3) + " … " + f(Math.max(...z), 3) + " m" : "—") +
+        (data.imported_from ? "\n来源文件 " + data.imported_from.file : "");
+    }
+    async function refresh() {
+      try { show(await getJSON("/api/geoid")); } catch (err) { status.textContent = "读取格网失败：" + err.message; }
+    }
+    function toBase64(buf) {
+      const bytes = new Uint8Array(buf); let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(bin);
+    }
+    document.getElementById("geoid-import-run").addEventListener("click", async () => {
+      const file = document.getElementById("geoid-file").files[0];
+      if (!file) { status.textContent = "请选择格网文件"; return; }
+      status.textContent = "正在导入 " + file.name + "…";
+      try {
+        const resp = await fetch("/api/geoid", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({filename: file.name, format: document.getElementById("geoid-format").value,
+            margin_deg: Number(document.getElementById("geoid-margin").value || 0.1), data_b64: toBase64(await file.arrayBuffer())})});
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || resp.statusText);
+        show(data);
+      } catch (err) { status.textContent = "导入失败：" + err.message; window.ctrlnetGeoid = {error: err.message}; }
+    });
+    document.getElementById("geoid-clear").addEventListener("click", async () => {
+      try {
+        const resp = await fetch("/api/geoid", {method: "DELETE"});
+        show(await resp.json());
+      } catch (err) { status.textContent = "清除失败：" + err.message; }
+    });
+    refresh();
+  }
+
   function setupMeasured() {
     setupHybridDesign();
+    setupGeoid();
     const run = document.getElementById("measured-run");
     ["measured-model", "measured-zeta"].forEach(id => {
       const el = document.getElementById(id);
@@ -1270,6 +1316,7 @@
       (sn.history || []).filter(x => (x.tied_with || []).length).forEach(x =>
         row(dl, "无法区分", x.removed + " 与 " + x.tied_with.join(", ") + " 的 |w| 相同，剔除对象为任选", "fail"));
       row(dl, "CRS / ζ 模型", (data.crs || "—") + " / " + data.zeta_model);
+      if (data.zeta_grid) row(dl, "ζ 格网", (data.zeta_grid.name || "—") + "（" + data.zeta_grid.nrows + "×" + data.zeta_grid.ncols + "）");
       (data.zeta || []).forEach(z => row(dl, z.name, fmt(z.value, 4) + " ± " + fmt(z.sigma, 4)));
       const free = (data.points || []).filter(p => p.sigma_H_mm !== undefined && !p.fixed_h);
       if (free.length) row(dl, "最大 σH", fmt(Math.max(...free.map(p => p.sigma_H_mm)), 1) + " mm");

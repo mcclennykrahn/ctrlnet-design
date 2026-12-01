@@ -23,7 +23,8 @@ from test_thesis_e2e import _free_port, _wait_server
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests')]
-from mixed_fixtures import US_FT, build, build_hybrid  # noqa: E402
+from mixed_fixtures import US_FT, build, build_hybrid, hyb_plane_grid  # noqa: E402
+from ctrlnet.geoidgrid import write_gtx  # noqa: E402
 
 out = Path(os.environ.get('VISUAL_ARTIFACTS', '/tmp/ctrlnet-network-projects'))
 out.mkdir(parents=True, exist_ok=True)
@@ -209,6 +210,33 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                     rec['pdf']['pages'] = text.count('\f')
                 if shutil.which('pdftoppm'):
                     subprocess.run(['pdftoppm', '-r', '60', '-png', '-f', '1', '-l', '3', str(pdf), str(out / 'hybrid-report-page')], check=True)
+            if kind == 'hybrid':  # geoid grid: upload a GTX through the panel, then zeta = grid
+                gtx = out / 'hybrid_plane_grid.gtx'
+                write_gtx(hyb_plane_grid(), gtx)
+                page.locator('#geoid-import summary').click()
+                page.wait_for_function('window.ctrlnetGeoid !== undefined')
+                page.evaluate('window.ctrlnetGeoid = undefined')
+                page.set_input_files('#geoid-file', str(gtx))
+                page.click('#geoid-import-run')
+                page.wait_for_function('window.ctrlnetGeoid && (window.ctrlnetGeoid.grid || window.ctrlnetGeoid.error)')
+                geo = page.evaluate('window.ctrlnetGeoid')
+                assert geo.get('grid'), geo
+                gstatus = page.inner_text('#geoid-status')
+                assert '工程点 6/6 可内插' in gstatus and 'hybrid_plane_grid.gtx' in gstatus, gstatus
+                page.locator('#geoid-import').screenshot(path=str(out / 'hybrid-geoid-import.png'))
+                page.select_option('#measured-zeta', 'grid')
+                page.evaluate('window.ctrlnetMeasured = null')
+                page.click('#measured-run')
+                page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+                gd = page.evaluate('window.ctrlnetMeasured')
+                assert gd['zeta_model'] == 'grid' and gd['zeta_grid']['name'] == 'hybrid_plane_grid', gd.get('zeta_grid')
+                assert gd['snooping']['removed'] == ['L34'] and gd['dof'] == 21 and gd['zeta'] == [], gd['snooping']
+                gtext = page.inner_text('#measured-result')
+                assert 'ζ 格网' in gtext and 'hybrid_plane_grid（13×13）' in gtext, gtext
+                rec['geoid'] = {'grid': {k: geo['grid'][k] for k in ('nrows', 'ncols', 'lat_min', 'lat_max', 'lon_min', 'lon_max')},
+                                'status': gstatus, 'dof': gd['dof'], 'sigma0_hat': gd['sigma0_hat'],
+                                'removed': gd['snooping']['removed']}
+                page.locator('#measured-panel').screenshot(path=str(out / 'hybrid-grid-measured-panel.png'))
             page.locator('#measured-panel').screenshot(path=str(out / f'{kind}-measured-panel.png'))
             page.screenshot(path=str(out / f'{kind}-dashboard.png'), full_page=False)
             assert not errors, errors

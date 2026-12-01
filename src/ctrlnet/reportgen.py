@@ -1633,7 +1633,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--measured-test", choices=("w", "tau"), default="w", help="实测平差数据探测统计量")
     parser.add_argument("--measured-model", choices=("separate", "hybrid"), default="separate",
                         help="实测平差模型：separate（各网型分别，默认）/ hybrid（平面+水准+GNSS 联合）")
-    parser.add_argument("--measured-zeta", choices=("none", "given", "constant", "plane"), default="none",
+    parser.add_argument("--measured-zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型")
     args = parser.parse_args(argv)
 

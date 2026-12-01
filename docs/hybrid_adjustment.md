@@ -16,6 +16,8 @@ station; and a height-anomaly model so that the levelled (normal) height is `H =
 | `given` | per-point `zeta_m` from the points file (column `zeta_m`/`zeta`/`height_anomaly`/`高程异常`) | – |
 | `constant` | ζ0 | 1 |
 | `plane` | ζ0 + a·(E−E0)/km + b·(N−N0)/km, centred on the mean point | 3 |
+| `grid` | bilinear value of the imported geoid / height-anomaly grid at the point's lat/lon (TM inverse of the current E/N) | – |
+| `grid_offset` | grid value + ζ0 (datum offset between the grid and the local levelling datum) | 1 |
 
 Observation equations: distances/angles/azimuths/directions are **grid** quantities of (E, N) (reduce
 field distances to the grid first); levelling `dh = H(to) − H(from)`; GNSS `ΔX = X(to) − X(from)` with
@@ -83,5 +85,42 @@ Verification (tests/test_hybrid_design.py):
 - Ghilani §17.8 on UTM 16N equals the ECEF baseline design: dof 27, r_xyz ≤ 1e-12, MDB rel. 1e-9, min r 0.446,
   σh vs σU ≤ 0.0002 mm.
 
-Limits: no robust estimation; ζ models are limited to the four above (no geoid grid); the map and header
-statistics still show the per-type design.
+## Geoid / height-anomaly grids (`zeta=grid`, `grid_offset`)
+
+```bash
+ctrlnet geoid import us_nga_egm96_15.tif --project p.sqlite [--format auto|gtx|isg|asc|tif] [--margin 0.1]
+ctrlnet geoid show  --project p.sqlite        # stored grid + ζ at every project point
+ctrlnet geoid clear --project p.sqlite
+ctrlnet adjust --project p.sqlite --measured --model hybrid --zeta grid --format md
+```
+
+Formats (`ctrlnet.geoidgrid`): **GTX** (NOAA/PROJ binary, nodata −88.8888), **ISG 2.0** (International Service
+for the Geoid text format; deg or dms, node or cell bounds, any row order, sparse `lat, lon, N` listings on a
+regular lattice, feet), **ESRI ASCII grid** (`xllcorner`/`xllcenter`, `cellsize` or `dx`/`dy`), **GeoTIFF**
+(needs rasterio, the `terrain` extra). The grid is cropped to the project points ± margin and embedded in the
+project file (`projects.metadata.geoid`, float64, zlib); every point must be interpolable. Interpolation is
+bilinear between nodes, with longitude wrap for global grids; there is no extrapolation, and a cell touching a
+nodata node is an error. The grid goes into the snapshot payload of levelling / GNSS scenarios only while it is
+imported, so importing, replacing or clearing it changes their hash (cached results recompute). Projects without
+a grid keep their old hash. The panel has an import block (高程异常格网) and two more ζ options. The API is
+`GET/POST/DELETE /api/geoid`, where POST takes JSON `{filename, format, margin_deg, data_b64}`. Reports name the
+grid (file, size, spacing, extent, sha256).
+
+Validation (tests/test_geoidgrid.py; `reports/geoid_validation_vs_proj.txt`):
+- Against PROJ 9.8.1 `vgridshift` (bilinear) on `us_nga_egm96_15.tif` (cdn.proj.org) and PROJ's own test grid
+  `egm96_15_downsampled.gtx`, 2000 global + 500 Beijing points each: max |ours − PROJ| 8.2e-13 m. Committed
+  offline: the downsampled GTX, a 15×16 Beijing crop of the official grid, and 3 × 200 PROJ reference values
+  (`scripts/geoid_proj_reference.py`).
+- Round trips GTX / ESRI ASCII exact, ISG ≤ 5e-5 m (4 decimals); bilinear fields reproduced to 1e-9 m; the
+  GeoTIFF reader equals the existing `gnss.EGMGrid` reader on `data/sample/egm96_beijing.tif` to < 1e-9 m.
+- ISG 2.0 specification examples: example 1 (dms, cell bounds) and example 2 (deg, node bounds) read as the
+  same 4×6 grid with 4 nodata nodes. Example 3 (sparse) gives coordinates that put the first value at 40°N where
+  examples 1/2 (north-to-south rows) put it at 41°N. Each file is read by its own coordinates.
+- Synthetic network with a non-planar ζ (curvature 4 mm/km² + ripple, 1′ grid):
+  - `grid` recovers H to 1.2e-9 m (dof 22); `grid_offset` recovers a 0.35 m offset to 2e-9 m (dof 21).
+  - The `plane` model cannot represent this field. It flags levelling runs as blunders and H ends up 0.11 m off.
+  - Design with `grid` equals design with per-point `given` ζ (σ ≤ 1e-6 mm, r_i ≤ 1e-9).
+
+Limits: no robust estimation; ζ partials w.r.t. E/N are neglected (geoid slopes ~1e-4; the iteration follows
+the current position); grids must be geographic (lat/lon), and projected ISG grids are refused; the map and
+header statistics still show the per-type design.

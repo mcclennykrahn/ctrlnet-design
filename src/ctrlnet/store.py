@@ -1051,7 +1051,9 @@ def update_project_metadata(
     """Merge ``patch`` into the project's metadata (top-level keys; ``None`` deletes a key).
 
     Used for presentation settings stored in the project file (e.g. ``basemap``); does not touch
-    scenarios, so snapshot hashes and cached results stay valid (only ``metadata.datum`` feeds them).
+    scenarios. Snapshot hashes depend on ``metadata.datum`` (refused here) and on ``metadata.geoid``
+    (the imported zeta grid, see :mod:`ctrlnet.geoidgrid`): changing ``geoid`` makes cached results of
+    levelling / GNSS scenarios stale, which is intended; other keys leave them valid.
     """
     if not isinstance(patch, Mapping):
         raise TypeError("patch 必须是字典/映射")
@@ -1227,6 +1229,10 @@ def _snapshot_payload(
         ],
         "observations": observations,
         **_extra_network_sections(all_scenario_points, observations, extra_kinds),
+        # imported geoid / height-anomaly grid (zeta='grid' models); only for height-bearing scenarios and only
+        # when present, so planar payloads and projects without a grid keep their hashes
+        **({"geoid": dict(project["metadata"]["geoid"])}
+           if (project.get("metadata") or {}).get("geoid") and set(extra_kinds) & {"leveling", "gnss3d"} else {}),
         "stochastic_model": {"kind": "diagonal", "sigma0": 1.0, "groups": []},
         "engine": {
             "name": "ctrlnet.adjustment",

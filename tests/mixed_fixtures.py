@@ -108,20 +108,56 @@ def hyb_zeta(e: float, n: float) -> float:
     return HYB_ZETA[0] + HYB_ZETA[1] * (e - e0) / 1000.0 + HYB_ZETA[2] * (n - n0) / 1000.0
 
 
-def hyb_ecef(name: str):
+def hyb_ecef(name: str, zeta_fn=None):
     from ctrlnet.gnss import geodetic_to_ecef
     from ctrlnet.tmcrs import tm_inverse, tm_params
     e, n, h_n = HYB_TRUTH[name]
     lat, lon = tm_inverse(e, n, tm_params(HYB_CRS))
-    return geodetic_to_ecef(lat, lon, h_n + hyb_zeta(e, n))
+    return geodetic_to_ecef(lat, lon, h_n + (zeta_fn or hyb_zeta)(e, n))
 
 
-def hybrid_synthetic(seed=None, blunder=None):
+def hyb_geoid_grid(offset: float = 0.0):
+    """Synthetic 1'-grid over the hybrid network (not a plane: 4 mm/km² curvature + a ripple), as GeoidGrid.
+    ``offset`` is added to the stored values (for zeta='grid_offset')."""
+    import numpy as np
+    from ctrlnet.geoidgrid import GeoidGrid
+    from ctrlnet.tmcrs import tm_inverse, tm_params
+    tm = tm_params(HYB_CRS)
+    lat_c, lon_c = tm_inverse(501900.0, 3378400.0, tm)
+    d = 1.0 / 60.0
+    lat0, lon0 = round(lat_c / d) * d - 6 * d, round(lon_c / d) * d - 6 * d
+    lats, lons = lat0 + d * np.arange(13), lon0 + d * np.arange(13)
+    y, x = np.meshgrid((lats - lat_c) * 111.0, (lons - lon_c) * 96.0, indexing="ij")  # km
+    vals = -8.0 + 0.02 * x - 0.015 * y + 0.004 * (x * x + 0.5 * y * y) + 0.01 * np.sin(x) * np.cos(0.7 * y)
+    return GeoidGrid(float(lat0), float(lon0), d, d, vals + offset, name="synthetic_hyb_grid", source_format="test")
+
+
+def hyb_plane_grid():
+    """1'-grid whose nodes carry the plane :func:`hyb_zeta` (via TM forward), i.e. the true zeta of the default
+    synthetic network as a grid file (for the browser e2e of zeta='grid')."""
+    import numpy as np
+    from ctrlnet.tmcrs import tm_forward, tm_params
+    g, tm = hyb_geoid_grid(), tm_params(HYB_CRS)
+    vals = np.array([[hyb_zeta(*tm_forward(g.lat0 + i * g.dlat, g.lon0 + j * g.dlon, tm)) for j in range(g.nlon)]
+                     for i in range(g.nlat)])
+    g.values, g.name = vals, "synthetic_plane_grid"
+    return g
+
+
+def hyb_grid_zeta_fn(grid=None):
+    """zeta(E, N) = bilinear value of :func:`hyb_geoid_grid` (truth for the grid models)."""
+    from ctrlnet.tmcrs import tm_inverse, tm_params
+    g, tm = grid or hyb_geoid_grid(), tm_params(HYB_CRS)
+    return lambda e, n: g.undulation(*tm_inverse(e, n, tm))
+
+
+def hybrid_synthetic(seed=None, blunder=None, zeta_fn=None):
     """Points and observation rows (adjust_hybrid format) of the synthetic network.
 
     P1 fixed in 3-D; P2, P3 levelling benchmarks (fixed_h); P4..P6 free.  GNSS: P1-P2, P1-P3, P2-P5,
     P3-P4, P4-P5, P3-P5, P2-P3; levelling loop P2-P3-P4-P6-P5-P2 + P3-P5; grid distances P4-P6,
     P6-P5, P3-P6, P1-P4; angles at P6 and P4.  ``blunder``: (obs id, offset in the obs unit, m or rad).
+    ``zeta_fn(E, N)``: true height anomaly (default: the plane :func:`hyb_zeta`).
     """
     import numpy as np
     from math import atan2, hypot, pi, sqrt
@@ -136,16 +172,16 @@ def hybrid_synthetic(seed=None, blunder=None):
     for name, (e, n, h_n) in T.items():
         p = {"name": name, "E": e + (0 if name == "P1" else noise(0.5)), "N": n + (0 if name == "P1" else noise(0.5))}
         if name == "P1":
-            p.update(fixed_3d=True, ecef=[float(v) for v in hyb_ecef(name)])
+            p.update(fixed_3d=True, ecef=[float(v) for v in hyb_ecef(name, zeta_fn)])
         if name in ("P2", "P3"):
             p.update(fixed_h=True, H=h_n)
         if name in ("P2", "P3", "P4", "P5"):
-            approx = hyb_ecef(name)
+            approx = hyb_ecef(name, zeta_fn)
             p.setdefault("ecef", [round(float(v), 0) for v in approx])  # 1 m approximations
         pts.append(p)
     rows = []
     for a, b in [("P1", "P2"), ("P1", "P3"), ("P2", "P5"), ("P3", "P4"), ("P4", "P5"), ("P3", "P5"), ("P2", "P3")]:
-        d = hyb_ecef(b) - hyb_ecef(a)
+        d = hyb_ecef(b, zeta_fn) - hyb_ecef(a, zeta_fn)
         sh, sv = s["gnss_h_mm"] / 1000.0, s["gnss_v_mm"] / 1000.0
         cov = [sh * sh, 0.0, 0.0, sh * sh, 0.0, sv * sv]  # diagonal in XYZ (simple synthetic model)
         sig = [sh, sh, sv]
@@ -180,10 +216,10 @@ def hybrid_synthetic(seed=None, blunder=None):
     return pts, rows
 
 
-def hybrid_files(seed=7, blunder=None):
+def hybrid_files(seed=7, blunder=None, zeta_fn=None):
     """Points CSV + observations JSON of :func:`hybrid_synthetic` for ``create_project`` (CRS EPSG:32650)."""
     import json as _json
-    pts, rows = hybrid_synthetic(seed=seed, blunder=blunder)
+    pts, rows = hybrid_synthetic(seed=seed, blunder=blunder, zeta_fn=zeta_fn)
     lines = ["name,E,N,H,fixed_h,ecef_x,ecef_y,ecef_z,fixed_3d"]
     for p in pts:
         ecef = p.get("ecef") or ["", "", ""]
@@ -192,8 +228,8 @@ def hybrid_files(seed=7, blunder=None):
     return "\n".join(lines) + "\n", _json.dumps({"observations": rows})
 
 
-def build_hybrid(db, seed=7, blunder=None, overwrite=True):
+def build_hybrid(db, seed=7, blunder=None, overwrite=True, zeta_fn=None):
     from ctrlnet.fieldio import create_project
-    p, o = hybrid_files(seed=seed, blunder=blunder)
+    p, o = hybrid_files(seed=seed, blunder=blunder, zeta_fn=zeta_fn)
     return create_project(db, p, observations_text=o, observations_format="json",
                           name="联合平差合成网（UTM 50N，合成数据）", crs=HYB_CRS, overwrite=overwrite)

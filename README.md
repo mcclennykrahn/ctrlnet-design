@@ -82,8 +82,8 @@ ctrlnet package --help                                     # 工程包导出 / �
 
 - 内部单位：长度 m，角度 rad；显示时距离和高差用 mm，角度用角秒。残差 = 观测值 − 平差值，
   验后中误差乘以 σ̂0。
-- 联合平差的平面观测必须先归算到格网；ζ 只支持 none / given / constant / plane 四种模型，
-  不支持大地水准面格网；只做 Baarda w 检验，不做稳健估计。联合设计精度（先验 σ、r_i、MDB）：`ctrlnet adjust --model hybrid`（不加 --measured）或面板「联合设计精度」。
+- 联合平差的平面观测必须先归算到格网；ζ 模型有 none / given / constant / plane，以及导入的
+  大地水准面/高程异常格网 grid / grid_offset（`ctrlnet geoid import`，GTX / ISG 2.0 / ESRI ASCII / GeoTIFF，双线性内插）；只做 Baarda w 检验，不做稳健估计。联合设计精度（先验 σ、r_i、MDB）：`ctrlnet adjust --model hybrid`（不加 --measured）或面板「联合设计精度」。
 - 水准测段串联时，粗差无法定位到具体是哪一段，报告会把这种情况列出来。
 - 网页只服务本机，没有多用户权限。Esri 影像底图用于商业部署时，需要自己的 ArcGIS 许可。
 - 原论文的复现页面（`/thesis`）作为可选模块保留，见参考手册。
