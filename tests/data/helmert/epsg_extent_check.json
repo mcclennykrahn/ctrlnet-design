@@ -1,0 +1,106 @@
+{
+ "per_extent": {
+  "1036": {
+   "name": "Australia - onshore and EEZ",
+   "inside_ref": 2486,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "1262": {
+   "name": "World",
+   "inside_ref": 4000,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "1264": {
+   "name": "UK - Great Britain onshore and nearshore; Isle of Man",
+   "inside_ref": 1185,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "1275": {
+   "name": "Netherlands - onshore",
+   "inside_ref": 1296,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "1286": {
+   "name": "Europe - Liechtenstein and Switzerland",
+   "inside_ref": 1203,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "1323": {
+   "name": "USA - CONUS - onshore",
+   "inside_ref": 2222,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "1347": {
+   "name": "Belgium - onshore",
+   "inside_ref": 1075,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "2326": {
+   "name": "Germany - West Germany all states",
+   "inside_ref": 1667,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "2342": {
+   "name": "Europe - common offshore",
+   "inside_ref": 1340,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "2420": {
+   "name": "Europe - west (DMA ED50 mean)",
+   "inside_ref": 1255,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "2423": {
+   "name": "Europe - FSU onshore",
+   "inside_ref": 844,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "3237": {
+   "name": "Denmark - onshore",
+   "inside_ref": 1008,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "3266": {
+   "name": "South Korea - onshore",
+   "inside_ref": 1080,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "3327": {
+   "name": "Venezuela - onshore",
+   "inside_ref": 1641,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "3466": {
+   "name": "China - Ordos basin",
+   "inside_ref": 2424,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  },
+  "4177": {
+   "name": "Australia - GDA",
+   "inside_ref": 1609,
+   "mismatches": 0,
+   "max_boundary_distance_m": 0.0
+  }
+ },
+ "n_per_extent": 4000,
+ "seed": 20261201,
+ "sampling": "uniform in the polygon's lon/lat range widened by 0.5 degree",
+ "total": 64000,
+ "mismatches": 0,
+ "max_boundary_distance_m": 0.0
+}

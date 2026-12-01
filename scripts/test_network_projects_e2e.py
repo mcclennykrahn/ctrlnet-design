@@ -132,6 +132,101 @@ def run_reduction(browser, temp):
         server.wait(timeout=20)
 
 
+def run_gridshift(browser, temp):
+    """NTv2 grid shift in the panel: DHDN / 3-degree GK zone 3 project, BETA2007.gsb (AdV) uploaded, preview to
+    ETRS89 / UTM 32N; the inverse without a target CRS must warn about the ellipsoid."""
+    from math import cos, hypot, radians
+    import numpy as np
+    from ctrlnet.gridshift import read_grid
+    from ctrlnet.helmert import geodetic_to_geocentric
+    from ctrlnet.store import save_project
+    from ctrlnet.tmcrs import tm_forward, tm_inverse, tm_params
+
+    work = Path(temp) / 'gridshift'
+    work.mkdir()
+    tm = tm_params('EPSG:31467')
+    pts, ecef = [], {}
+    for name, lat, lon, H in (('A', 50.10, 8.60, 110.0), ('B', 50.16, 8.72, 150.0), ('C', 50.05, 8.80, 95.0)):
+        e, n = tm_forward(lat, lon, tm)
+        pts.append({'name': name, 'E': e, 'N': n, 'fixed': name == 'A', 'elevation_m': H, 'metadata': {'zeta_m': 47.5}})
+        ecef[name] = geodetic_to_geocentric(lat, lon, H + 47.5, 'BESSEL')
+    d = ecef['B'] - ecef['A']
+    obs = [{'kind': 'gnss3d', 'id': 'AB', 'from': 'A', 'to': 'B', 'dX': d[0], 'dY': d[1], 'dZ': d[2],
+            'cov': (np.eye(3) * 1e-6).tolist()},
+           {'kind': 'distance', 'id': 'BC', 'from': 'B', 'to': 'C', 'value_m': 1000.0}]
+    db = work / 'dhdn.sqlite'
+    save_project(db, {'name': 'DHDN 格网转换', 'crs': 'EPSG:31467', 'points': pts, 'observations': obs})
+    gsb = out / 'BETA2007.gsb'
+    shutil.copy(ROOT / 'tests' / 'data' / 'gridshift' / 'BETA2007.gsb', gsb)
+    env = dict(os.environ, CTRLNET_DB=str(db), CTRLNET_THESIS_DB=str(work / 'eng.sqlite'),
+               PYTHONPATH=str(ROOT / 'src') + os.pathsep + os.environ.get('PYTHONPATH', ''))
+    port = _free_port()
+    base = f'http://127.0.0.1:{port}'
+    server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:app', '--host', '127.0.0.1',
+                               '--port', str(port), '--log-level', 'error'], env=env)
+    try:
+        _wait_server(base + '/api/health')
+        page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+        errors = []
+        page.on('pageerror', lambda err: errors.append(str(err)))
+        page.goto(base + '/', wait_until='networkidle')
+        page.wait_for_function('window.ctrlnetReady')
+        page.locator('#measured-panel').scroll_into_view_if_needed()
+        page.locator('#gridshift-import summary').click()
+        page.wait_for_function('window.ctrlnetGridshift !== undefined')
+        assert page.inner_text('#gridshift-status') == '未导入水平格网'
+        assert page.is_disabled('#gridshift-preview-run')
+        page.evaluate('window.ctrlnetGridshift = undefined')
+        page.set_input_files('#gridshift-file', str(gsb))
+        page.click('#gridshift-import-run')
+        page.wait_for_function('window.ctrlnetGridshift && (window.ctrlnetGridshift.grid || window.ctrlnetGridshift.error)')
+        st = page.evaluate('window.ctrlnetGridshift')
+        assert st.get('grid'), st
+        status = page.inner_text('#gridshift-status')
+        assert '工程点 3/3 在格网内' in status and 'DHDN90 3 点' in status and 'DHDN90 → ETRS89' in status, status
+        page.fill('#gridshift-target-crs', 'EPSG:25832')
+        page.evaluate('window.ctrlnetGridshiftPreview = null')
+        page.click('#gridshift-preview-run')
+        page.wait_for_function('window.ctrlnetGridshiftPreview')
+        pv = page.evaluate('window.ctrlnetGridshiftPreview')
+        assert not pv.get('error') and pv['warnings'] == [] and len(pv['rows']) == 3, pv
+        rows = page.eval_on_selector_all('#gridshift-rows tr', 'els => els.map(e => [...e.children].map(c => c.textContent))')
+        assert len(rows) == 3 and rows[0][1] == 'DHDN90', rows
+        # same point through the library in-process (the library itself is checked against PROJ in pytest)
+        gs = read_grid(gsb)
+        lat, lon = tm_inverse(pts[0]['E'], pts[0]['N'], tm)
+        la, lo = gs.apply(lat, lon)
+        e_ref, n_ref = tm_forward(la, lo, tm_params('EPSG:25832'))
+        r0 = next(r for r in pv['rows'] if r['name'] == 'A')
+        assert abs(r0['E_new'] - e_ref) < 1e-6 and abs(r0['N_new'] - n_ref) < 1e-6
+        # rough check of the ground shift with 1" of latitude ~ 30.9 m (the exact value uses the Bessel radii)
+        dshift = hypot(r0['dlat_arcsec'] * 30.9, r0['dlon_arcsec'] * 30.9 * cos(radians(lat)))
+        assert abs(r0['shift_m'] - dshift) < 0.01 * dshift and pv['max_horizontal_shift_m'] < 1000, (r0, dshift)
+        assert rows[0][3] == f"{r0['shift_m']:.3f}", rows[0]
+        pstatus = page.inner_text('#gridshift-status')
+        assert pstatus.startswith('正算预览：3 点，EPSG:31467 → EPSG:25832，最大格网位移（地面）') and 'GNSS 基线 1 条' in pstatus, pstatus
+        page.locator('#gridshift-import').screenshot(path=str(out / 'gridshift-panel.png'))
+        # inverse without target CRS: the header says the 'to' side is GRS80, the project is Bessel -> warning
+        page.check('#gridshift-inverse')
+        page.fill('#gridshift-target-crs', '')
+        page.evaluate('window.ctrlnetGridshiftPreview = null')
+        page.click('#gridshift-preview-run')
+        page.wait_for_function('window.ctrlnetGridshiftPreview')
+        inv = page.evaluate('window.ctrlnetGridshiftPreview')
+        assert inv['record']['direction'] == 'inverse' and any('格网文件头' in w for w in inv['warnings']), inv['warnings']
+        page.locator('#gridshift-status').screenshot(path=str(out / 'gridshift-inverse-warning.png'))
+        assert not errors, errors
+        page.close()
+        return {'status': status, 'preview_status': pstatus, 'preview_max_shift_m': pv['max_horizontal_shift_m'],
+                'A': {'dlat_arcsec': r0['dlat_arcsec'], 'dlon_arcsec': r0['dlon_arcsec'], 'E_new': r0['E_new'],
+                      'N_new': r0['N_new'], 'shift_m': r0['shift_m'], 'rough_shift_m': dshift},
+                'gnss3d_baselines': pv['record']['gnss3d_baselines'], 'inverse_warnings': inv['warnings'],
+                'page_errors': errors}
+    finally:
+        server.terminate()
+        server.wait(timeout=20)
+
+
 def run_helmert_panel(page):
     """Helmert block: seeded common points (CF parameters, 3 mm noise) -> estimate -> preview on the project."""
     import numpy as np
@@ -202,7 +297,7 @@ def run_helmert_panel(page):
     assert lib_count == 17, lib_count
     page.select_option('#helmert-library', '15918')
     lib_info = page.inner_text('#helmert-library-info')
-    assert 'Ordos' in lib_info and 'EPSG Dataset v12.029' in lib_info, lib_info
+    assert 'Ordos' in lib_info and 'EPSG Dataset v12.029' in lib_info and '按 EPSG 区域多边形 3466 判断' in lib_info, lib_info
     assert page.is_hidden('#helmert-library-epoch-label')
     page.evaluate('window.ctrlnetHelmertPreview = null')
     page.click('#helmert-library-apply')
@@ -442,6 +537,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             server.terminate()
             server.wait(timeout=20)
     summary['reduction'] = run_reduction(browser, temp)
+    summary['gridshift'] = run_gridshift(browser, temp)
     browser.close()
 
 (out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=float), encoding='utf-8')

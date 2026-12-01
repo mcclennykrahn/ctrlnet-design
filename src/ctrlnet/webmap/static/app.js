@@ -1274,9 +1274,87 @@
     refresh();
   }
 
+  function setupGridshift() {
+    const status = document.getElementById("gridshift-status");
+    if (!status) return;
+    const f = (v, d) => (v === null || v === undefined || !Number.isFinite(Number(v))) ? "—" : Number(v).toFixed(d);
+    const previewBtn = document.getElementById("gridshift-preview-run");
+    function show(data) {
+      window.ctrlnetGridshift = data;
+      previewBtn.disabled = !data.grid;
+      if (!data.grid) { status.textContent = "未导入水平格网"; return; }
+      const g = data.grid, pts = data.points || [], ok = pts.filter(p => !p.error);
+      const used = {};
+      ok.forEach(p => { used[p.subgrid] = (used[p.subgrid] || 0) + 1; });
+      status.textContent = "格网 " + (g.name || "—") + "（" + g.format + "）：" + g.subgrid_count + " 个子格网（顶层 " + g.top_level +
+        "，最大嵌套 " + g.max_depth + "），" + g.nodes + " 节点；范围 " + f(g.lat_min, 3) + "…" + f(g.lat_max, 3) + "°, " +
+        f(g.lon_min, 3) + "…" + f(g.lon_max, 3) + "°" +
+        (g.meta && (g.meta.system_from || g.meta.system_to) ? "\n" + (g.meta.system_from || "?") + " → " + (g.meta.system_to || "?") : "") +
+        (g.meta && g.meta.TIFFTAG_IMAGEDESCRIPTION ? "\n" + g.meta.TIFFTAG_IMAGEDESCRIPTION : "") +
+        "\n工程点 " + ok.length + "/" + pts.length + " 在格网内；所用子格网：" + Object.entries(used).map(([k, v]) => k + " " + v + " 点").join("，") +
+        (data.imported_from ? "\n来源文件 " + data.imported_from.file : "");
+    }
+    async function refresh() {
+      try { show(await getJSON("/api/gridshift")); } catch (err) { status.textContent = "读取水平格网失败：" + err.message; }
+    }
+    function toBase64(buf) {
+      const bytes = new Uint8Array(buf); let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(bin);
+    }
+    document.getElementById("gridshift-import-run").addEventListener("click", async () => {
+      const file = document.getElementById("gridshift-file").files[0];
+      if (!file) { status.textContent = "请选择格网文件"; return; }
+      status.textContent = "正在导入 " + file.name + "…";
+      try {
+        const resp = await fetch("/api/gridshift", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({filename: file.name, format: document.getElementById("gridshift-format").value,
+            margin_deg: Number(document.getElementById("gridshift-margin").value || 0.1), data_b64: toBase64(await file.arrayBuffer())})});
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || resp.statusText);
+        show(data);
+      } catch (err) { status.textContent = "导入失败：" + err.message; window.ctrlnetGridshift = {error: err.message}; }
+    });
+    document.getElementById("gridshift-clear").addEventListener("click", async () => {
+      try {
+        const resp = await fetch("/api/gridshift", {method: "DELETE"});
+        show(await resp.json());
+        document.getElementById("gridshift-table").hidden = true;
+      } catch (err) { status.textContent = "清除失败：" + err.message; }
+    });
+    previewBtn.addEventListener("click", async () => {
+      previewBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/gridshift/preview", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({inverse: document.getElementById("gridshift-inverse").checked,
+            target_crs: document.getElementById("gridshift-target-crs").value.trim() || null})});
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || resp.statusText);
+        const body = document.getElementById("gridshift-rows"); body.textContent = "";
+        data.rows.forEach(r => {
+          const tr = document.createElement("tr");
+          [r.name, r.subgrid, f(r.dlat_arcsec, 4) + " / " + f(r.dlon_arcsec, 4), f(r.shift_m, 3), f(r.dE_m, 3) + " / " + f(r.dN_m, 3)].forEach(t => {
+            const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+          body.append(tr);
+        });
+        document.getElementById("gridshift-table").hidden = false;
+        const rec = data.record;
+        status.textContent = (rec.direction === "inverse" ? "反算" : "正算") + "预览：" + data.rows.length + " 点，" + rec.source_crs + " → " +
+          rec.target_crs + "，最大格网位移（地面）" + f(data.max_horizontal_shift_m, 3) + " m（未写入工程；高程不变）" +
+          (rec.gnss3d_baselines ? "，GNSS 基线 " + rec.gnss3d_baselines + " 条" : "") +
+          (data.warnings.length ? "\n⚠ " + data.warnings.join("\n⚠ ") : "");
+        window.ctrlnetGridshiftPreview = data;
+      } catch (err) {
+        status.textContent = "预览失败：" + err.message; window.ctrlnetGridshiftPreview = {error: err.message};
+      } finally { previewBtn.disabled = false; }
+    });
+    refresh();
+  }
+
   function setupMeasured() {
     setupHybridDesign();
     setupGeoid();
+    setupGridshift();
     const run = document.getElementById("measured-run");
     ["measured-model", "measured-zeta"].forEach(id => {
       const el = document.getElementById(id);
@@ -1579,7 +1657,8 @@
         libBtn.disabled = !e;
         document.getElementById("helmert-library-epoch-label").hidden = !(e && e.time_dependent);
         libInfo.textContent = e ? e.method + "；" + e.source_crs + " → " + e.target_crs + "；精度 " + (e.accuracy_m ?? "—") +
-          " m；适用区域：" + e.area_of_use + (e.time_dependent ? "；时间相关（参考历元 " + e.epoch + "，需填坐标历元）" : "") +
+          " m；适用区域：" + e.area_of_use + (e.area_check === "polygon" ? "（按 EPSG 区域多边形 " + e.extent_code + " 判断）" : "（按范围框判断）") +
+          (e.time_dependent ? "；时间相关（参考历元 " + e.epoch + "，需填坐标历元）" : "") +
           "；来源：" + libSel.dataset.provenance : "";
       });
       libBtn.addEventListener("click", async () => {

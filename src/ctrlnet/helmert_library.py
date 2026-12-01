@@ -54,7 +54,24 @@ class LibraryEntry:
         y = self.helmert.reverse(x, method=method, epoch=epoch) if reverse else self.helmert.apply(x, epoch=epoch)
         return tuple(float(v) for v in geocentric_to_geodetic(y, self.ellipsoid(dst)))
 
+    def extent_polygon(self):
+        """The EPSG area-of-use polygon (:mod:`ctrlnet.epsg_extents`), or None when it is not available."""
+        from .epsg_extents import extent_polygon
+        code = self.data["area_of_use"].get("extent_code")
+        return None if code is None else extent_polygon(int(code))
+
+    def area_check(self, lat: float, lon: float) -> Dict[str, Any]:
+        """Inside the area of use? Uses the EPSG extent polygon when available, else the bounding box."""
+        poly = self.extent_polygon()
+        if poly is not None:
+            return {"inside": poly.contains(lat, lon), "method": "polygon", "extent_code": poly.code}
+        return {"inside": self.in_bbox(lat, lon), "method": "bbox", "extent_code": self.data["area_of_use"].get("extent_code")}
+
     def contains(self, lat: float, lon: float) -> bool:
+        """Is (lat, lon) inside the EPSG area of use (polygon; bounding box if no polygon is available)?"""
+        return bool(self.area_check(lat, lon)["inside"])
+
+    def in_bbox(self, lat: float, lon: float) -> bool:
         """Is (lat, lon) inside the EPSG area-of-use bounding box (west > east: crosses the antimeridian)?"""
         a = self.data["area_of_use"]
         if not a["south"] <= lat <= a["north"]:
@@ -69,6 +86,8 @@ class LibraryEntry:
         return {"code": self.code, "epsg": f"EPSG:{self.code}", "name": self.name, "method": d["method"],
                 "method_code": d["method_code"], "model": d["model"], "convention": d["convention"],
                 "accuracy_m": d.get("accuracy_m"), "area_of_use": d["area_of_use"]["name"],
+                "extent_code": d["area_of_use"].get("extent_code"),
+                "area_check": "polygon" if self.extent_polygon() is not None else "bbox",
                 "bbox": [d["area_of_use"][k] for k in ("south", "north", "west", "east")],
                 "source_crs": f"EPSG:{d['source_crs']['code']} {d['source_crs']['name']}",
                 "target_crs": f"EPSG:{d['target_crs']['code']} {d['target_crs']['name']}",

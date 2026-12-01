@@ -51,6 +51,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 2420,
     "name": "Europe - west (DMA ED50 mean)",
     "south": 34.88,
     "north": 71.24,
@@ -101,6 +102,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 1323,
     "name": "USA - CONUS - onshore",
     "south": 24.41,
     "north": 49.38,
@@ -151,6 +153,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 3266,
     "name": "South Korea - onshore",
     "south": 33.14,
     "north": 38.64,
@@ -201,6 +204,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 3466,
     "name": "China - Ordos basin",
     "south": 35.0,
     "north": 39.0,
@@ -251,6 +255,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 2342,
     "name": "Europe - common offshore",
     "south": 47.42,
     "north": 63.89,
@@ -301,6 +306,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 3237,
     "name": "Denmark - onshore",
     "south": 54.5,
     "north": 57.81,
@@ -351,6 +357,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 1264,
     "name": "UK - Great Britain onshore and nearshore; Isle of Man",
     "south": 49.79,
     "north": 60.94,
@@ -401,6 +408,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 2326,
     "name": "Germany - West Germany all states",
     "south": 47.27,
     "north": 55.09,
@@ -451,6 +459,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 1275,
     "name": "Netherlands - onshore",
     "south": 50.75,
     "north": 53.7,
@@ -501,6 +510,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 1286,
     "name": "Europe - Liechtenstein and Switzerland",
     "south": 45.81,
     "north": 47.81,
@@ -551,6 +561,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 1347,
     "name": "Belgium - onshore",
     "south": 49.5,
     "north": 51.51,
@@ -601,6 +612,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 2423,
     "name": "Europe - FSU onshore",
     "south": 35.14,
     "north": 81.91,
@@ -651,6 +663,7 @@
     }
    },
    "area_of_use": {
+    "extent_code": 4177,
     "name": "Australia - GDA",
     "south": -60.55,
     "north": -8.47,
@@ -711,6 +724,7 @@
    ],
    "epoch": 1994.0,
    "area_of_use": {
+    "extent_code": 1036,
     "name": "Australia - onshore and EEZ",
     "south": -47.2,
     "north": -8.88,
@@ -771,6 +785,7 @@
    ],
    "epoch": 2010.0,
    "area_of_use": {
+    "extent_code": 1262,
     "name": "World",
     "south": -90.0,
     "north": 90.0,
@@ -831,6 +846,7 @@
    ],
    "epoch": 2020.0,
    "area_of_use": {
+    "extent_code": 4177,
     "name": "Australia - GDA",
     "south": -60.55,
     "north": -8.47,
@@ -886,6 +902,7 @@
     974809.81
    ],
    "area_of_use": {
+    "extent_code": 3327,
     "name": "Venezuela - onshore",
     "south": 0.64,
     "north": 12.25,

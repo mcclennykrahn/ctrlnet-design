@@ -278,7 +278,7 @@ def geoid_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -294,6 +294,9 @@ def main(argv=None):
         return adjust_main(argv[1:])
     if args.command == "geoid":
         return geoid_main(argv[1:])
+    if args.command == "gridshift":
+        from .gridshift_cli import main as run
+        return run(argv[1:])
     if args.command == "import":
         return import_main(argv[1:])
     if args.command == "new":

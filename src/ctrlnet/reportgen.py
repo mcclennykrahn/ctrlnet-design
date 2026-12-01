@@ -926,10 +926,22 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     if transforms:
         lines.append("### 1.1 坐标基准转换记录")
         lines.append("")
-        lines.append("本工程坐标由 `ctrlnet helmert project` 经 Helmert / 坐标基准转换得到（参数按 EPSG/IOGP GN7-2 定义）：")
+        lines.append("本工程坐标经坐标基准转换得到（Helmert 参数按 EPSG/IOGP GN7-2 定义；格网改正按 PROJ hgridshift 算法）：")
         lines.append("")
         rows = []
         for rec in transforms:
+            if rec.get("kind") == "grid_shift":
+                g = rec.get("grid") or {}
+                used = "、".join(f"{k} {v} 点" for k, v in (g.get("subgrids_used") or {}).items()) or "—"
+                systems = f"{g.get('system_from') or '?'} → {g.get('system_to') or '?'}" if (g.get("system_from") or g.get("system_to")) else ""
+                rows.append([str(rec.get("at") or "—"),
+                             f"水平格网改正 {g.get('name') or '—'}（{'NTv2' if g.get('format') == 'ntv2' else 'GeoTIFF'}，"
+                             f"文件 {g.get('file') or '—'}，SHA-256 {str(g.get('sha256') or '')[:12]}…）",
+                             f"所用子格网：{used}" + (f"；{systems}" if systems else "") + "；高程不变",
+                             "正算" if rec.get("direction") == "forward" else "反算（迭代）",
+                             f"{rec.get('source_crs') or '—'} → {rec.get('target_crs') or '—'}",
+                             f"{rec.get('points')} 点 / {rec.get('gnss3d_baselines')} 条 GNSS 基线"])
+                continue
             h = rec.get("helmert") or {}
             par = (f"tX {_fmt(h.get('tx'), 4)} / tY {_fmt(h.get('ty'), 4)} / tZ {_fmt(h.get('tz'), 4)} m；"
                    f"rX {_fmt(h.get('rx'), 5)} / rY {_fmt(h.get('ry'), 5)} / rZ {_fmt(h.get('rz'), 5)}″；dS {_fmt(h.get('ds'), 5)} ppm")

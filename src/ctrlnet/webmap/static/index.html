@@ -102,6 +102,21 @@
         </div>
         <pre class="measured-status" id="geoid-status" style="white-space:pre-wrap;word-break:break-all">读取中…</pre>
       </details>
+      <details class="measured-import" id="gridshift-import">
+        <summary>水平格网改正（NTv2 .gsb / GeoTIFF，含子格网）</summary>
+        <div class="measured-controls">
+          <input id="gridshift-file" type="file" accept=".gsb,.tif,.tiff" aria-label="水平格网文件">
+          <label>格式 <select id="gridshift-format"><option value="auto">自动识别</option><option value="ntv2">NTv2</option><option value="gtiff">GeoTIFF</option></select></label>
+          <label>边距 <input id="gridshift-margin" type="number" min="0" max="5" step="0.05" value="0.1" style="width:4.5em" title="裁剪时在工程点范围外保留的经纬度边距（度）">°</label>
+          <button id="gridshift-import-run" class="btn" type="button">导入格网</button>
+          <button id="gridshift-clear" class="btn btn-secondary" type="button">清除</button>
+          <label><input id="gridshift-inverse" type="checkbox"> 反算（目标 → 源）</label>
+          <label>目标 CRS <input id="gridshift-target-crs" type="text" placeholder="如 EPSG:25832" style="width:8em" aria-label="目标 CRS"></label>
+          <button id="gridshift-preview-run" class="btn" type="button" disabled>预览转换（不写入）</button>
+        </div>
+        <pre class="measured-status" id="gridshift-status" style="white-space:pre-wrap;word-break:break-all">读取中…</pre>
+        <div class="measured-table-wrap" id="gridshift-table" hidden><table class="measured-table"><thead><tr><th>点</th><th>子格网</th><th>Δφ / Δλ (″)</th><th>格网位移 (m)</th><th>ΔE / ΔN (m)</th></tr></thead><tbody id="gridshift-rows"></tbody></table></div>
+      </details>
       <details class="measured-import" id="measured-import">
         <summary>导入外业观测（CSV / JSON / Leica GSI）</summary>
         <div class="measured-controls">

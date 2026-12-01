@@ -583,6 +583,80 @@ def create_app(
         store.reload()
         return JSONResponse(_geoid_state(), headers={"Cache-Control": "no-store"})
 
+    def _gridshift_state() -> Dict[str, Any]:
+        from ..gridshift import GridShiftError, _point_latlon, project_grid
+        from ..store import load_project
+        from ..tmcrs import tm_params
+        project = load_project(store.project_path)
+        grid = project_grid(store.project_path)
+        if grid is None:
+            return {"grid": None, "points": []}
+        tm = tm_params(project.get("crs"))
+        pts = []
+        for p in project.get("points") or []:
+            ll = _point_latlon(p, tm)
+            if ll is None:
+                continue
+            try:
+                d = grid.apply_detail(ll[0], ll[1])
+                pts.append({"name": str(p["name"]), "lat": ll[0], "lon": ll[1], "subgrid": d["subgrid"],
+                            "dlat_arcsec": d["dlat_arcsec"], "dlon_arcsec": d["dlon_arcsec"]})
+            except GridShiftError as exc:
+                pts.append({"name": str(p["name"]), "lat": ll[0], "lon": ll[1], "error": str(exc)})
+        rec = (project.get("metadata") or {}).get("horizontal_grid") or {}
+        return {"grid": grid.describe(), "imported_from": rec.get("imported_from"), "points": pts}
+
+    @app.get("/api/gridshift", summary="工程中导入的水平格网（NTv2 / GeoTIFF）及各点改正量")
+    def gridshift_info() -> JSONResponse:
+        return JSONResponse(_gridshift_state(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/gridshift", summary="导入水平格网（NTv2 .gsb / GeoTIFF 水平偏移，含子格网），裁剪到工程范围后保存")
+    def gridshift_import(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        import base64
+        import binascii
+        import tempfile
+        from ..gridshift import FORMATS, GridShiftError, import_project_grid
+        data = payload.get("data_b64")
+        if not isinstance(data, str) or not data:
+            raise HTTPException(status_code=422, detail="缺少格网文件内容 data_b64")
+        if len(data) > 90_000_000:
+            raise HTTPException(status_code=413, detail="格网文件过大（上限约 64 MB）")
+        fmt = str(payload.get("format") or "auto").lower()
+        if fmt != "auto" and fmt not in FORMATS:
+            raise HTTPException(status_code=422, detail=f"未知格网格式 {fmt!r}")
+        name = Path(str(payload.get("filename") or "grid")).name or "grid"
+        try:
+            raw = base64.b64decode(data, validate=True)
+            margin = float(payload.get("margin_deg", 0.1))
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"参数无法解析：{exc}") from exc
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_bytes(raw)
+            try:
+                import_project_grid(store.project_path, path, fmt=fmt, margin_deg=margin)
+            except GridShiftError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        store.reload()
+        return JSONResponse(_gridshift_state(), headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/gridshift", summary="清除工程中的水平格网")
+    def gridshift_clear() -> JSONResponse:
+        from ..gridshift import clear_project_grid
+        clear_project_grid(store.project_path)
+        store.reload()
+        return JSONResponse({"grid": None, "points": []}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/gridshift/preview", summary="用工程中的水平格网转换本工程（只预览，不写入）")
+    def gridshift_preview(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..gridshift import GridShiftError, transform_project_grid
+        try:
+            summary = transform_project_grid(store.project_path, inverse=bool(payload.get("inverse", False)),
+                                             target_crs=payload.get("target_crs") or None, dry_run=True)
+        except GridShiftError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+
     @app.delete("/api/geoid", summary="清除工程中的高程异常格网")
     def geoid_clear() -> JSONResponse:
         from ..geoidgrid import clear_project_geoid

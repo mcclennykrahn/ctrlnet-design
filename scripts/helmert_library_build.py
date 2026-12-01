@@ -7,17 +7,26 @@ hand.  For every entry, PROJ itself (``urn:ogc:def:coordinateOperation:EPSG::<co
 the area of use; the results go to ``tests/data/helmert/library_proj_reference.json``, which
 ``tests/test_helmert_library.py`` compares against :mod:`ctrlnet.helmert_library`.
 
+The area-of-use *polygons* are not in proj.db (its ``extent`` table only has bounding boxes). They are fetched from
+the EPSG registry API (``https://apps.epsg.org/api/v1/Extent/<code>/polygon``), checked against the proj.db bounding
+box, quantised to 1e-5 degree, delta-encoded and zlib-compressed into ``src/ctrlnet/epsg_extent_polygons.json``.
+
 Run with any Python that has pyproj (pyproj is *not* a ctrlnet dependency)::
 
-    python scripts/helmert_library_build.py
+    python scripts/helmert_library_build.py [--polygon-cache DIR]
 """
+import argparse
+import base64
 import json
 import os
+import urllib.request
+import zlib
 import sqlite3
 import sys
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pyproj
 from pyproj import Transformer
 
@@ -41,7 +50,45 @@ METHOD = {   # EPSG method code -> (model, convention, time_dependent, molodensk
 }
 
 
+POLY_Q = 1e-5     # degrees per quantisation step
+API = "https://apps.epsg.org/api/v1/Extent/{code}/{what}"
+
+
+def _fetch(code, what, cache):
+    path = Path(cache) / f"{'poly' if what == 'polygon' else 'meta'}_{code}.json" if cache else None
+    if path is not None and path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    req = urllib.request.Request(API.format(code=code, what=what), headers={"User-Agent": "ctrlnet-build/0.8"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        data = r.read()
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return json.loads(data)
+
+
+def _encode_polygon(geom):
+    polys = geom["coordinates"] if geom["type"] == "MultiPolygon" else [geom["coordinates"]]
+    if geom["type"] not in ("Polygon", "MultiPolygon"):
+        raise ValueError(f"unexpected geometry {geom['type']}")
+    ring_counts, ring_lengths, chunks = [], [], []
+    for poly in polys:
+        ring_counts.append(len(poly))
+        for ring in poly:
+            q = np.round(np.asarray(ring, dtype=float) * (1.0 / POLY_Q)).astype(np.int64)
+            ring_lengths.append(len(q))
+            chunks.append(np.diff(q, axis=0, prepend=np.zeros((1, 2), dtype=np.int64)).astype("<i4").tobytes())
+    blob = base64.b64encode(zlib.compress(b"".join(chunks), 9)).decode("ascii")
+    pts = np.array([pt for poly in polys for ring in poly for pt in ring], dtype=float)
+    return {"polygon_ring_counts": ring_counts, "ring_lengths": ring_lengths, "points": int(len(pts)), "data": blob,
+            "lon_range": [float(pts[:, 0].min()), float(pts[:, 0].max())],
+            "lat_range": [float(pts[:, 1].min()), float(pts[:, 1].max())]}
+
+
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--polygon-cache", help="directory caching the EPSG API responses")
+    args = ap.parse_args()
     db = os.path.join(pyproj.datadir.get_data_dir(), "proj.db")
     con = sqlite3.connect(db)
     con.row_factory = sqlite3.Row
@@ -103,11 +150,11 @@ def main():
         if mb:
             pu = r["pivot_uom_code"]
             entry["pivot"] = [conv(r["px"], pu, "length"), conv(r["py"], pu, "length"), conv(r["pz"], pu, "length")]
-        ext = con.execute("select e.name, e.south_lat, e.north_lat, e.west_lon, e.east_lon from usage u join extent e "
+        ext = con.execute("select e.code, e.name, e.south_lat, e.north_lat, e.west_lon, e.east_lon from usage u join extent e "
                           "on e.auth_name=u.extent_auth_name and e.code=u.extent_code where u.object_table_name="
                           "'helmert_transformation' and u.object_auth_name='EPSG' and u.object_code=?", (str(code),)).fetchone()
-        entry["area_of_use"] = {"name": ext["name"], "south": ext["south_lat"], "north": ext["north_lat"],
-                                "west": ext["west_lon"], "east": ext["east_lon"]}
+        entry["area_of_use"] = {"extent_code": int(ext["code"]), "name": ext["name"], "south": ext["south_lat"],
+                                "north": ext["north_lat"], "west": ext["west_lon"], "east": ext["east_lon"]}
         entries.append(entry)
 
         # PROJ reference points inside the area-of-use bounding box
@@ -151,6 +198,35 @@ def main():
                   "terms": "EPSG Dataset terms of use: https://epsg.org/terms-of-use.html",
                   "units": "translations m, rotations arc-seconds, scale ppm; rates per year; converted from the EPSG units "
                            "with unit_of_measure.conv_factor"}
+    # area-of-use polygons (EPSG registry API; proj.db has bounding boxes only)
+    extents = {}
+    for entry in entries:
+        a = entry["area_of_use"]
+        code = a["extent_code"]
+        if str(code) in extents:
+            continue
+        meta_e = _fetch(code, "", args.polygon_cache)
+        geom = _fetch(code, "polygon", args.polygon_cache)
+        api_bbox = [meta_e["BoundingBoxSouthBoundLatitude"], meta_e["BoundingBoxNorthBoundLatitude"],
+                    meta_e["BoundingBoxWestBoundLongitude"], meta_e["BoundingBoxEastBoundLongitude"]]
+        db_bbox = [a["south"], a["north"], a["west"], a["east"]]
+        enc = _encode_polygon(geom)
+        extents[str(code)] = {"code": code, "name": meta_e["Name"], "revision_date": meta_e.get("RevisionDate"),
+                              "bbox": api_bbox, "bbox_matches_proj_db": api_bbox == db_bbox and meta_e["Name"] == a["name"],
+                              **enc}
+        if not extents[str(code)]["bbox_matches_proj_db"]:
+            print(f"WARNING extent {code}: API bbox/name {api_bbox} {meta_e['Name']!r} != proj.db {db_bbox} {a['name']!r}")
+    poly_out = ROOT / "src" / "ctrlnet" / "epsg_extent_polygons.json"
+    poly_out.write_text(json.dumps({"provenance": {
+        "source": "EPSG registry API, https://apps.epsg.org/api/v1/Extent/<code>/polygon (GeoJSON)",
+        "fetched_on": date.today().isoformat(),
+        "dataset_cross_check": f"name and bounding box compared with {meta.get('EPSG.VERSION')} proj.db extent table",
+        "encoding": f"per ring: int32 little-endian (lon, lat) deltas of round(degree / {POLY_Q:g}); first point absolute; "
+                    "all rings concatenated, zlib, base64; polygon_ring_counts / ring_lengths give the structure",
+        "quantisation_deg": POLY_Q,
+        "terms": "EPSG Dataset terms of use: https://epsg.org/terms-of-use.html"}, "extents": extents}, indent=1) + "\n",
+        encoding="utf-8")
+    print(f"{len(extents)} extent polygons -> {poly_out.relative_to(ROOT)} ({poly_out.stat().st_size} bytes)")
     out = ROOT / "src" / "ctrlnet" / "helmert_library.json"
     out.write_text(json.dumps({"provenance": provenance, "transformations": entries}, indent=1, ensure_ascii=False) + "\n",
                    encoding="utf-8")

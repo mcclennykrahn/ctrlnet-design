@@ -84,7 +84,7 @@ EPSG Dataset v12.029，2025-10-02）中直接读出，并按 `unit_of_measure.co
 * EPSG 代码、名称、方法及方法代码、转换精度、operation_version；
 * 源 / 目标 CRS 的代码、名称、基准与椭球（a、1/f）；
 * 参考历元、速率，以及 MB 的 pivot；
-* 适用区域（名称和经纬度范围框）。
+* 适用区域（名称、经纬度范围框和 EPSG 区域代码）。
 
 文件头的 `provenance` 记录数据集版本、提取工具、提取日期、单位说明和 EPSG 使用条款链接
 （https://epsg.org/terms-of-use.html）。
@@ -124,7 +124,7 @@ EPSG Dataset v12.029，2025-10-02）中直接读出，并按 `unit_of_measure.co
 用库参数转换工程时：
 * 源 / 目标椭球取自该 EPSG 转换的 CRS（反向时互换）。
 * 工程 CRS 或 `target_crs` 的椭球与之不一致时给出警告。
-* 源坐标落在适用区域范围框之外的点会列出，并写入转换记录的 `points_outside_area_of_use`。
+* 源坐标落在适用区域之外的点会列出，并写入转换记录的 `points_outside_area_of_use`；`area_of_use_check` 记录判断方式（`polygon` 或 `bbox`）。判断方式见下节。
 * 转换记录 `library` 保存 EPSG 代码、名称、方法、精度、适用区域和 provenance。报告“1.1 坐标基准转换记录”中显示
   EPSG 代码和数据集版本。
 
@@ -140,6 +140,29 @@ EPSG Dataset v12.029，2025-10-02）中直接读出，并按 `unit_of_measure.co
   * 反向转换往返误差小于 10⁻¹¹°。
 * 新增 TM CRS 与 PROJ 比较（8 个点）：最大差 2.3×10⁻⁹ m。
 * 单位换算抽查：CH1903 rX 2.484 厘秒（centesimal second）= 0.804816″；Amersfoort rZ 9.1019 µrad。
+
+### 适用区域多边形
+
+proj.db 的 extent 表只有经纬度范围框，没有区域多边形。范围框常比实际区域大很多，例如前苏联范围框
+（19.57°E 向东到 168.97°W）覆盖中国北部。因此 ctrlnet 改用 EPSG 的区域多边形判断：
+
+* `scripts/helmert_library_build.py --polygon-cache DIR` 从 EPSG 注册库 API
+  （`https://apps.epsg.org/api/v1/Extent/<code>/polygon`，GeoJSON）取库中 16 个区域的多边形，
+  并核对名称和范围框与 v12.029 proj.db 一致（16/16 一致；取于 2026-12-01，记录了各多边形的修订日期，
+  例如 1323 修订于 2026-06-17，晚于 v12.029，但范围框不变）。
+* 存为 `src/ctrlnet/epsg_extent_polygons.json`（993,653 字节，239,726 个顶点）：坐标量化到 10⁻⁵°（约 1.1 m），
+  int32 增量 + zlib + base64。
+* 点判断用奇偶规则（含洞和多部件），并同时试 lon ± 360°（例如区域 2423 东到 190.43°，跨 180° 经线）。
+  没有多边形的条目退回范围框。
+* 验证（`scripts/epsg_extent_check.py`，shapely 2.2.0 只用于验证）：每个区域在其经纬度范围外扩 0.5° 内随机取
+  4000 点，共 64,000 点，与 shapely 在**未量化**的 API 多边形上的结果相比，0 个不一致
+  （`tests/data/helmert/epsg_extent_check.json`）。
+* 范围框内实际不在多边形内的比例（每个区域 2000 个随机点）：ED50 西欧 68.5 %、丹麦 64.9 %、韩国 63.3 %、
+  英国 61.3 %、欧洲近海 61.9 %、澳大利亚 GDA 60.5 %、前苏联 54.5 %、委内瑞拉 50.3 %、比利时 48.7 %、
+  荷兰 47.5 %、德国 47.3 %、瑞士/列支敦士登 47.0 %、美国 39.1 %、澳大利亚陆地及 EEZ 35.6 %、鄂尔多斯 1.3 %、世界 0 %。
+* `ctrlnet helmert library --at` 与 `GET /api/helmert/library?lat=&lon=` 按多边形筛选；API 条目带 `extent_code`
+  和 `area_check`（`polygon` / `bbox`）。Python 中 `LibraryEntry.area_check(lat, lon)` 返回 `inside`、`method`、
+  `extent_code`。面板显示“按 EPSG 区域多边形 <代码> 判断”。
 
 ## 入口
 
@@ -199,10 +222,10 @@ GN7-2 示例的说明：
 
 ## 限制
 
-* 内置参数库只有 17 个条目，其余参数需由用户提供或由公共点估计。不处理格网改正（NTv2、NADCON 等）：
-  很多基准的官方转换（如 OSTN15、BeTA2007、NTv2）是格网，库中的七参数只能达到表中精度。
-* 适用区域只按 EPSG 的经纬度范围框判断，不用 EPSG 的区域多边形。因此范围框可能比实际区域大，例如前苏联
-  范围框（19.57°E 向东到 168.97°W）也覆盖中国北部。
+* 内置参数库只有 17 个条目，其余参数需由用户提供或由公共点估计。NTv2 / GeoTIFF 水平格网改正见
+  [gridshift.md](gridshift.md)；格网文件需由用户提供（BETA2007、ntv2_0 等），库中的七参数只能达到表中精度。
+* 区域多边形量化到 10⁻⁵°，离边界约 1 m 以内的点判断可能与 EPSG 原多边形不同。多边形取自 EPSG API 的当前版本，
+  不是 v12.029 发布时的快照（范围框已核对一致）。
 * 库中没有 CGCS2000 / 西安 80 的转换：EPSG Dataset v12.029（proj.db）中，没有任何以这两个基准为源或目标的转换（已查 Helmert、格网、其他和串联四张表）。北京54 → WGS 84 只有鄂尔多斯盆地的石油行业参数（EPSG:15918，精度 1 m）。
 * 权按点或按分量给定，不支持点间或分量间的相关权阵。粗差检验按分量做 w/τ 检验（各分量的检验互相相关，
   未做多重检验校正）；剔除以点为单位。

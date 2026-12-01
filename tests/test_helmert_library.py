@@ -70,9 +70,17 @@ def test_search_and_errors():
     uk = [e.code for e in search_transformations(lat=51.5, lon=-0.1)]
     assert 1314 in uk and 1305 not in uk
     assert [e.code for e in search_transformations("beijing")] == [15918]
-    # areas crossing the antimeridian (Pulkovo 1942 → WGS 84 (16): west 19.57, east −168.97)
-    assert get_transformation(15865).contains(60.0, 179.0) and get_transformation(15865).contains(60.0, -170.0)
-    assert not get_transformation(15865).contains(60.0, -100.0)
+    # bounding boxes crossing the antimeridian (Pulkovo 1942 → WGS 84 (16): west 19.57, east −168.97)
+    fsu = get_transformation(15865)
+    assert fsu.in_bbox(60.0, 179.0) and fsu.in_bbox(60.0, -170.0) and not fsu.in_bbox(60.0, -100.0)
+    # EPSG polygon 2423 (FSU onshore): Anadyr (177.5°E) and Provideniya (173.2°W, stored by EPSG as 186.8°) inside;
+    # the Bering Sea point and Beijing are inside the bbox but outside the polygon
+    assert fsu.area_check(64.73, 177.51) == {"inside": True, "method": "polygon", "extent_code": 2423}
+    assert fsu.contains(64.42, -173.23) and not fsu.contains(60.0, 179.0) and not fsu.contains(39.9, 116.4)
+    assert fsu.in_bbox(39.9, 116.4)
+    # ED50 "Europe - west (DMA ED50 mean)" (extent 2420): Paris inside, London inside the bbox but not the polygon
+    ed = get_transformation(1133)
+    assert ed.contains(48.85, 2.35) and ed.in_bbox(51.5, -0.12) and not ed.contains(51.5, -0.12)
     with pytest.raises(HelmertError):
         get_transformation(9999)
     with pytest.raises(HelmertError):
@@ -153,9 +161,10 @@ def test_cli_and_api(tmp_path, capsys):
     c = TestClient(create_app(db))
     lib = c.get("/api/helmert/library").json()
     assert len(lib["transformations"]) == 17 and lib["provenance"]["via"].startswith("PROJ")
+    assert all(t["area_check"] == "polygon" and t["extent_code"] for t in lib["transformations"])
     near = [t["code"] for t in c.get("/api/helmert/library", params={"lat": 37.2, "lon": 108.5}).json()["transformations"]]
-    # Ordos basin, the FSU *bounding box* (19.57°E → 168.97°W also spans northern China) and the world-wide ITRF entry
-    assert near == [15918, 15865, 7790]
+    # Ordos basin and the world-wide ITRF entry; the FSU bounding box also spans northern China but its polygon does not
+    assert near == [15918, 7790]
     r = c.post("/api/helmert/preview", json={"epsg": 15918, "target_crs": "EPSG:32649"})
     assert r.status_code == 200 and r.json()["record"]["library"]["epsg"] == "EPSG:15918"
     assert c.post("/api/helmert/preview", json={"epsg": 4242}).status_code == 422
@@ -168,3 +177,46 @@ def test_cli_and_api(tmp_path, capsys):
     c2 = TestClient(create_app(tmp_path / "o.sqlite"))
     md = c2.get("/api/report.md").text
     assert "EPSG:15918 Beijing 1954 to WGS 84 (1)（内置参数库；EPSG Dataset" in md
+
+
+def test_extent_polygons():
+    from ctrlnet.epsg_extents import _load, extent_polygon, provenance as poly_prov
+    p = poly_prov()
+    assert p["source"].startswith("EPSG registry API") and p["quantisation_deg"] == 1e-5
+    data = _load()["extents"]
+    codes = {e.data["area_of_use"]["extent_code"] for e in transformations()}
+    assert codes == {int(c) for c in data} and len(codes) == 16
+    assert all(r["bbox_matches_proj_db"] for r in data.values())
+    total = 0
+    for c in codes:
+        poly = extent_polygon(c)
+        total += poly.vertex_count
+        lo, la = poly.lon_range, poly.lat_range
+        s, n, w, e = poly.bbox
+        assert la[0] >= s - 0.01 and la[1] <= n + 0.01
+        if w <= e:
+            assert lo[0] >= w - 0.01 and lo[1] <= e + 0.01
+    assert total == 239726
+    assert extent_polygon(999999) is None
+    # cross-check against shapely on the unquantised polygons (scripts/epsg_extent_check.py)
+    chk = json.loads((Path(__file__).parent / "data" / "helmert" / "epsg_extent_check.json").read_text(encoding="utf-8"))
+    assert chk["total"] == 64000 and chk["mismatches"] == 0
+
+
+def test_outside_warning_names_polygon(tmp_path):
+    from ctrlnet.datum_transform import transform_project
+    from ctrlnet.fieldio import create_project
+    pt = tm_params("EPSG:2433")
+    # 37.2°N 108.5°E is inside the Ordos basin polygon (extent 3466); Hangzhou (30.2°N 119.8°E) is far outside
+    e_in, n_in = tm_forward(37.2, 108.5, pt)
+    db = tmp_path / "o.sqlite"
+    create_project(db, f"name,E,N,H,fixed\nP1,{e_in:.3f},{n_in:.3f},10,1\nP2,{e_in + 500:.3f},{n_in + 200:.3f},12,1\n", crs="EPSG:2433")
+    s = transform_project(db, epsg=15918, dry_run=True)
+    assert "points_outside_area_of_use" not in s["record"]
+    pt2 = tm_params("EPSG:2437")
+    e0, n0 = tm_forward(30.2, 119.8, pt2)
+    db2 = tmp_path / "hz.sqlite"
+    create_project(db2, f"name,E,N,H,fixed\nH1,{e0:.3f},{n0:.3f},10,1\nH2,{e0 + 900:.3f},{n0 + 300:.3f},12,1\n", crs="EPSG:2437")
+    s2 = transform_project(db2, epsg=15918, dry_run=True)
+    assert s2["record"]["area_of_use_check"] == "polygon"
+    assert any("按EPSG 区域多边形 3466判断" in w for w in s2["warnings"]), s2["warnings"]

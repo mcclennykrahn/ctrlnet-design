@@ -411,10 +411,12 @@ def transform_project(path: Any, helmert: Optional[Helmert] = None, *, out_path:
     shifts = [math.hypot(r["dE_m"], r["dN_m"]) for r in rows if r["dE_m"] is not None]
     if outside:
         a = entry.data["area_of_use"]
-        crs_warnings.append(f"{len(outside)} 个点不在 EPSG:{entry.code} 的适用区域（{a['name']}：纬度 {a['south']}–{a['north']}，"
-                            f"经度 {a['west']}–{a['east']}）内：{', '.join(outside[:10])}{' …' if len(outside) > 10 else ''}"
-                            "——该参数在区域外没有精度保证")
+        how = (f"EPSG 区域多边形 {a.get('extent_code')}" if entry.extent_polygon() is not None
+               else f"范围框 纬度 {a['south']}–{a['north']}，经度 {a['west']}–{a['east']}")
+        crs_warnings.append(f"{len(outside)} 个点不在 EPSG:{entry.code} 的适用区域（{a['name']}；按{how}判断）内："
+                            f"{', '.join(outside[:10])}{' …' if len(outside) > 10 else ''}——该参数在区域外没有精度保证")
         record["points_outside_area_of_use"] = outside
+        record["area_of_use_check"] = "polygon" if entry.extent_polygon() is not None else "bbox"
     summary: Dict[str, Any] = {"record": record, "rows": rows, "dry_run": bool(dry_run),
                                "max_horizontal_shift_m": max(shifts) if shifts else None,
                                "warnings": crs_warnings + ([f"以下点无高程/大地高，按 h = 0 转换（平面影响通常可忽略）：{', '.join(no_height)}"]
