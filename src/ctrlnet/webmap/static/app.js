@@ -887,6 +887,8 @@
       const zeta = document.getElementById("measured-zeta");
       query += "&measured_model=hybrid&measured_zeta=" + encodeURIComponent(zeta ? zeta.value : "none");
     }
+    const tol = document.getElementById("measured-tolerance");  // the report's ellipse section checks the same tolerance
+    if (tol && tol.value.trim()) query += "&tolerance=" + encodeURIComponent(tol.value.trim());
     document.getElementById("report-html").href = "/api/report" + query + "&format=html";
     document.getElementById("report-md").href = "/api/report" + query + "&format=md";
     document.getElementById("report-docx").href = "/api/report" + query + "&format=docx";
@@ -1357,7 +1359,7 @@
     setupGeoid();
     setupGridshift();
     const run = document.getElementById("measured-run");
-    ["measured-model", "measured-zeta"].forEach(id => {
+    ["measured-model", "measured-zeta", "measured-tolerance"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", updateReportLinks);
     });

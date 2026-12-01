@@ -558,7 +558,7 @@ class ProjectStore:
     # ---- 报告 -----------------------------------------------------
     def report_content(
         self, scenario_id: Optional[str] = None, fmt: str = "html",
-        measured_model: str = "separate", measured_zeta: str = "none",
+        measured_model: str = "separate", measured_zeta: str = "none", tolerance: Optional[str] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -571,7 +571,12 @@ class ProjectStore:
         unsolved = (self.result(sid).get("summary") or {}).get("analysis_error")
         if unsolved:
             raise UnsolvedScenarioError("无法生成报告：" + unsolved)
-        key = (sid, fmt, measured_model, measured_zeta)
+        if tolerance:
+            from ..ellipses import parse_tolerance
+            tolerance = "%gmm+%gppm" % parse_tolerance(tolerance)  # ValueError → HTTP 400; canonical cache key
+        else:
+            tolerance = None
+        key = (sid, fmt, measured_model, measured_zeta, tolerance)
         with self._lock:
             if key in self._report_cache:
                 return self._report_cache[key]
@@ -590,7 +595,8 @@ class ProjectStore:
         title = f"{default_report_title(kind)} · {self.project.get('name')} · {scenario_name}"
         if fmt == "html":
             text = render_html_report(self.project_path, scenario=sid, title=title,
-                                      measured_model=measured_model, measured_zeta=measured_zeta)
+                                      measured_model=measured_model, measured_zeta=measured_zeta,
+                                      measured_tolerance=tolerance)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -605,6 +611,7 @@ class ProjectStore:
                     pdf=(fmt == "pdf"),
                     measured_model=measured_model,
                     measured_zeta=measured_zeta,
+                    measured_tolerance=tolerance,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):

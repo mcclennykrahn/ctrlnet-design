@@ -556,8 +556,11 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             rec['report_status'] = report.status
             assert report.ok, report.status
             if kind == 'hybrid':  # header PDF button: real download through the browser
+                page.fill('#measured-tolerance', '5mm+0ppm')  # the report's ellipse section checks the panel tolerance
+                page.dispatch_event('#measured-tolerance', 'change')
                 href = page.get_attribute('#report-pdf', 'href')
                 assert 'measured_model=hybrid' in href and 'measured_zeta=plane' in href, href
+                assert 'tolerance=5mm%2B0ppm' in href, href
                 with page.expect_download(timeout=180000) as dl:
                     page.click('#report-pdf')
                 pdf = out / 'hybrid-report.pdf'
@@ -582,8 +585,24 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                     design_page = next(i + 1 for i, pg in enumerate(text.split('\f')) if '联合设计精度（平面' in pg)
                     assert sec5 <= design_page <= nums[5], (sec5, design_page, nums)
                     rec['pdf']['toc'] = entries
+                    # error-ellipse subsection of §12: table + verdict + SVG plot, inside §12's page range
+                    pages = text.split('\f')
+                    ell_page = next(i + 1 for i, pg in enumerate(pages) if '误差椭圆与相对精度' in pg)
+                    plot_page = next(i + 1 for i, pg in enumerate(pages) if '误差椭圆网图' in pg)
+                    sec12 = next(n for ln, n in zip(entries, nums) if ln.startswith('12. '))
+                    sec13 = next(n for ln, n in zip(entries, nums) if ln.startswith('13. '))
+                    assert sec12 <= ell_page <= plot_page <= sec13, (sec12, ell_page, plot_page, sec13)
+                    verdict = re.search(r'相对精度限差 5 mm \+ 0 ppm.*?检核 (\d+) 条.(全部通过|超限 (\d+) 条)', text.replace('\n', ''))
+                    assert verdict, 'tolerance verdict missing in PDF'
+                    rec['pdf']['ellipses'] = {'section_page': ell_page, 'plot_page': plot_page, 'sec12': sec12,
+                                              'sec13': sec13, 'verdict': verdict.group(0)}
+                    subprocess.run(['pdftoppm', '-r', '60', '-png', '-f', str(plot_page), '-l', str(plot_page), str(pdf),
+                                    str(out / 'hybrid-report-ellipses')], check=True)
                 if shutil.which('pdftoppm'):
                     subprocess.run(['pdftoppm', '-r', '60', '-png', '-f', '1', '-l', '3', str(pdf), str(out / 'hybrid-report-page')], check=True)
+            if kind == 'hybrid':
+                page.fill('#measured-tolerance', '')
+                page.dispatch_event('#measured-tolerance', 'change')
             if kind == 'hybrid':  # geoid grid: upload a GTX through the panel, then zeta = grid
                 gtx = out / 'hybrid_plane_grid.gtx'
                 write_gtx(hyb_plane_grid(), gtx)

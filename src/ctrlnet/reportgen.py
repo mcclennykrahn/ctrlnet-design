@@ -550,6 +550,7 @@ def _collect(
     measured_test: str = "w",
     measured_model: str = "separate",
     measured_zeta: str = "none",
+    measured_tolerance: Optional[str] = None,
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -654,6 +655,9 @@ def _collect(
             hybrid_design_note = str(exc)
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta)
+    if measured_result is not None and measured_tolerance:
+        from .ellipses import apply_result_tolerance
+        measured_result = apply_result_tolerance(measured_result, measured_tolerance)
     if measured_result is not None:
         measured_path = assets_dir / "measured_statistics.png"
         try:
@@ -795,6 +799,17 @@ def _collect(
     suggestions = _build_suggestions(selected, selected_scenario, summaries, comparison_rows)
     title_text = title or default_report_title((selected.get("summary") or {}).get("network_kind"))
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    ellipse_figure, ellipse_scale = None, 1.0
+    if measured_result is not None:
+        from .ellipse_report import ellipse_svg, report_coords, result_ellipse_sets
+        try:
+            svg, ellipse_scale = ellipse_svg(result_ellipse_sets(measured_result),
+                                             report_coords(measured_result, snap["payload"]))
+            if svg:
+                ellipse_figure = assets_dir / "measured_ellipses.svg"
+                ellipse_figure.write_text(svg, encoding="utf-8")
+        except Exception:  # the figure is optional; the tables are still written
+            ellipse_figure = None
     return {
         "project": project,
         "project_path": str(project_path),
@@ -808,6 +823,8 @@ def _collect(
         "figures": figures,
         "measured": measured_result,
         "measured_note": measured_note,
+        "ellipse_figure": ellipse_figure,
+        "ellipse_scale": ellipse_scale,
         "hybrid_design": hybrid_design,
         "hybrid_design_note": hybrid_design_note,
         "observation_rows": obs_table_rows,
@@ -1172,6 +1189,7 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         f"--scenario {data['scenario_id']} --out outputs/report"
         + (f" --measured-model hybrid --measured-zeta {data['measured'].get('zeta_model')}"
            if (data.get("measured") or {}).get("network_type") == "hybrid" else "")
+        + _tolerance_arg(data.get("measured"))
     )
     lines.append("```")
     lines.append("")
@@ -1218,7 +1236,30 @@ def _component_design_lines(components: Mapping[str, Any]) -> List[str]:
     return lines
 
 
+def _tolerance_arg(result: Optional[Mapping[str, Any]]) -> str:
+    from .ellipse_report import result_ellipse_sets
+    tol = next((e["tolerance"] for _n, e in result_ellipse_sets(result) if e.get("tolerance")), None)
+    return f" --measured-tolerance {tol['c_mm']:g}mm+{tol['ppm']:g}ppm" if tol else ""
+
+
 def _measured_markdown(data: Mapping[str, Any]) -> List[str]:
+    lines = _measured_markdown_body(data)
+    from .ellipse_report import ellipse_markdown, result_ellipse_sets
+    sets = result_ellipse_sets(data.get("measured"))
+    if not sets:
+        return lines
+    nums = [int(m.group(1)) for line in lines for m in [re.match(r"### 12\.(\d+) ", line)] if m]
+    figure = None
+    if data.get("ellipse_figure"):
+        figure = os.path.relpath(data["ellipse_figure"], data.get("out_dir") or Path(data["ellipse_figure"]).parent.parent)
+        figure = figure.replace(os.sep, "/")
+    while lines and lines[-1] == "":
+        lines.pop()
+    return lines + [""] + ellipse_markdown(sets, f"### 12.{max(nums, default=0) + 1} 误差椭圆与相对精度", figure,
+                                           float(data.get("ellipse_scale") or 1.0))
+
+
+def _measured_markdown_body(data: Mapping[str, Any]) -> List[str]:
     lines = ["## 12. 实测平差与粗差探测", ""]
     result = data.get("measured")
     if not result:
@@ -1388,7 +1429,8 @@ def _image_tag(alt: str, src: str, assets: Mapping[str, bytes], embed: bool) -> 
     data = assets.get(name)
     if embed and data is not None:
         encoded = base64.b64encode(data).decode("ascii")
-        src = f"data:image/png;base64,{encoded}"
+        mime = "image/svg+xml" if name.lower().endswith(".svg") else "image/png"
+        src = f"data:{mime};base64,{encoded}"
     return f'<img alt="{html.escape(alt)}" src="{html.escape(src, quote=True)}">'
 
 
@@ -1535,9 +1577,9 @@ def _render_table(lines: Sequence[str]) -> str:
 
 def render_html(data: Mapping[str, Any], markdown: str) -> str:
     assets: Dict[str, bytes] = {}
-    for _caption, path in data["figures"]:
+    for path in [p for _caption, p in data["figures"]] + ([data["ellipse_figure"]] if data.get("ellipse_figure") else []):
         try:
-            assets[path.name] = Path(path).read_bytes()
+            assets[Path(path).name] = Path(path).read_bytes()
         except OSError:
             continue
     body = markdown_to_html(markdown, assets, embed=True)
@@ -1567,6 +1609,7 @@ def build_report(
     measured_test: str = "w",
     measured_model: str = "separate",
     measured_zeta: str = "none",
+    measured_tolerance: Optional[str] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -1586,6 +1629,7 @@ def build_report(
         measured_test=measured_test,
         measured_model=measured_model,
         measured_zeta=measured_zeta,
+        measured_tolerance=measured_tolerance,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1609,6 +1653,7 @@ def write_report(
     measured_model: str = "separate",
     measured_zeta: str = "none",
     pdf: bool = False,
+    measured_tolerance: Optional[str] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并尝试用 pandoc 生成 ``.docx``；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -1621,6 +1666,7 @@ def write_report(
         measured_test=measured_test,
         measured_model=measured_model,
         measured_zeta=measured_zeta,
+        measured_tolerance=measured_tolerance,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1678,6 +1724,7 @@ def render_html_report(
     confidence: float = 0.95,
     measured_model: str = "separate",
     measured_zeta: str = "none",
+    measured_tolerance: Optional[str] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -1689,6 +1736,7 @@ def render_html_report(
             out_dir=tmp,
             measured_model=measured_model,
             measured_zeta=measured_zeta,
+            measured_tolerance=measured_tolerance,
         )
         return str(data["html"])
 
@@ -1718,9 +1766,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--measured-test", choices=("w", "tau"), default="w", help="实测平差数据探测统计量")
     parser.add_argument("--measured-model", choices=("separate", "hybrid"), default="separate",
                         help="实测平差模型：separate（各网型分别，默认）/ hybrid（平面+水准+GNSS 联合）")
+    parser.add_argument("--measured-tolerance", default=None,
+                        help="实测误差椭圆节的相对精度限差，如 20mm+50ppm（95% 长半轴 ≤ c + ppm·D）")
     parser.add_argument("--measured-zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型")
     args = parser.parse_args(argv)
+    if args.measured_tolerance:
+        from .ellipses import parse_tolerance
+        try:
+            parse_tolerance(args.measured_tolerance)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     project = args.project
     if project is None:
@@ -1742,6 +1798,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             measured_test=args.measured_test,
             measured_model=args.measured_model,
             measured_zeta=args.measured_zeta,
+            measured_tolerance=args.measured_tolerance,
             pdf=args.pdf,
         )
     except Exception as exc:

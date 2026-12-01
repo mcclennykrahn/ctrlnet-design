@@ -89,8 +89,10 @@ def test_large_observation_table_is_truncated(tmp_path: Path):
     save_project(path, {"id": "big", "name": "big", "points": pts, "observations": obs})
     data = write_report(path, tmp_path / "out", docx=False, measured="on")
     text = Path(data["markdown_path"]).read_text(encoding="utf-8")
-    section = text.split("### 12.2")[1].split("## 13.")[0]
+    section = text.split("### 12.2")[1].split("### 12.3")[0].split("## 13.")[0]
     assert "共 50 条" in section and section.count("\n| ") - 1 == 40
+    ell = text.split("### 12.3 误差椭圆与相对精度")[1].split("## 13.")[0]  # 25 points, 50 relative pairs
+    assert "相对椭圆共 50 条，仅列出" in ell and "ellipse-csv" in ell
 
 
 def test_report_cli_measured_flags(ghilani_db: Path, tmp_path: Path):

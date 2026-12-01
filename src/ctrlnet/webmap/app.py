@@ -443,10 +443,11 @@ def create_app(
         format: str = Query("html", description="html、md、docx 或 pdf（pdf 需要 Chrome/Chromium）"),
         measured_model: str = Query("separate", pattern="^(separate|hybrid)$", description="实测平差节的模型"),
         measured_zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差高程异常模型"),
+        tolerance: Optional[str] = Query(None, max_length=40, description="误差椭圆节的相对精度限差，如 20mm+50ppm"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
-            content, media, filename = store.report_content(sid, format, measured_model, measured_zeta)
+            content, media, filename = store.report_content(sid, format, measured_model, measured_zeta, tolerance)
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
