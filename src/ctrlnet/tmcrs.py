@@ -1,7 +1,7 @@
 """Transverse Mercator CRS families without pyproj (forward / inverse via :mod:`ctrlnet.geodesy`).
 
 Supported: WGS84 UTM north/south (EPSG:32601-32660 / 32701-32760); CGCS2000 3-degree Gauss-Krueger
-without zone prefix (EPSG:4534-4554, CM 75..135 E) and with zone prefix (EPSG:4513-4533, zones 25..45).
+without zone prefix (EPSG:4534-4554, CM 75..135 E) and with zone prefix (EPSG:4513-4533, zones 25..45); GDA94 / GDA2020 MGA (EPSG:28348-28358 / 7846-7859, GRS80).
 ``tm_params`` returns None for anything else (callers then use a local ENU plane or report the CRS).
 """
 from __future__ import annotations
@@ -23,6 +23,10 @@ def tm_params(crs: Any) -> Optional[Dict[str, Any]]:
         zone = code % 100
         return {"crs": f"EPSG:{code}", "ellipsoid": "WGS84", "cm": -183.0 + 6.0 * zone, "k0": 0.9996,
                 "fe": 500000.0, "fn": 0.0 if code < 32700 else 10000000.0, "zone_width": 6.0}
+    if 28348 <= code <= 28358 or 7846 <= code <= 7859:  # GDA94 / GDA2020 MGA (GRS80, UTM south parameters)
+        zone = code - 28300 if code >= 28348 else code - 7800
+        return {"crs": f"EPSG:{code}", "ellipsoid": "GRS80", "cm": -183.0 + 6.0 * zone, "k0": 0.9996,
+                "fe": 500000.0, "fn": 10000000.0, "zone_width": 6.0}
     if 4534 <= code <= 4554:
         return {"crs": f"EPSG:{code}", "ellipsoid": "CGCS2000", "cm": 75.0 + 3.0 * (code - 4534), "k0": 1.0,
                 "fe": 500000.0, "fn": 0.0, "zone_width": 3.0}

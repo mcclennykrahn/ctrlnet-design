@@ -7,6 +7,9 @@ numbers are checked against the books.  The levelling project additionally goes 
 observation import with a 40 mm blunder on AB, which Baarda snooping must remove.  A fourth, synthetic
 project (UTM 50N, seeded noise, +30 mm on levelling run L34) is run with the combined model (联合 + ζ plane):
 the hybrid section, the height-anomaly rows, the grouped rows and the removed blunder are checked.
+A fifth project (CGCS2000 3° EPSG:4547, synthetic raw slope distances + zenith angles + directions at
+300–900 m) is imported through the panel with “归算至投影面” ticked; the measured panel must then reproduce
+the true grid coordinates (< 1 mm) and the Markdown report must carry the reduction section.
 """
 import json
 import re
@@ -52,6 +55,69 @@ def run_hybrid(page, base):
     page.click('#measured-run')
     page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
     return page.evaluate('window.ctrlnetMeasured')
+
+
+def run_reduction(browser, temp):
+    from math import hypot
+    from test_reduction import _network_files
+    from ctrlnet.fieldio import create_project
+
+    work = Path(temp) / 'reduction'
+    work.mkdir()
+    grid = _network_files(work)
+    db = work / 'reduction.sqlite'
+    # design network first (same ids, no values), then the raw field values arrive through the panel import
+    design = ['type,id,from,to'] + [','.join(r.split(',')[:4]) for r in (work / 'obs.csv').read_text(encoding='utf-8').splitlines()[1:]]
+    create_project(db, (work / 'pts.csv').read_text(encoding='utf-8'), observations_text='\n'.join(design) + '\n',
+                   crs='EPSG:4547', name='归算演示')
+    shutil.copy(work / 'obs.csv', out / 'reduction_raw_obs.csv')
+    env = dict(os.environ, CTRLNET_DB=str(db), CTRLNET_THESIS_DB=str(work / 'eng.sqlite'),
+               PYTHONPATH=str(ROOT / 'src') + os.pathsep + os.environ.get('PYTHONPATH', ''))
+    port = _free_port()
+    base = f'http://127.0.0.1:{port}'
+    server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:app', '--host', '127.0.0.1',
+                               '--port', str(port), '--log-level', 'error'], env=env)
+    try:
+        _wait_server(base + '/api/health')
+        page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+        errors = []
+        page.on('pageerror', lambda err: errors.append(str(err)))
+        page.goto(base + '/', wait_until='networkidle')
+        page.wait_for_function('window.ctrlnetReady')
+        page.locator('#measured-panel').scroll_into_view_if_needed()
+        page.wait_for_function('window.ctrlnetImportBound')
+        page.click('#measured-import summary')
+        assert page.is_hidden('#measured-reduce-opts')
+        page.check('#measured-reduce')
+        assert page.is_visible('#measured-reduce-opts')
+        page.fill('#measured-reduce-k', '0.13')
+        page.set_input_files('#measured-file', str(out / 'reduction_raw_obs.csv'))
+        page.click('#measured-import-run')
+        page.wait_for_function('window.ctrlnetMeasuredImport')
+        imp = page.evaluate('window.ctrlnetMeasuredImport')
+        red = imp['reduction']
+        assert red['crs'] == 'EPSG:4547' and red['counts']['distance'] == 11 and red['counts']['direction'] == 11, red
+        assert imp['updated'] == 22 and imp['added'] == 0, imp
+        status = page.inner_text('#measured-status')
+        assert '归算至 EPSG:4547' in status and '线尺度比' in status, status
+        page.locator('#measured-panel').screenshot(path=str(out / 'reduction-import-panel.png'))
+        data = run_panel(page, base)
+        err = {p['name']: hypot(p['E'] - grid[p['name']][0], p['N'] - grid[p['name']][1]) * 1000 for p in data['points']}
+        assert max(err.values()) < 1.0, err
+        md = page.request.get(base + '/api/report.md?scenario=base')
+        assert md.ok and '### 2.3 观测归算至投影面' in md.text() and '斜距+天顶距' in md.text()
+        (out / 'reduction-report.md').write_text(md.text(), encoding='utf-8')
+        page.locator('#measured-panel').screenshot(path=str(out / 'reduction-measured-panel.png'))
+        assert not errors, errors
+        page.close()
+        return {'import': {k: imp[k] for k in ('imported', 'updated', 'added', 'version')},
+                'reduction': {k: red[k] for k in ('crs', 'counts', 'line_scale_min', 'line_scale_max',
+                                                  'max_distance_change_mm', 'max_angular_correction_arcsec')},
+                'status': status, 'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'],
+                'error_vs_true_grid_mm': err, 'page_errors': errors}
+    finally:
+        server.terminate()
+        server.wait(timeout=20)
 
 
 def exports(page, base, kind):
@@ -259,6 +325,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
         finally:
             server.terminate()
             server.wait(timeout=20)
+    summary['reduction'] = run_reduction(browser, temp)
     browser.close()
 
 (out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=float), encoding='utf-8')

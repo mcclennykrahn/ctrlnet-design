@@ -839,3 +839,7 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .measured-exports { font-size: 12px; margin-top: 6px; display: flex; flex-wrap: wrap; gap: 8px; color: #94a3b8; }
 .measured-exports a { color: #7dd3fc; }
 .measured-import .measured-hint { overflow-wrap: anywhere; word-break: break-word; }
+.measured-import .reduce-toggle { white-space: nowrap; }
+.measured-import .reduce-opts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.measured-import .reduce-opts[hidden] { display: none; }
+.measured-import .reduce-opts input[type=number] { width: 6em; }

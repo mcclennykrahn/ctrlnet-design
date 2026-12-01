@@ -1404,6 +1404,28 @@
       } finally { run.disabled = false; }
     });
     const importBtn = document.getElementById("measured-import-run");
+    const reduceBox = document.getElementById("measured-reduce");
+    const reduceOpts = document.getElementById("measured-reduce-opts");
+    if (reduceBox && reduceOpts) {
+      reduceBox.addEventListener("change", () => { reduceOpts.hidden = !reduceBox.checked; });
+      reduceOpts.hidden = !reduceBox.checked;  // a tick before binding (page still booting) is honoured too
+    }
+    window.ctrlnetImportBound = true;
+    function reduceOptions() {
+      if (!reduceBox || !reduceBox.checked) return null;
+      const n = document.getElementById("measured-reduce-n").value;
+      return {surface: document.getElementById("measured-reduce-surface").value,
+        refraction_k: Number(document.getElementById("measured-reduce-k").value || 0.13),
+        geoid_n_m: n === "" ? null : Number(n)};
+    }
+    function reductionText(r) {
+      if (!r) return "";
+      const c = r.counts || {};
+      const fmt = (v, d) => (v === null || v === undefined) ? "—" : Number(v).toFixed(d);
+      return " 归算至 " + r.crs + "（" + (r.options.surface === "sealevel" ? "大地水准面" : "椭球面") + "）：距离 " + (c.distance || 0) +
+        "、方向 " + (c.direction || 0) + "、角度 " + (c.angle || 0) + " 条；线尺度比 " + fmt(r.line_scale_min, 8) + "–" + fmt(r.line_scale_max, 8) +
+        "，距离最大改正 " + fmt(r.max_distance_change_mm, 1) + " mm，t−T 最大 " + fmt(r.max_angular_correction_arcsec, 2) + "″。";
+    }
     importBtn.addEventListener("click", async () => {
       const file = document.getElementById("measured-file").files[0];
       status.className = "";
@@ -1415,13 +1437,15 @@
         const response = await fetch("/api/observations/import", {
           method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
           body: JSON.stringify({scenario: state.selectedScenario, text: text, filename: file.name,
-            format: document.getElementById("measured-format").value, mode: document.getElementById("measured-mode").value}),
+            format: document.getElementById("measured-format").value, mode: document.getElementById("measured-mode").value,
+            reduce: reduceOptions()}),
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
         box.hidden = true;
         status.textContent = "已导入 " + data.imported + " 条（" + data.format + "，" + (data.mode === "replace" ? "替换" : "合并") +
-          "）：更新 " + data.updated + "，新增 " + data.added + "；方案现有 " + data.observations + " 条观测（版本 " + data.version + "）。点击“运行实测平差”（地图图层请刷新页面）。";
+          "）：更新 " + data.updated + "，新增 " + data.added + "；方案现有 " + data.observations + " 条观测（版本 " + data.version + "）。点击“运行实测平差”（地图图层请刷新页面）。" +
+          reductionText(data.reduction) + (data.warnings && data.warnings.length ? " ⚠ " + data.warnings.join("；") : "");
         window.ctrlnetMeasuredImport = data;
       } catch (err) {
         status.className = "error"; status.textContent = "导入失败：" + err.message;

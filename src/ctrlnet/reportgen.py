@@ -811,6 +811,7 @@ def _collect(
         "hybrid_design": hybrid_design,
         "hybrid_design_note": hybrid_design_note,
         "observation_rows": obs_table_rows,
+        "reduction_rows": _reduction_rows(project_path, selected_id),
         "point_rows": point_rows,
         "edge_rows": edge_rows,
         "reliability_rows": reliability_rows,
@@ -822,6 +823,45 @@ def _collect(
         "title": title_text,
         "generated_at": now,
     }
+
+
+def _reduction_rows(project_path: Any, scenario_id: str) -> List[List[Any]]:
+    """Rows for observations carrying a ``metadata.reduction`` record (ctrlnet.reduction)."""
+    from .store import get_scenario
+    try:
+        observations = get_scenario(project_path, scenario_id).get("observations") or []
+    except Exception:
+        return []
+    rows: List[List[Any]] = []
+    for o in observations:
+        rec = (o.get("metadata") or {}).get("reduction")
+        if not rec:
+            continue
+        kind = str(o.get("kind"))
+        if kind == "distance":
+            line = f"{o.get('from')}→{o.get('to')}"
+            raw, new = rec.get("raw_value_m"), o.get("value_m")
+            source = {"slope_zenith": "斜距+天顶距", "slope_heights": "斜距+高程", "horizontal": "平距"}.get(
+                str(rec.get("input")), str(rec.get("input")))
+            detail = (f"{source}；"
+                      f"Δh {_fmt(rec.get('dh_m'), 3)} m；R {_fmt(rec.get('radius_m'), 0)} m；"
+                      f"椭球/水准面弧长 {_fmt(rec.get('arc_m'), 4)} m；K {_fmt(rec.get('line_scale'), 9)}")
+            rows.append([o.get("id"), "距离", line, _fmt(raw, 4) + " m", _fmt(new, 4) + " m",
+                         _fmt(None if raw is None or new is None else (new - raw) * 1000.0, 1) + " mm", detail])
+        else:
+            key = "value_rad" if "raw_value_rad" in rec else "value_deg"
+            raw, new = rec.get("raw_" + key), o.get(key)
+            if kind == "angle":
+                line = f"{o.get('backsight', o.get('rear'))}–{o.get('station')}–{o.get('foresight', o.get('front'))}"
+            elif kind == "direction":
+                line = f"{o.get('station')}→{o.get('target')}"
+            else:
+                line = f"{o.get('from')}→{o.get('to')}"
+            unit = " rad" if key == "value_rad" else "°"
+            rows.append([o.get("id"), KIND_LABELS.get(kind, kind), line, _fmt(raw, 8) + unit, _fmt(new, 8) + unit,
+                         _fmt(rec.get("correction_arcsec"), 3) + "″", "t−T 弧弦改正" + ("（含 −γ）" if kind == "azimuth" else "")])
+        rows[-1].append(f"{rec.get('crs')} / {'椭球面' if rec.get('surface') == 'ellipsoid' else '大地水准面'}")
+    return rows
 
 
 def render_markdown(data: Mapping[str, Any]) -> str:
@@ -906,6 +946,15 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         )
     )
     lines.append("")
+    if data.get("reduction_rows"):
+        lines.append("### 2.3 观测归算至投影面")
+        lines.append("")
+        lines.append("外业原始观测已按 `ctrlnet.reduction` 归算：斜距 →（天顶距 + 折光 k 或两端高程）→ 椭球面/大地水准面弧长 "
+                     "→ 乘线尺度比 K（投影弦长/大地线长）；方向/角度加弧弦改正 δ = T − t。平差使用归算后的值。")
+        lines.append("")
+        lines.append(_md_table(["id", "类型", "观测", "原始值", "归算值", "改正", "说明", "CRS / 基准面"],
+                               data["reduction_rows"], ["---", "---", "---", "---:", "---:", "---:", "---", "---"]))
+        lines.append("")
 
     # 3. 先验精度模型
     lines.append("## 3. 先验精度模型")

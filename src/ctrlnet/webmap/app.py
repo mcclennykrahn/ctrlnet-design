@@ -604,8 +604,11 @@ def create_app(
         if fmt not in FORMATS_IN:
             raise HTTPException(status_code=422, detail=f"未知格式 {fmt!r}")
         mode = str(payload.get("mode") or "merge")
+        reduce = payload.get("reduce")
+        if reduce is not None and not isinstance(reduce, dict):
+            raise HTTPException(status_code=422, detail="reduce 须为对象（surface / refraction_k / geoid_n_m …）或省略")
         try:
-            summary = import_observations(store.project_path, sid, text, fmt, mode=mode)
+            summary = import_observations(store.project_path, sid, text, fmt, mode=mode, reduce=reduce)
         except FieldImportError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except VersionConflictError as exc:
@@ -613,6 +616,28 @@ def create_app(
         except ValueError as exc:  # e.g. scenario not in draft state
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         store.reload()
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/observations/reduce", summary="把方案中尚未归算的外业观测归算至投影面（dry_run 只预览）")
+    def reduce_scenario_observations(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..reduction import ReductionError, ReductionOptions, reduce_project_observations
+        from ..store import VersionConflictError
+        sid = _scenario_or_404(payload.get("scenario"))
+        try:
+            options = ReductionOptions.from_mapping(payload.get("options") if isinstance(payload.get("options"), dict) else {})
+        except (ReductionError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"归算选项无效：{exc}") from exc
+        try:
+            summary = reduce_project_observations(store.project_path, sid, options=options,
+                                                  dry_run=bool(payload.get("dry_run", False)))
+        except ReductionError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except VersionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not payload.get("dry_run"):
+            store.reload()
         return JSONResponse(summary, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/report.md", summary="下载 Markdown 设计报告")

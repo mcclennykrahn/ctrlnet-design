@@ -108,9 +108,15 @@
           <input id="measured-file" type="file" accept=".csv,.txt,.tsv,.json,.gsi" aria-label="观测文件">
           <label>格式 <select id="measured-format"><option value="auto">按扩展名</option><option value="csv">CSV</option><option value="json">JSON</option><option value="gsi">Leica GSI</option></select></label>
           <label>方式 <select id="measured-mode"><option value="merge">合并（按 id / 端点写入观测值）</option><option value="replace">替换方案全部观测</option></select></label>
+          <label class="reduce-toggle"><input id="measured-reduce" type="checkbox"> 归算至投影面</label>
+          <span id="measured-reduce-opts" class="reduce-opts" hidden>
+            <label>基准面 <select id="measured-reduce-surface"><option value="ellipsoid">椭球面（h = H + N）</option><option value="sealevel">大地水准面（H）</option></select></label>
+            <label>折光 k <input id="measured-reduce-k" type="number" step="0.01" value="0.13" min="-0.99" max="0.99"></label>
+            <label>常数 N(m) <input id="measured-reduce-n" type="number" step="0.001" placeholder="点 zeta_m 优先"></label>
+          </span>
           <button id="measured-import-run" class="btn" type="button">导入</button>
         </div>
-        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…。详见 docs/field_io.md。</p>
+        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…。外业斜距可加 zenith,hi,ht 列（distance_type=slope），勾选“归算至投影面”后按 斜距→椭球面→线尺度比、方向加 t−T 改正（需 UTM / CGCS2000 3° / MGA 工程 CRS）。详见 docs/field_io.md、docs/grid_reduction.md。</p>
       </details>
       <div id="measured-status" role="status" aria-live="polite"></div>
       <div id="hybrid-design-result" class="hybrid-design" hidden>

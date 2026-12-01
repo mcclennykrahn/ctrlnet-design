@@ -132,7 +132,39 @@ _ALIASES = {
     "n_stations": "n_stations", "sigma_per_station_mm": "sigma_per_station_mm",
     "sxx": "sxx", "sxy": "sxy", "sxz": "sxz", "syy": "syy", "syz": "syz", "szz": "szz",
     "sigma_x_mm": "sigma_x_mm", "sigma_y_mm": "sigma_y_mm", "sigma_z_mm": "sigma_z_mm",
+    # raw terrain distances (reduced to the grid by ``ctrlnet.reduction`` on request)
+    "zenith": "zenith", "zen": "zenith", "zenith_deg": "zenith", "za": "zenith", "vz": "zenith",
+    "zenith_unit": "zenith_unit", "hi": "hi_m", "hi_m": "hi_m", "ih": "hi_m", "instrument_height": "hi_m",
+    "ht": "ht_m", "ht_m": "ht_m", "th": "ht_m", "hr": "ht_m", "target_height": "ht_m", "prism_height": "ht_m",
+    "distance_type": "distance_type", "dist_type": "distance_type",
 }
+
+
+def _raw_terrain(row: Mapping[str, Any]) -> Dict[str, Any]:
+    """Optional raw-terrain fields of a distance row: zenith (deg), hi/ht (m), slope/horizontal flag."""
+    out: Dict[str, Any] = {}
+    if row.get("zenith") not in (None, ""):
+        z = parse_angle(row["zenith"], str(row.get("zenith_unit") or "dms"))
+        if not 0.0 < z < 180.0:
+            raise ValueError(f"天顶距 {z:.6f}° 超出 (0°, 180°)")
+        out["zenith_deg"] = z
+    for key in ("hi_m", "ht_m"):
+        if row.get(key) not in (None, ""):
+            v = float(str(row[key]).replace(",", "."))
+            if not (isfinite(v) and abs(v) < 100.0):
+                raise ValueError(f"{key} 须为 ±100 m 内的有限数")
+            out[key] = v
+    kind = str(row.get("distance_type") or "").strip().lower()
+    if kind:
+        kind = {"s": "slope", "sd": "slope", "h": "horizontal", "hd": "horizontal"}.get(kind, kind)
+        if kind not in ("slope", "horizontal"):
+            raise ValueError("distance_type 只能是 slope 或 horizontal")
+        if kind == "horizontal" and "zenith_deg" in out:
+            raise ValueError("给出天顶距的距离应为斜距（distance_type=slope）")
+        out["distance_type"] = kind
+    elif "zenith_deg" in out:
+        out["distance_type"] = "slope"
+    return out
 
 
 def parse_csv(text: str, *, require_value: bool = True) -> List[Dict[str, Any]]:
@@ -232,6 +264,7 @@ def _row_to_observation(row: Mapping[str, Any], line_no: int, *, require_value: 
             obs["a_m"] = float(row["a_mm"]) / 1000.0
         if row.get("b_ppm") not in (None, ""):
             obs["b_ppm"] = float(row["b_ppm"])
+        obs.update(_raw_terrain(row))
     else:
         obs = {"kind": kind}
         if has_value:
@@ -333,9 +366,13 @@ def _gsi_angle_deg(word: Tuple[str, str, str]) -> float:
 
 
 def parse_gsi(text: str, *, a_mm: Optional[float] = None, b_ppm: Optional[float] = None,
-              sigma_arcsec: Optional[float] = None) -> List[Dict[str, Any]]:
+              sigma_arcsec: Optional[float] = None, raw_slope: bool = False) -> List[Dict[str, Any]]:
+    """Leica GSI-8/16.  ``raw_slope=True`` keeps slope distance (31) + zenith (22) + instrument (88) /
+    reflector (87) heights for :mod:`ctrlnet.reduction`; otherwise slope is levelled as ``S·sin Z``."""
     station: Optional[str] = None
     setups: List[Tuple[str, Dict[str, List[Tuple[float, Optional[float]]]]]] = []
+    raw: Dict[Tuple[int, str], List[Tuple[float, float, Optional[float]]]] = {}
+    station_hi: Dict[int, Optional[float]] = {}
     problems: List[str] = []
     for line_no, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
@@ -347,6 +384,7 @@ def parse_gsi(text: str, *, a_mm: Optional[float] = None, b_ppm: Optional[float]
             if "21" not in w and ("84" in w and "85" in w):
                 station = _gsi_name(w["11"])
                 setups.append((station, {}))
+                station_hi[len(setups)] = _gsi_distance(w["88"]) if "88" in w else None
                 continue
             if "21" not in w:
                 continue
@@ -365,6 +403,9 @@ def parse_gsi(text: str, *, a_mm: Optional[float] = None, b_ppm: Optional[float]
                 if zen is None:
                     raise ValueError("只有斜距（31）而无天顶距（22），无法归算平距")
                 hd = _gsi_distance(w["31"]) * sin(radians(zen))
+                if raw_slope:
+                    raw.setdefault((len(setups), target), []).append(
+                        (_gsi_distance(w["31"]), zen, _gsi_distance(w["87"]) if "87" in w else None))
             setups[-1][1].setdefault(target, []).append((hz % 360.0, hd))
         except ValueError as exc:
             problems.append(f"第 {line_no} 行：{exc}")
@@ -383,7 +424,22 @@ def parse_gsi(text: str, *, a_mm: Optional[float] = None, b_ppm: Optional[float]
                 obs["sigma_arcsec"] = float(sigma_arcsec)
             out.append(obs)
             dists = [d for _, d in readings if d is not None]
-            if dists:
+            slopes = raw.get((k, target)) or []
+            if slopes and len(slopes) == len(dists):
+                hts = [t for _, _, t in slopes if t is not None]
+                dobs = {"kind": "distance", "id": f"gsi{k}-{stn}-{target}-sd", "from": stn, "to": target,
+                        "value_m": sum(s for s, _, _ in slopes) / len(slopes), "distance_type": "slope",
+                        "zenith_deg": sum(z for _, z, _ in slopes) / len(slopes)}
+                if station_hi.get(k) is not None:
+                    dobs["hi_m"] = station_hi[k]
+                if hts:
+                    dobs["ht_m"] = sum(hts) / len(hts)
+                if a_mm is not None:
+                    dobs["a_m"] = float(a_mm) / 1000.0
+                if b_ppm is not None:
+                    dobs["b_ppm"] = float(b_ppm)
+                out.append(dobs)
+            elif dists:
                 dobs = {"kind": "distance", "id": f"gsi{k}-{stn}-{target}-hd", "from": stn, "to": target,
                         "value_m": sum(dists) / len(dists)}
                 if a_mm is not None:
@@ -427,6 +483,7 @@ def _endpoints(obs: Mapping[str, Any]) -> Tuple[str, ...]:
 
 
 _VALUE_KEYS = ("value_m", "value_deg", "value_rad", "value", "dX", "dY", "dZ")
+_RAW_KEYS = ("zenith_deg", "hi_m", "ht_m", "distance_type")
 _PRIOR_KEYS = ("a_m", "b_ppm", "sigma_arcsec", "sigma_mm", "length_km", "sigma_per_km_mm", "n_stations",
                "sigma_per_station_mm", "cov")
 
@@ -466,9 +523,15 @@ def merge_observations(existing: Sequence[Mapping[str, Any]], imported: Sequence
         target = result[idx]
         for key in _VALUE_KEYS:
             target.pop(key, None)
-        for key in _VALUE_KEYS + _PRIOR_KEYS:
+        for key in _VALUE_KEYS + _PRIOR_KEYS + _RAW_KEYS:
             if key in obs:
                 target[key] = obs[key]
+        # the reduction record always describes the value now stored (drop a stale one)
+        tmeta = dict(target.get("metadata") or {})
+        tmeta.pop("reduction", None)
+        if (obs.get("metadata") or {}).get("reduction"):
+            tmeta["reduction"] = obs["metadata"]["reduction"]
+        target["metadata"] = tmeta
         updated += 1
     if conflicts:
         raise FieldImportError("观测 id 与工程中的类型/端点不一致（未写入）：\n" + "\n".join(conflicts))
@@ -476,10 +539,17 @@ def merge_observations(existing: Sequence[Mapping[str, Any]], imported: Sequence
 
 
 def import_observations(path: Path | str, scenario_id: Optional[str], text: str, fmt: str, *,
-                        mode: str = "merge", **options: Any) -> Dict[str, Any]:
-    """Parse field observations and write them into a project scenario (new scenario version)."""
+                        mode: str = "merge", reduce: Optional[Mapping[str, Any]] = None,
+                        **options: Any) -> Dict[str, Any]:
+    """Parse field observations and write them into a project scenario (new scenario version).
+
+    ``reduce`` (optional, e.g. ``{"surface": "ellipsoid", "refraction_k": 0.13}``) reduces the imported
+    raw terrain observations to the project's TM grid first (:mod:`ctrlnet.reduction`).
+    """
     from .store import get_scenario, load_project, update_observations
 
+    if reduce is not None and fmt == "gsi":
+        options.setdefault("raw_slope", True)
     imported = parse_observations(text, fmt, **options)
     if not imported:
         raise FieldImportError("文件中没有观测")
@@ -490,11 +560,38 @@ def import_observations(path: Path | str, scenario_id: Optional[str], text: str,
     missing = sorted({n for o in imported for n in _endpoints(o)[1:] if n not in names})
     if missing:
         raise FieldImportError("观测引用了工程中不存在的点：" + ", ".join(missing))
+    reduction = None
+    if reduce is not None:
+        imported, reduction = _reduce(project.get("points") if not scenario.get("metadata", {}).get("editor_points")
+                                      else scenario["metadata"]["editor_points"], imported, project.get("crs"), reduce)
     merged, summary = merge_observations(scenario.get("observations") or [], imported, mode=mode)
     updated = update_observations(path, sid, merged, expected_version=scenario.get("version"))
     summary.update({"scenario": sid, "format": fmt, "imported": len(imported),
                     "observations": len(updated.get("observations") or []), "version": updated.get("version")})
+    if reduction is not None:
+        summary["reduction"] = reduction
+    elif _has_raw(imported):
+        summary.setdefault("warnings", []).append(
+            "导入的距离含天顶距/斜距标记但未归算：平差将按平面距离使用其数值；如需归算请勾选“归算至投影面”（CLI --reduce）")
     return summary
+
+
+def _has_raw(observations: Sequence[Mapping[str, Any]]) -> bool:
+    from .reduction import has_raw_terrain
+    return has_raw_terrain(observations)
+
+
+def _reduce(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], crs: Any,
+            reduce: Mapping[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    from .reduction import ReductionError, ReductionOptions, reduce_observations
+    try:
+        options = ReductionOptions.from_mapping(reduce)
+    except (TypeError, ValueError) as exc:
+        raise FieldImportError(f"归算选项无效：{exc}") from exc
+    try:
+        return reduce_observations(points, observations, crs, options)
+    except ReductionError as exc:
+        raise FieldImportError(str(exc)) from exc
 
 
 def _scenario_id(path: Path | str, scenario_id: Optional[str]) -> str:
@@ -752,7 +849,7 @@ def fill_planar_from_geodetic(points: List[Dict[str, Any]], crs: Optional[str]) 
         return {"method": "tm", "crs": params["crs"], "points": [p["name"] for p in missing]}
     if crs not in (None, "") and str(crs).strip().lower() != "local":
         raise FieldImportError(f"CRS {crs} 不支持由经纬度/ECEF 计算平面坐标（支持 UTM EPSG:326xx/327xx、"
-                               "CGCS2000 3° 带 EPSG:4513–4554 与 LOCAL）；请在点文件中给出 E/N")
+                               "CGCS2000 3° 带 EPSG:4513–4554、MGA EPSG:28348–28358/7846–7859 与 LOCAL）；请在点文件中给出 E/N")
     given = [p["name"] for p in points if p.get("E") is not None]
     if given:
         raise FieldImportError("LOCAL 工程中部分点有 E/N、部分只有 ECEF/经纬度，平面框架无法统一："
@@ -776,7 +873,7 @@ def create_project(path: Path | str, points_text: str, *, points_format: str = "
                    observations_text: Optional[str] = None, observations_format: str = "csv",
                    name: str = "导入工程", crs: Optional[str] = None, unit: str = "m", xy: str = "survey",
                    overwrite: bool = False, source: Optional[Mapping[str, Any]] = None,
-                   **gsi_options: Any) -> Dict[str, Any]:
+                   reduce: Optional[Mapping[str, Any]] = None, **gsi_options: Any) -> Dict[str, Any]:
     """Create a SQLite project from generic point + observation files and return a summary."""
     from .store import save_project
 
@@ -784,7 +881,12 @@ def create_project(path: Path | str, points_text: str, *, points_format: str = "
     planar_source = fill_planar_from_geodetic(points, crs)
     observations: List[Dict[str, Any]] = []
     if observations_text is not None and observations_text.strip():
+        if reduce is not None and observations_format == "gsi":
+            gsi_options.setdefault("raw_slope", True)
         observations = parse_observations(observations_text, observations_format, require_value=False, **gsi_options)
+    reduction = None
+    if reduce is not None and observations:
+        observations, reduction = _reduce(points, observations, crs, reduce)
     payload = build_project(points, observations, name=name, crs=crs, source=source)
     if planar_source:
         payload["metadata"]["planar_from_geodetic"] = planar_source
@@ -813,6 +915,10 @@ def create_project(path: Path | str, points_text: str, *, points_format: str = "
             summary[key] = count
     if planar_source:
         summary["planar_from_geodetic"] = planar_source
+    if reduction is not None:
+        summary["reduction"] = reduction
+    elif _has_raw(observations):
+        summary["warnings"].append("距离含天顶距/斜距标记但未归算（如需归算至投影面请加 --reduce）")
     return summary
 
 

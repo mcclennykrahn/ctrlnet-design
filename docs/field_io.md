@@ -32,6 +32,13 @@ Header row required; comma, semicolon or tab separated; `#` comment lines ignore
 | `unit` | | distances `m` (default), `ft`, `usft`, `mm`; angles `dms` (default), `deg`, `gon`, `rad` |
 | `sigma` | `sigma_arcsec` | angular prior σ (″) |
 | `a_mm`, `b_ppm` | `sigma_mm` | distance prior a + b·ppm |
+| `zenith` | `zen`, `za`, `vz`, `zenith_deg` | raw distance: zenith angle (unit `zenith_unit`, default `dms`); implies `distance_type=slope` |
+| `hi`, `ht` | `ih`/`instrument_height`, `th`/`hr`/`target_height`/`prism_height` | instrument / target height above the mark (m) |
+| `distance_type` | `dist_type` | `slope` (`s`, `sd`) or `horizontal` (`h`, `hd`) |
+
+The raw-terrain columns are only used when the import asks for grid reduction (`--reduce`, panel
+“归算至投影面”, API `reduce`): see [grid_reduction.md](grid_reduction.md).  Without it the value is used as a
+plane distance as before and the import summary warns that zenith/slope data were not reduced.
 
 DMS accepts `38 48 50.7`, `38-48-50.7`, `38°48'50.7"` and packed `38.48507` (ddd.mmss).
 Angle value = azimuth(station→foresight) − azimuth(station→backsight).
@@ -53,7 +60,11 @@ Angle value = azimuth(station→foresight) − azimuth(station→backsight).
   separate scenarios or use angles) and `distance` observations.
 * Units from the word-info unit digit: distances 0 / 6 / 8 = m (1 / 0.1 / 0.01 mm), 1 / 7 = int. ft
   (1/1000, 1/10000); angles 2 = gon, 3 = decimal degrees, 4 = DDDMMSSs, 5 = mil.
-* Not handled: codes/attributes (41–49), target/instrument heights, atmospheric ppm (word 51),
+* With grid reduction requested (`--reduce` / panel / API `reduce`), slope distances (31) are kept raw
+  with their mean zenith (22), instrument height (word 88 of the setup block) and reflector height
+  (87) as `distance_type=slope`, then reduced by `ctrlnet.reduction` (refraction, heights, ellipsoid,
+  line scale factor); otherwise they are levelled by sin(zenith) as above.
+* Not handled: codes/attributes (41–49), atmospheric ppm (word 51),
   reflector constants, levelling records. Verify against your instrument's export settings: the
   parser was tested on GSI generated from the Leica word layout, not on files from a real instrument.
 

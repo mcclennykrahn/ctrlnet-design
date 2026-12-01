@@ -76,6 +76,50 @@ def adjust_main(argv=None):
     return 0
 
 
+def _add_reduction_args(parser, *, flag: bool = True) -> None:
+    group = parser.add_argument_group("观测归算至投影面（ctrlnet.reduction；需工程 CRS 为 UTM / CGCS2000 3° / MGA）")
+    if flag:
+        group.add_argument("--reduce", action="store_true",
+                           help="导入时把斜距/平距归算到椭球面（或大地水准面）再乘线尺度比，方向/角度加 t−T 改正")
+    group.add_argument("--surface", choices=("ellipsoid", "sealevel"), default="ellipsoid",
+                       help="ellipsoid：用大地高 h（h_ell 或 H+zeta_m/--geoid-n）；sealevel：用高程 H")
+    group.add_argument("--refraction-k", type=float, default=0.13, help="大气折光系数 k（天顶距算高差用，默认 0.13）")
+    group.add_argument("--geoid-n", type=float, help="点无 zeta_m/h_ell 时使用的常数高程异常 N（m）")
+    group.add_argument("--azimuth", choices=("skip", "geodetic"), default="skip",
+                       help="方位角观测：skip（视为已是坐标方位角）或 geodetic（大地方位角 → 坐标弦方位角）")
+    group.add_argument("--no-grid", action="store_true", help="只归算到椭球面/大地水准面，不乘投影线尺度比")
+    group.add_argument("--no-arc-to-chord", action="store_true", help="不加方向弧弦改正 t−T")
+
+
+def _reduction_options(args):
+    return {"surface": args.surface, "refraction_k": args.refraction_k, "geoid_n_m": args.geoid_n,
+            "azimuth": args.azimuth, "to_grid": not args.no_grid, "arc_to_chord": not args.no_arc_to_chord}
+
+
+def reduce_main(argv=None):
+    parser = argparse.ArgumentParser(prog="ctrlnet reduce",
+                                     description="把工程方案中尚未归算的外业观测归算至投影面（生成新方案版本；--dry-run 只预览）")
+    parser.add_argument("project", type=Path)
+    parser.add_argument("--scenario")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--rows", action="store_true", help="输出逐条归算明细")
+    _add_reduction_args(parser, flag=False)
+    args = parser.parse_args(argv)
+    if not args.project.is_file():
+        parser.error(f"工程文件不存在：{args.project}")
+    from .reduction import ReductionError, ReductionOptions, reduce_project_observations
+    try:
+        summary = reduce_project_observations(args.project, args.scenario, dry_run=args.dry_run,
+                                              options=ReductionOptions.from_mapping(_reduction_options(args)))
+    except (ReductionError, KeyError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not args.rows:
+        summary.pop("rows", None)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
 def import_main(argv=None):
     parser = argparse.ArgumentParser(prog="ctrlnet import", description="导入外业观测（CSV / JSON / Leica GSI）到工程方案")
     parser.add_argument("file", type=Path, help="观测文件")
@@ -87,6 +131,7 @@ def import_main(argv=None):
     parser.add_argument("--a-mm", type=float, help="GSI 距离先验 a（mm）")
     parser.add_argument("--b-ppm", type=float, help="GSI 距离先验 b（ppm）")
     parser.add_argument("--sigma", type=float, help="GSI 方向先验 σ（″）")
+    _add_reduction_args(parser)
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
@@ -97,7 +142,8 @@ def import_main(argv=None):
     options = {"a_mm": args.a_mm, "b_ppm": args.b_ppm, "sigma_arcsec": args.sigma} if fmt == "gsi" else {}
     try:
         summary = import_observations(args.project, args.scenario, args.file.read_text(encoding="utf-8-sig"), fmt,
-                                      mode=args.mode, **options)
+                                      mode=args.mode, reduce=_reduction_options(args) if args.reduce else None,
+                                      **options)
     except (FieldImportError, KeyError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -121,6 +167,7 @@ def new_main(argv=None):
     parser.add_argument("--a-mm", type=float, help="GSI 距离先验 a（mm）")
     parser.add_argument("--b-ppm", type=float, help="GSI 距离先验 b（ppm）")
     parser.add_argument("--sigma", type=float, help="GSI 方向先验 σ（″）")
+    _add_reduction_args(parser)
     args = parser.parse_args(argv)
     if not args.points.is_file():
         parser.error(f"点文件不存在：{args.points}")
@@ -137,7 +184,7 @@ def new_main(argv=None):
             observations_format=ofmt, name=args.name or args.project.stem, crs=args.crs, unit=args.unit, xy=args.xy,
             overwrite=args.overwrite,
             source={"points": args.points.name, "observations": args.observations.name if args.observations else None},
-            **options)
+            reduce=_reduction_options(args) if args.reduce else None, **options)
     except (FieldImportError, KeyError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -231,7 +278,7 @@ def geoid_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "import": "导入外业观测（CSV/JSON/GSI）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -251,6 +298,8 @@ def main(argv=None):
         return import_main(argv[1:])
     if args.command == "new":
         return new_main(argv[1:])
+    if args.command == "reduce":
+        return reduce_main(argv[1:])
     if args.command == "tiles":
         return tiles_main(argv[1:])
     if args.command == "network":
