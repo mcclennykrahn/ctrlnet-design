@@ -612,4 +612,5 @@ def __getattr__(name: str):
         return _default_app
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-__all__ = ["app", "build_profile", "create_app", "parse_endpoint"]
+# "app" is deliberately not in __all__: a star-import must not build it (see __getattr__).
+__all__ = ["build_profile", "create_app", "parse_endpoint"]

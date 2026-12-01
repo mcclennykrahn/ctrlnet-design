@@ -21,7 +21,7 @@ def test_import_does_not_touch_project(tmp_path):
     db = tmp_path / "demo.sqlite"
     shutil.copy2(DEMO, db)
     before = hashlib.sha256(db.read_bytes()).hexdigest()
-    proc = _run("import ctrlnet.webmap.app as m; from ctrlnet.webmap.app import create_app, build_profile; "
+    proc = _run("import ctrlnet.webmap.app as m; from ctrlnet.webmap.app import create_app, build_profile; from ctrlnet.webmap.app import *; "
                 "print('_default_app' in vars(m) and m._default_app is None)", db)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "True"
