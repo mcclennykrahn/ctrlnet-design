@@ -1105,6 +1105,7 @@
           body.append(tr);
         });
         document.getElementById("measured-md").href = query("&format=md");
+        ["csv", "obs-csv", "geojson", "dxf"].forEach(f => { document.getElementById("measured-" + f).href = query("&format=" + f); });
         status.textContent = "实测平差完成（" + (data.snooping.test === "w" ? "Baarda w" : "Pope τ") + "，临界值 " + fmt(data.snooping.critical_value, 2) + "）" +
           (data.sigma0_hat < 1e-6 && data.dof > 0 ? "\n注意：残差≈0，观测值与工程坐标完全一致，可能是设计值而非外业实测值。" : "");
         box.hidden = false;
@@ -1112,6 +1113,30 @@
       } catch (err) {
         status.className = "error"; status.textContent = "实测平差失败：" + err.message;
       } finally { run.disabled = false; }
+    });
+    const importBtn = document.getElementById("measured-import-run");
+    importBtn.addEventListener("click", async () => {
+      const file = document.getElementById("measured-file").files[0];
+      status.className = "";
+      if (!file) { status.className = "error"; status.textContent = "请先选择观测文件"; return; }
+      if (file.size > 5000000) { status.className = "error"; status.textContent = "观测文件过大（上限 5 MB）"; return; }
+      importBtn.disabled = true; status.textContent = "正在导入 " + file.name + "…";
+      try {
+        const text = await file.text();
+        const response = await fetch("/api/observations/import", {
+          method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
+          body: JSON.stringify({scenario: state.selectedScenario, text: text, filename: file.name,
+            format: document.getElementById("measured-format").value, mode: document.getElementById("measured-mode").value}),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+        box.hidden = true;
+        status.textContent = "已导入 " + data.imported + " 条（" + data.format + "，" + (data.mode === "replace" ? "替换" : "合并") +
+          "）：更新 " + data.updated + "，新增 " + data.added + "；方案现有 " + data.observations + " 条观测（版本 " + data.version + "）。点击“运行实测平差”（地图图层请刷新页面）。";
+        window.ctrlnetMeasuredImport = data;
+      } catch (err) {
+        status.className = "error"; status.textContent = "导入失败：" + err.message;
+      } finally { importBtn.disabled = false; }
     });
   }
 

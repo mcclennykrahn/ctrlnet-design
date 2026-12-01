@@ -10,10 +10,10 @@ import re
 import sqlite3
 from math import isfinite
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -456,7 +456,7 @@ def create_app(
         test: str = Query("w", pattern="^(w|tau)$", description="w（Baarda）或 tau（Pope）"),
         robust: str = Query("none", pattern="^(none|huber|igg3)$"),
         alpha: float = Query(0.001, gt=0.0, lt=0.5, description="数据探测显著性"),
-        format: str = Query("json", pattern="^(json|md)$"),
+        format: str = Query("json", pattern="^(json|md|csv|obs-csv|geojson|dxf)$"),
     ) -> Response:
         from ..measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
         from ..exceptions import AdjustmentError
@@ -467,10 +467,46 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:
             raise HTTPException(status_code=422, detail=f"平差失败：{exc}") from exc
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
         if format == "md":
             return Response(measured_report_markdown(result), media_type="text/markdown; charset=utf-8",
-                            headers={"Content-Disposition": 'attachment; filename="measured_%s.md"' % re.sub(r"[^A-Za-z0-9_.-]", "_", sid), "Cache-Control": "no-store"})
+                            headers={"Content-Disposition": 'attachment; filename="measured_%s.md"' % safe, "Cache-Control": "no-store"})
+        if format != "json":
+            from ..fieldio import export_measured
+            from ..store import snapshot
+            content, media, suffix = export_measured(result, snapshot(store.project_path, sid)["payload"], format,
+                                                     crs=store.project.get("crs"))
+            stem = "measured_obs" if format == "obs-csv" else "measured"
+            return Response(content, media_type=media, headers={
+                "Content-Disposition": 'attachment; filename="%s_%s.%s"' % (stem, safe, suffix), "Cache-Control": "no-store"})
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/observations/import", summary="导入外业观测（CSV / JSON / Leica GSI）到方案")
+    def import_field_observations(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..fieldio import FORMATS_IN, FieldImportError, guess_format, import_observations
+        from ..store import VersionConflictError
+        sid = _scenario_or_404(payload.get("scenario"))
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(status_code=422, detail="缺少观测文件内容 text")
+        if len(text) > 5_000_000:
+            raise HTTPException(status_code=413, detail="观测文件过大（上限 5 MB）")
+        fmt = str(payload.get("format") or "auto").lower()
+        if fmt == "auto":
+            fmt = guess_format(str(payload.get("filename") or "obs.csv"))
+        if fmt not in FORMATS_IN:
+            raise HTTPException(status_code=422, detail=f"未知格式 {fmt!r}")
+        mode = str(payload.get("mode") or "merge")
+        try:
+            summary = import_observations(store.project_path, sid, text, fmt, mode=mode)
+        except FieldImportError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except VersionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:  # e.g. scenario not in draft state
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        store.reload()
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/report.md", summary="下载 Markdown 设计报告")
     def report_md(scenario: Optional[str] = Query(None)) -> Response:

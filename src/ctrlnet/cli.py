@@ -17,12 +17,13 @@ def adjust_main(argv=None):
     parser.add_argument("--test", choices=("w", "tau"), default="w", help="粗差探测统计量：Baarda w（默认）或 Pope τ")
     parser.add_argument("--alpha", type=float, default=0.001, help="粗差探测显著性（默认 0.001，|w|>3.29）")
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计")
-    parser.add_argument("--format", choices=("json", "md"), default="json", help="输出格式（md 仅用于 --measured）")
+    parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "geojson", "dxf"), default="json",
+                        help="输出格式（md/csv/obs-csv/geojson/dxf 仅用于 --measured）")
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
-    if args.format == "md" and not args.measured:
-        parser.error("--format md 需要 --measured")
+    if args.format != "json" and not args.measured:
+        parser.error(f"--format {args.format} 需要 --measured")
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
@@ -37,7 +38,15 @@ def adjust_main(argv=None):
         except AdjustmentError as exc:
             print(f"平差失败：{exc}", file=sys.stderr)
             return 2
-        content = measured_report_markdown(result) if args.format == "md" else json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+        if args.format in ("csv", "obs-csv", "geojson", "dxf"):
+            from .fieldio import export_measured
+            from .store import load_project, snapshot
+            payload = snapshot(args.project, args.scenario)["payload"]
+            content = export_measured(result, payload, args.format, crs=load_project(args.project).get("crs"))[0]
+        elif args.format == "md":
+            content = measured_report_markdown(result)
+        else:
+            content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     else:
         from .store import get_or_compute_result
         result = get_or_compute_result(args.project, args.scenario, force=args.force)
@@ -47,6 +56,35 @@ def adjust_main(argv=None):
         args.out.write_text(content, encoding="utf-8")
     else:
         print(content, end="")
+    return 0
+
+
+def import_main(argv=None):
+    parser = argparse.ArgumentParser(prog="ctrlnet import", description="导入外业观测（CSV / JSON / Leica GSI）到工程方案")
+    parser.add_argument("file", type=Path, help="观测文件")
+    parser.add_argument("--project", required=True, type=Path)
+    parser.add_argument("--scenario")
+    parser.add_argument("--format", choices=("auto", "csv", "json", "gsi"), default="auto")
+    parser.add_argument("--mode", choices=("merge", "replace"), default="merge",
+                        help="merge：按 id 或端点匹配写入观测值并追加新观测；replace：整体替换方案观测")
+    parser.add_argument("--a-mm", type=float, help="GSI 距离先验 a（mm）")
+    parser.add_argument("--b-ppm", type=float, help="GSI 距离先验 b（ppm）")
+    parser.add_argument("--sigma", type=float, help="GSI 方向先验 σ（″）")
+    args = parser.parse_args(argv)
+    if not args.project.is_file():
+        parser.error(f"工程文件不存在：{args.project}")
+    if not args.file.is_file():
+        parser.error(f"观测文件不存在：{args.file}")
+    from .fieldio import FieldImportError, guess_format, import_observations
+    fmt = guess_format(args.file.name) if args.format == "auto" else args.format
+    options = {"a_mm": args.a_mm, "b_ppm": args.b_ppm, "sigma_arcsec": args.sigma} if fmt == "gsi" else {}
+    try:
+        summary = import_observations(args.project, args.scenario, args.file.read_text(encoding="utf-8-sig"), fmt,
+                                      mode=args.mode, **options)
+    except (FieldImportError, KeyError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -66,7 +104,7 @@ def tiles_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "import": "导入外业观测（CSV/JSON/GSI）", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     subparsers = parser.add_subparsers(dest="command", required=True)
     for name, description in descriptions.items():
@@ -78,6 +116,8 @@ def main(argv=None):
         return run(argv[1:])
     if args.command == "adjust":
         return adjust_main(argv[1:])
+    if args.command == "import":
+        return import_main(argv[1:])
     if args.command == "tiles":
         return tiles_main(argv[1:])
     if args.command == "report":

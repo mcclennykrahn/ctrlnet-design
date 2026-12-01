@@ -95,6 +95,15 @@ class ProjectStore:
         self._result_cache: dict[str, dict] = {}
         self._report_cache: dict[tuple[str, str], tuple[bytes, str, str]] = {}
 
+    def reload(self) -> None:
+        """Re-read the project after an external write (e.g. observation import) and drop caches."""
+        with self._lock:
+            self.project = load_project(self.project_path)
+            self._layers.clear()
+            self._scenario_cache.clear()
+            self._result_cache.clear()
+            self._report_cache.clear()
+
     # ---- 路径 -----------------------------------------------------
     @property
     def terrain_metadata(self) -> dict:

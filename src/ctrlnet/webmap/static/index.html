@@ -87,11 +87,27 @@
         <label>稳健 <select id="measured-robust"><option value="none">无</option><option value="igg3">IGG-III</option><option value="huber">Huber</option></select></label>
         <button id="measured-run" class="btn" type="button">运行实测平差</button>
       </div>
+      <details class="measured-import" id="measured-import">
+        <summary>导入外业观测（CSV / JSON / Leica GSI）</summary>
+        <div class="measured-controls">
+          <input id="measured-file" type="file" accept=".csv,.txt,.tsv,.json,.gsi" aria-label="观测文件">
+          <label>格式 <select id="measured-format"><option value="auto">按扩展名</option><option value="csv">CSV</option><option value="json">JSON</option><option value="gsi">Leica GSI</option></select></label>
+          <label>方式 <select id="measured-mode"><option value="merge">合并（按 id / 端点写入观测值）</option><option value="replace">替换方案全部观测</option></select></label>
+          <button id="measured-import-run" class="btn" type="button">导入</button>
+        </div>
+        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）。详见 docs/field_io.md。</p>
+      </details>
       <div id="measured-status" role="status" aria-live="polite"></div>
       <div id="measured-result" hidden>
         <dl id="measured-summary" class="measured-summary"></dl>
         <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>观测</th><th>残差</th><th>统计量</th><th>状态</th></tr></thead><tbody id="measured-obs"></tbody></table></div>
         <a id="measured-md" class="report-btn" href="#" download>下载实测平差报告（MD）</a>
+        <div class="measured-exports" id="measured-exports">导出：
+          <a id="measured-csv" href="#" download>点位 CSV</a>
+          <a id="measured-obs-csv" href="#" download>观测 CSV</a>
+          <a id="measured-geojson" href="#" download>GeoJSON</a>
+          <a id="measured-dxf" href="#" download>DXF</a>
+        </div>
       </div>
     </section>
 
