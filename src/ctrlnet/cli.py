@@ -272,6 +272,53 @@ def network_main(argv=None):
     return 0
 
 
+def closures_main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="ctrlnet closures",
+        description="平差前闭合差检核：水准环 / 附合路线 / 往返测段（k√L），GNSS 独立环 / 附合路线 / 重复基线（GB/T 18314）")
+    parser.add_argument("file", type=Path, nargs="?", help="网 JSON 或点 CSV（与 ctrlnet network 相同）；用 --project 时省略")
+    parser.add_argument("observations", type=Path, nargs="?", help="观测/基线 CSV（点文件为 CSV 时必填）")
+    parser.add_argument("--type", choices=("leveling", "gnss3d"), help="网类型（CSV 输入必填）")
+    parser.add_argument("--project", type=Path, help="工程文件（.sqlite）：检核方案中的水准和 GNSS 三维观测")
+    parser.add_argument("--scenario", help="方案 id（默认工程的默认方案）")
+    parser.add_argument("--grade", default="3", help="水准等级 2 / 3 / 4（±4 / 12 / 20 √L mm，平原）或系数 k（mm/√km），默认 3")
+    parser.add_argument("--gnss-a", type=float, default=10.0, help="GNSS 接收机标称固定误差 a（mm），默认 10")
+    parser.add_argument("--gnss-b", type=float, default=5.0, help="GNSS 接收机标称比例误差 b（ppm），默认 5")
+    parser.add_argument("--format", choices=("json", "md"), default="md")
+    parser.add_argument("--out", type=Path, help="写入文件（默认标准输出）")
+    parser.add_argument("--strict", action="store_true", help="有超限项时退出码为 1")
+    args = parser.parse_args(argv)
+    from .closures import ClosureError, closures_from_payload, closures_markdown, gnss_closures, leveling_closures
+    from .measured_networks import MeasuredNetworkError, load_network_input
+    try:
+        if args.project:
+            from .store import snapshot
+            result = closures_from_payload(snapshot(args.project, args.scenario)["payload"], grade=args.grade,
+                                           a_mm=args.gnss_a, b_ppm=args.gnss_b)
+        elif args.file:
+            data = load_network_input(args.file, args.observations, args.type)
+            kind = str(data.get("type") or data.get("network_type") or "").lower()
+            if kind in ("leveling", "levelling", "level"):
+                net = leveling_closures(data.get("points") or [], data.get("observations") or [], grade=args.grade)
+            elif kind in ("gnss3d", "gnss", "gps"):
+                net = gnss_closures(data.get("points") or [], data.get("baselines") or data.get("observations") or [],
+                                    a_mm=args.gnss_a, b_ppm=args.gnss_b)
+            else:
+                raise ClosureError(f"未知网类型 {kind!r}（leveling 或 gnss3d）")
+            result = {"networks": [net], "n_failed": net["n_failed"]}
+        else:
+            parser.error("需要网文件或 --project")
+    except (ClosureError, MeasuredNetworkError, KeyError, OSError, ValueError) as exc:
+        print(f"ctrlnet closures: {exc}", file=sys.stderr)
+        return 2
+    content = closures_markdown(result) if args.format == "md" else json.dumps(result, ensure_ascii=False, indent=2)
+    if args.out:
+        args.out.write_text(content + ("" if content.endswith("\n") else "\n"), encoding="utf-8")
+    else:
+        print(content)
+    return 1 if args.strict and result["n_failed"] else 0
+
+
 def geoid_main(argv=None):
     parser = argparse.ArgumentParser(prog="ctrlnet geoid",
                                      description="大地水准面 / 高程异常格网：导入（GTX、ISG 2.0、ESRI ASCII、GeoTIFF）、查看、清除")
@@ -316,7 +363,7 @@ def geoid_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -345,6 +392,8 @@ def main(argv=None):
         return tiles_main(argv[1:])
     if args.command == "network":
         return network_main(argv[1:])
+    if args.command == "closures":
+        return closures_main(argv[1:])
     if args.command == "report":
         from .report import main as run
     elif args.command == "package":

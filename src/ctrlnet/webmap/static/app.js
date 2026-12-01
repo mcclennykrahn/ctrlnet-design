@@ -1890,6 +1890,68 @@
     window.ctrlnetHelmertBound = true;
   }
 
+  // pre-adjustment closure checks (levelling loops / routes / forward-back, GNSS independent loops / repeats)
+  function setupClosures() {
+    const run = document.getElementById("closure-run"), status = document.getElementById("closure-status");
+    const out = document.getElementById("closure-result"), md = document.getElementById("closure-md");
+    const query = (fmt) => "/api/closures?scenario=" + encodeURIComponent(state.selectedScenario) +
+      "&grade=" + encodeURIComponent(document.getElementById("closure-grade").value) +
+      "&gnss_a=" + encodeURIComponent(document.getElementById("closure-gnss-a").value || "10") +
+      "&gnss_b=" + encodeURIComponent(document.getElementById("closure-gnss-b").value || "5") + (fmt ? "&format=" + fmt : "");
+    const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
+    const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
+    const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
+    run.addEventListener("click", async () => {
+      run.disabled = true; out.textContent = ""; md.hidden = true; status.textContent = "正在检核…";
+      window.ctrlnetClosures = null;
+      try {
+        const response = await fetch(query(), {headers: {Accept: "application/json"}});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+        if (!data.networks.length) { status.textContent = "当前方案没有水准或 GNSS 三维观测，无闭合差可检核。"; window.ctrlnetClosures = data; return; }
+        const lines = [];
+        data.networks.forEach(net => {
+          const lev = net.network === "leveling";
+          lines.push((lev ? "水准网 " + net.rule : "GNSS 三维网 σ = " + fmt(net.sigma_mm, 2) + " mm（a " + net.a_mm + " mm + b " + net.b_ppm + " ppm × 平均边长 " + fmt(net.mean_baseline_km, 3) + " km）") +
+            "：独立环 " + net.n_loops + "、附合路线 " + net.n_routes + "、" + (lev ? "往返/重复测段 " : "重复基线 ") + net.n_repeats +
+            "；" + (net.n_failed ? net.n_failed + " 项超限" : "已检核项全部合格") + (net.n_unchecked ? "；" + net.n_unchecked + " 项缺 length_km 未判定" : ""));
+          if (lev && net.mw_mm !== null) lines.push("每千米全中误差 M_W = " + fmt(net.mw_mm, 2) + " mm（" + net.mw_loops + " 个环" + (net.mw_applicable ? "" : "，环数 ≤ 20 仅供参考") + "）");
+          const wrap = document.createElement("div"); wrap.className = "measured-table-wrap";
+          const table = document.createElement("table"); table.className = "measured-table"; table.dataset.network = net.network;
+          const head = lev ? ["类型", "路线", "测段", "L km", "W mm", "限差 mm", "结论"]
+                           : ["类型", "路线", "n", "W_X", "W_Y", "W_Z", "W_S mm", "限差 分量/W_S", "结论"];
+          const thr = document.createElement("tr"); head.forEach(h => { const th = document.createElement("th"); th.textContent = h; thr.append(th); });
+          const thead = document.createElement("thead"); thead.append(thr); table.append(thead);
+          const body = document.createElement("tbody");
+          net.loops.forEach(lp => {
+            const tr = document.createElement("tr"); const [v, cls] = verdict(lp.ok);
+            cell(tr, lp.kind === "loop" ? "环" : "附合"); cell(tr, lp.route); cell(tr, String(lp.n));
+            if (lev) { cell(tr, num(lp.length_km, 3)); cell(tr, num(lp.w_mm, 1)); cell(tr, num(lp.limit_mm, 1)); }
+            else { cell(tr, num(lp.wx_mm, 1)); cell(tr, num(lp.wy_mm, 1)); cell(tr, num(lp.wz_mm, 1)); cell(tr, num(lp.ws_mm, 1));
+                   cell(tr, num(lp.limit_component_mm, 1) + " / " + num(lp.limit_mm, 1)); }
+            cell(tr, v, cls); body.append(tr);
+          });
+          net.repeats.forEach(rp => {
+            const tr = document.createElement("tr"); const [v, cls] = verdict(rp.ok);
+            cell(tr, lev ? (rp.opposite ? "往返" : "重复") : "重复基线"); cell(tr, rp.from + " – " + rp.to + "（" + rp.ids.join(" / ") + "）"); cell(tr, "1");
+            if (lev) { cell(tr, num(rp.length_km, 3)); cell(tr, num(rp.w_mm, 1)); cell(tr, num(rp.limit_mm, 1)); }
+            else { cell(tr, ""); cell(tr, ""); cell(tr, ""); cell(tr, "d_s " + num(rp.ds_mm, 1)); cell(tr, num(rp.limit_mm, 1)); }
+            cell(tr, v, cls); body.append(tr);
+          });
+          table.append(body); wrap.append(table); out.append(wrap);
+        });
+        status.textContent = lines.join("\n");
+        md.href = query("md"); md.hidden = false;
+        window.ctrlnetClosures = data;
+      } catch (err) {
+        status.textContent = "闭合差检核失败：" + err.message;
+        window.ctrlnetClosures = {error: err.message};
+      } finally {
+        run.disabled = false;
+      }
+    });
+  }
+
   async function boot() {
     try {
       const project = await getJSON("/api/project");
@@ -1909,6 +1971,7 @@
       await setupDashboardBasemaps();
       setupVersionList();
       setupMeasured();
+      setupClosures();
       setupHelmert();
       updateReportLinks();
       await loadRegistration();

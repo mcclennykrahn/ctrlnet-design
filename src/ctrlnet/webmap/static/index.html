@@ -94,6 +94,18 @@
         <button id="hybrid-design-run" class="btn btn-secondary" type="button" title="平面 + 水准 + GNSS 同一法方程的先验精度与可靠性；不需要观测值，用当前 ζ 模型">联合设计精度</button>
         <button id="design-ellipse-run" class="btn btn-secondary" type="button" title="设计（先验）误差椭圆：σ0 = 1、χ² 置信系数（95% 点位 2.4477），按上面的模型 / ζ / 相对限差；不需要观测值">设计（先验）椭圆</button>
       </div>
+      <details class="measured-import" id="closure-check">
+        <summary>闭合差检核（平差前：水准环 / 附合路线，GNSS 独立环 / 重复基线）</summary>
+        <div class="measured-controls">
+          <label title="水准环线、附合路线、往返测段闭合差限差 ±k√L mm（L 为路线长 km，需要 length_km）">水准等级 <select id="closure-grade"><option value="2">二等 4√L</option><option value="3" selected>三等 12√L</option><option value="4">四等 20√L</option></select></label>
+          <label title="GB/T 18314：σ = √(a² + (b·d)²)，d 为实际平均边长；按外业接收机标称精度填写">GNSS a <input id="closure-gnss-a" type="number" min="0" step="0.5" value="10" style="width:4em"> mm</label>
+          <label>b <input id="closure-gnss-b" type="number" min="0" step="0.5" value="5" style="width:4em"> ppm</label>
+          <button id="closure-run" class="btn" type="button">检核闭合差</button>
+          <a id="closure-md" class="btn btn-secondary" href="#" hidden>下载 Markdown</a>
+        </div>
+        <pre class="measured-status" id="closure-status" style="white-space:pre-wrap">按当前方案的水准 / GNSS 三维观测检核。</pre>
+        <div id="closure-result"></div>
+      </details>
       <details class="measured-import" id="geoid-import">
         <summary>高程异常格网（GTX / ISG 2.0 / ESRI ASCII / GeoTIFF）</summary>
         <div class="measured-controls">

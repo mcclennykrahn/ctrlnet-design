@@ -165,6 +165,23 @@ from Ghilani & Wolf §17.8 (ECEF points, two fixed stations) reproduces referenc
 27 dof and the published coordinates/σ; Example 12.1 reproduces the heights to 0.1 mm; a composite
 project (Example 16.2 planar + Example 12.1 levelling relabelled onto Q/R/S/T) reproduces both books.
 
+## 平差前闭合差检核（水准环 / 附合路线，GNSS 独立环 / 重复基线）
+
+外业数据进平差之前，先检核每个独立闭合环、已知点之间的附合路线，以及同一测段 / 基线的重复观测。
+
+* **水准**：W = Σdh − (H_终 − H_始)，限差 ±k√L mm（L 为路线长，km，取各测段 `length_km` 之和）。k 取 4 / 12 / 20，对应 二 / 三 / 四等（平原；GB/T 12897-2006、GB/T 12898-2009），也可以直接给 k。往返测不符值的限差也是 k√L，L 取测段长。测段缺 `length_km` 时只列出 W，不做判定。环数超过 20 时另给每千米全中误差 M_W = √([WW/F]/N)，限值为 2 / 6 / 10 mm；环数不足 20 时只作参考。
+* **GNSS 三维**（GB/T 18314-2009 §12.2.5、§12.2.7）：σ = √(a² + (b·d)²)，a、b 为外业接收机的标称精度，d 为实际平均边长。独立环或附合路线（n 条边）要求 W_X、W_Y、W_Z ≤ 3√n·σ，且 W_S ≤ 3√(3n)·σ。重复基线要求长度较差 d_s ≤ 2√2·σ（GB/T 18314-2001 §12.2.2）。a、b 默认 10 mm + 5 ppm（2001 版 C 级上限），请改为所用接收机的标称值。
+* **环的选取**：独立环取观测图的最短独立环组（Horton 候选环加 GF(2) 消元，按边长加权），环数 = 边数 − 点数 + 连通分量数。附合路线在每个连通部分里，从第一个已知点出发，取到其它每个已知点的最短路线，共 K − 1 条。同一对点的重复观测单独比较，进图时只保留一条。
+* **用法**：
+  * 命令行：`ctrlnet closures 网.json`（或 点.csv 观测.csv `--type leveling|gnss3d`），或 `ctrlnet closures --project 工程.sqlite --scenario base`。参数 `--grade 2|3|4|k`、`--gnss-a 5 --gnss-b 1`、`--format md|json`；加 `--strict` 时，有超限项则退出码为 1。
+  * API：`/api/closures?scenario=&grade=&gnss_a=&gnss_b=&format=json|md`。
+  * 网页：实测面板里的「闭合差检核」，每个环 / 路线 / 重复观测各占一行，超限项标红，可下载 Markdown。
+* **验证**（`tests/test_closures.py`）：
+  * Ghilani 例 12.1 的三个环 W = −12 / −6 / +10 mm，与按书中 dh 手算一致。
+  * Ghilani §17.8：6 个独立环、1 条 A→B 附合路线、2 对重复基线，W 与手算一致。
+  * 两例都满足 W = Σ符号·v（v 为最小二乘残差），这是与平差模块的独立对照。
+  * 人为加入粗差后，超限的正好是经过该观测的环。
+
 ## 无观测 / 观测不足的工程
 
 只有点、还没有观测（或观测不足、基准缺失导致设计矩阵秩亏）的工程也能正常打开网页面板：

@@ -116,6 +116,81 @@ def check_dashboard_level(page, before):
                                 / (before['features'][0]['reach'] / before['features'][0]['scale'])}}
 
 
+def check_closures(page, base, kind):
+    """Pre-adjustment closure panel: browser result == /api/closures JSON, one table row per loop / route /
+    repeat, '超限' cells == n_failed, book misclosures (Ghilani 12.1: −12 / −6 / +10 mm, +40 mm in the loops
+    through AB in the levelling project with the imported AB blunder; 17.8: 6 loops,
+    1 route A→B, 2 repeated baselines), hybrid: failing levelling loops all contain the blundered L34."""
+    page.evaluate('document.getElementById("closure-check").open = true')
+    page.select_option('#closure-grade', '3')
+    page.fill('#closure-gnss-a', '5')
+    page.fill('#closure-gnss-b', '1')
+    page.evaluate('window.ctrlnetClosures = null')
+    page.click('#closure-run')
+    page.wait_for_function('window.ctrlnetClosures !== null', timeout=60000)
+    data = page.evaluate('window.ctrlnetClosures')
+    assert 'error' not in data, data
+    api = page.request.get(base + '/api/closures?scenario=base&grade=3&gnss_a=5&gnss_b=1')
+    assert api.ok and api.json() == data
+    nets = {n['network']: n for n in data['networks']}
+    expect = {'gnss': ['gnss3d'], 'leveling': ['leveling'], 'mixed': ['leveling'], 'hybrid': ['leveling', 'gnss3d']}[kind]
+    assert [n['network'] for n in data['networks']] == expect, list(nets)
+    tables = page.evaluate("""() => [...document.querySelectorAll('#closure-result table')].map(t => ({
+        network: t.dataset.network, rows: t.querySelectorAll('tbody tr').length,
+        fails: [...t.querySelectorAll('tbody td.fail')].length}))""")
+    for t, n in zip(tables, data['networks']):
+        assert t['network'] == n['network'] and t['rows'] == len(n['loops']) + len(n['repeats']), (t, n['network'])
+        assert t['fails'] == n['n_failed'], (t, n['n_failed'])
+    rec = {k: {f: n[f] for f in ('n_loops', 'n_routes', 'n_repeats', 'n_checked', 'n_failed', 'n_unchecked')}
+           for k, n in nets.items()}
+    if kind in ('leveling', 'mixed'):
+        lev = nets['leveling']
+        # leveling project carries the imported +40 mm AB blunder: book −12 / −6 → +28 / +34 in the loops through AB
+        ab = 'Q' if kind == 'mixed' else 'A'
+        want = [-12, -6, 10] if kind == 'mixed' else [10, 28, 34]
+        assert sorted(round(lp['w_mm']) for lp in lev['loops']) == want and lev['n_unchecked'] == 3, lev['loops']
+        if kind == 'leveling':
+            assert all((round(lp['w_mm']) in (28, 34)) == ('AB' in [i.lstrip('−') for i in lp['observations']])
+                       for lp in lev['loops']), lev['loops']
+        assert all(lp['route'].startswith(ab + ' → ') for lp in lev['loops'])
+        rec['leveling']['w_mm'] = [round(lp['w_mm'], 3) for lp in lev['loops']]
+    if kind == 'gnss':
+        g = nets['gnss3d']
+        assert (g['n_loops'], g['n_routes'], g['n_repeats']) == (6, 1, 2), rec
+        route = next(lp for lp in g['loops'] if lp['kind'] == 'route')
+        assert route['known'] == ['A', 'B'], route
+        rec['gnss3d'].update(sigma_mm=g['sigma_mm'], max_ws_mm=max(lp['ws_mm'] for lp in g['loops']),
+                             worst_ratio=max(lp['ratio'] for lp in g['loops']))
+    if kind == 'hybrid':
+        lev = nets['leveling']
+        assert (lev['n_loops'], lev['n_routes']) == (2, 1) and lev['n_unchecked'] == 0, rec
+        failed = [lp for lp in lev['loops'] if lp['ok'] is False]
+        assert all('L34' in [i.lstrip('−') for i in lp['observations']] for lp in failed), failed
+        ok_l34 = [lp for lp in lev['loops'] if 'L34' not in [i.lstrip('−') for i in lp['observations']]]
+        assert all(lp['ok'] for lp in ok_l34), ok_l34
+        rec['leveling']['loops'] = [{'route': lp['route'], 'w_mm': round(lp['w_mm'], 2), 'limit_mm': round(lp['limit_mm'], 2),
+                                     'ok': lp['ok']} for lp in lev['loops']]
+        page.select_option('#closure-grade', '2')  # 二等 4√L: the +30 mm L34 blunder must show up
+        page.evaluate('window.ctrlnetClosures = null')
+        page.click('#closure-run')
+        page.wait_for_function('window.ctrlnetClosures !== null', timeout=60000)
+        lev2 = page.evaluate('window.ctrlnetClosures')['networks'][0]
+        f2 = [lp for lp in lev2['loops'] if lp['ok'] is False]
+        assert f2 and all('L34' in [i.lstrip('−') for i in lp['observations']] for lp in f2), lev2['loops']
+        assert all(lp['ok'] for lp in lev2['loops'] if 'L34' not in [i.lstrip('−') for i in lp['observations']])
+        assert page.locator('#closure-result td.fail').count() == lev2['n_failed'] + page.evaluate(
+            'window.ctrlnetClosures.networks[1].n_failed')
+        rec['leveling']['grade2'] = [{'route': lp['route'], 'w_mm': round(lp['w_mm'], 2), 'limit_mm': round(lp['limit_mm'], 2),
+                                      'ok': lp['ok']} for lp in lev2['loops']]
+    status = page.inner_text('#closure-status')
+    assert ('超限' in status) == (page.evaluate('window.ctrlnetClosures.n_failed') > 0), status
+    md = page.request.get(base + page.get_attribute('#closure-md', 'href'))
+    assert md.ok and '闭合差检核（平差前）' in md.text(), md.status
+    page.locator('#closure-check').screenshot(path=str(out / f'{kind}-closures.png'))
+    page.evaluate('document.getElementById("closure-check").open = false')
+    return rec
+
+
 def check_confidence(page, kind):
     """User-selected ellipse confidence (99 %): measured factors √(2F(0.01; 2, dof)) (χ² without redundancy),
     √F(0.01; 1, dof) / √(3F(0.01; 3, dof)) for GNSS / hybrid, rescaled semi-axes, drawn size, labels, export header,
@@ -824,6 +899,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                                 'status': gstatus, 'dof': gd['dof'], 'sigma0_hat': gd['sigma0_hat'],
                                 'removed': gd['snooping']['removed']}
                 page.locator('#measured-panel').screenshot(path=str(out / 'hybrid-grid-measured-panel.png'))
+            rec['closures'] = check_closures(page, base, kind)
             if kind in ('gnss', 'mixed', 'hybrid'):
                 rec['ellipses'] = check_ellipses(page, kind)
                 rec['design_ellipses'] = check_design_ellipses(page, kind)

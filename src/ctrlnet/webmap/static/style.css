@@ -857,3 +857,6 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .measured-tolerance .fail { color: #fca5a5; }
 .measured-tolerance ul { margin: 2px 0 0 16px; padding: 0; }
 #measured-result [hidden] { display: none !important; }  /* design (a-priori) source hides the measured-only links/table */
+
+.measured-table td.fail { color: #fca5a5; font-weight: 600; }
+#closure-result .measured-table { margin-top: 6px; }

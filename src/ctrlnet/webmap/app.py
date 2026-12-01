@@ -582,6 +582,28 @@ def create_app(
                 "Content-Disposition": 'attachment; filename="%s_%s.%s"' % (stem, safe, suffix), "Cache-Control": "no-store"})
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/closures", summary="平差前闭合差检核：水准环 / 附合路线 / 往返（k√L），GNSS 独立环 / 附合路线 / 重复基线（GB/T 18314）")
+    def closures(
+        scenario: Optional[str] = Query(None, description="方案 id 或名称"),
+        grade: str = Query("3", max_length=12, description="水准等级 2 / 3 / 4 或系数 k（mm/√km）"),
+        gnss_a: float = Query(10.0, ge=0.0, le=1000.0, description="GNSS 标称固定误差 a（mm）"),
+        gnss_b: float = Query(5.0, ge=0.0, le=1000.0, description="GNSS 标称比例误差 b（ppm）"),
+        format: str = Query("json", pattern="^(json|md)$"),
+    ) -> Response:
+        from ..closures import ClosureError, closures_from_payload, closures_markdown
+        from ..store import snapshot
+        sid = _scenario_or_404(scenario)
+        try:
+            result = closures_from_payload(snapshot(store.project_path, sid)["payload"], grade=grade,
+                                           a_mm=gnss_a, b_ppm=gnss_b)
+        except ClosureError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if format == "md":
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
+            return Response(closures_markdown(result), media_type="text/markdown; charset=utf-8", headers={
+                "Content-Disposition": 'attachment; filename="closures_%s.md"' % safe, "Cache-Control": "no-store"})
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @app.put("/api/project/basemap", summary="把底图选择保存到工程文件（projects.metadata.basemap）")
     def save_basemap_preference(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         from ..store import update_project_metadata
