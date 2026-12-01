@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from ..terrain import line_of_sight_height
-from .state import ProjectStore, default_project_path
+from .state import NoDEMError, NoRegistrationDemoError, ProjectStore, default_project_path
 from .thesis_web import ThesisService, create_thesis_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -78,7 +78,7 @@ def parse_endpoint(store: ProjectStore, reference: str) -> dict:
                 "label": f"E={E:.0f},N={N:.0f}",
                 "E": E,
                 "N": N,
-                "elevation_m": _clean(store.dem.elevation(E, N)),
+                "elevation_m": _clean(store.dem.elevation(E, N)) if store.has_dem else None,
                 "fixed": False,
                 "source": "coordinate",
             }
@@ -178,6 +178,14 @@ def create_app(
         redoc_url=None,
         openapi_url="/api/openapi.json",
     )
+    @app.exception_handler(NoDEMError)
+    async def _no_dem(_request, exc):  # terrain endpoints on a project without a DEM
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(NoRegistrationDemoError)
+    async def _no_registration(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
     from ..tiles import MBTiles, render_native_overlay
     tile_root = Path(tiles_dir).resolve() if tiles_dir else store.project_path.parent.resolve()
 
@@ -205,7 +213,7 @@ def create_app(
                     resources.append({"name": path.stem, "metadata": db.metadata})
             except (HTTPException, OSError, sqlite3.Error):
                 continue
-        west, south, east, north = store.dem.bounds
+        west, south, east, north = store.native_bounds()
         return {"resources": resources, "bounds": [[south, west], [north, east]]}
 
     @app.get("/tiles/{name}/{z}/{x}/{y}.png")
@@ -223,7 +231,7 @@ def create_app(
     @app.get("/api/tiles/{name}/overlay.png")
     def tile_overlay(name: str):
         path = tile_path(name)
-        data = render_native_overlay(path, store.dem.bounds, store.project.get("crs") or "EPSG:32650")
+        data = render_native_overlay(path, store.native_bounds(), store.project.get("crs") or "EPSG:32650")
         return Response(data, media_type="image/png")
 
     app.state.store = store
@@ -367,7 +375,8 @@ def create_app(
                     for feature in layer["geojson"]["features"]:
                         feature["geometry"]["coordinates"] = convert(feature["geometry"]["coordinates"])
             payload["warps"] = []
-            for kind in ("hillshade", "scan"):
+            kinds = (["hillshade"] if store.has_dem else []) + (["scan"] if store.registration_demo_path.exists() else [])
+            for kind in kinds:
                 (_, bounds), hit = warped(kind)
                 payload["warps"].append({"id": kind, "bounds": bounds, "url": f"/api/warp/{kind}.png", "cache": "HIT" if hit else "MISS"})
             payload["crs"] = "WGS84 / EPSG:3857"

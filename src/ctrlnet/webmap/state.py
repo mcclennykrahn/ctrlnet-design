@@ -67,6 +67,14 @@ def _nice_scale(max_value: float, extent: float, target_fraction: float = 0.045)
     return 10.0 * base
 
 
+class NoDEMError(FileNotFoundError):
+    """The project has no DEM configured; terrain endpoints answer 409."""
+
+
+class NoRegistrationDemoError(FileNotFoundError):
+    """The project folder has no scan-registration demo; those endpoints answer 404."""
+
+
 class ProjectStore:
     """加载 ``demo_project.sqlite`` 并暴露方案化只读视图。"""
 
@@ -128,9 +136,29 @@ class ProjectStore:
         raise FileNotFoundError(f"找不到数据文件 {value!r}")
 
     @property
+    def has_dem(self) -> bool:
+        """A DEM is used only when the project names one (``metadata.terrain.dem.path``).
+
+        Projects created from generic files carry no terrain metadata; they must not inherit the
+        bundled sample DEM, which covers an unrelated area.
+        """
+        return bool((self.terrain_metadata.get("dem") or {}).get("path"))
+
+    @property
     def dem_path(self) -> Path:
-        value = (self.terrain_metadata.get("dem") or {}).get("path")
-        return self.resolve_data_path(str(value or "data/sample/dem_sample.tif"))
+        if not self.has_dem:
+            raise NoDEMError("工程未配置 DEM（metadata.terrain.dem.path）；地形、剖面与通视分析不可用")
+        return self.resolve_data_path(str(self.terrain_metadata["dem"]["path"]))
+
+    def native_bounds(self) -> tuple[float, float, float, float]:
+        """DEM bounds, or the padded extent of the project points when there is no DEM."""
+        if self.has_dem:
+            return tuple(self.dem.bounds)
+        points = self.project.get("points") or []
+        es = [float(p["E"]) for p in points] or [0.0]
+        ns = [float(p["N"]) for p in points] or [0.0]
+        pad = max(max(es) - min(es), max(ns) - min(ns), 100.0) * 0.1
+        return (min(es) - pad, min(ns) - pad, max(es) + pad, max(ns) + pad)
 
     @property
     def registration_demo_path(self) -> Path:
@@ -371,7 +399,7 @@ class ProjectStore:
                 "max_mp_mm": float(summary.get("max_mp_mm", 0.0)),
                 "min_r": summary.get("min_r"),
                 "snapshot_hash": result.get("input_hash"),
-                "dem": self.terrain_metadata.get("dem") or {},
+                "dem": {**(self.terrain_metadata.get("dem") or {}), "available": self.has_dem},
             }
         )
         return {
@@ -412,7 +440,12 @@ class ProjectStore:
             if key not in self._layers:
                 payload = self.scenario_payload(sid)
                 render_project = self._render_project(payload)
-                layers = build_layers(render_project, self.dem.overview() if include_contours else self.dem, include_contours=include_contours)
+                if self.has_dem:
+                    dem = self.dem.overview() if include_contours else self.dem
+                    layers = build_layers(render_project, dem, include_contours=include_contours)
+                else:
+                    layers = build_layers(render_project, None, bounds=self.native_bounds(),
+                                          crs=self.project.get("crs"))
                 layers["scenario"] = payload["scenario"]
                 layers["summary"] = payload["summary"]
                 layers["analysis"] = payload["analysis"]
@@ -424,12 +457,16 @@ class ProjectStore:
         payload = self.scenario_payload(scenario_id)
         summary = dict(payload["summary"])
         summary["schema"] = "ctrlnet.project/2"
-        summary["dem"] = {
-            **(self.terrain_metadata.get("dem") or {}),
-            "shape": list(self.dem.shape),
-            "resolution_m": list(self.dem.resolution),
-            "bounds_native": list(self.dem.bounds),
-        }
+        if self.has_dem:
+            summary["dem"] = {
+                **(self.terrain_metadata.get("dem") or {}),
+                "available": True,
+                "shape": list(self.dem.shape),
+                "resolution_m": list(self.dem.resolution),
+                "bounds_native": list(self.dem.bounds),
+            }
+        else:
+            summary["dem"] = {"available": False, "bounds_native": list(self.native_bounds())}
         summary["analysis"] = payload["analysis"]
         summary["snapshot_hash"] = payload["snapshot_hash"]
         return summary
@@ -538,6 +575,8 @@ class ProjectStore:
     # ---- 配准演示 -------------------------------------------------
     @property
     def registration_demo(self) -> dict:
+        if not self.registration_demo_path.exists():
+            raise NoRegistrationDemoError("该工程没有扫描图配准示例（registration_demo.json）")
         with self._lock:
             if self._registration is None:
                 self._registration = self._build_registration_demo()

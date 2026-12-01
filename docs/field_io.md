@@ -83,9 +83,10 @@ observations (design precision works, `--measured` reports which values are miss
 The CRS string is stored as given (EPSG codes upper-cased) and never used to transform
 coordinates; zone-prefixed eastings (e.g. 38 500 000) are fine. The command prints warnings for
 no datum (no fixed or weighted points), free points without observations, and missing values.
-The project stores no DEM. Known limitation: the web dashboard still falls back to the bundled
-sample DEM for terrain layers of such a project, which is meaningless there; use CLI/report output
-for imported projects until the dashboard handles DEM-less projects.
+The project stores no DEM. The dashboard then shows the network on a plain planar view: no
+hillshade/contours, terrain controls disabled, profile/visibility/terrain endpoints answer 409,
+the scan-registration demo answers 404 (it exists only beside the sample project). The bundled
+sample DEM is used only by projects whose `metadata.terrain.dem.path` names it.
 
 Check: Ghilani & Wolf Example 16.2 built this way (letter point names, US survey feet, `LOCAL`)
 gives the same numbers as `tests/test_textbook_ghilani.py`: reference variance 2.1959 with 13 dof,

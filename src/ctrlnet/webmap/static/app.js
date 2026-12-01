@@ -107,8 +107,12 @@
     const resolution = dem.resolution_m ? dem.resolution_m[0] : null;
     document.getElementById("project-sub").textContent =
       (summary.name || "CTRLNET") + " · " + (scenario ? scenario.name : "") +
-      " · CRS " + (summary.crs || "—") + " · DEM " + shape +
-      (resolution === null ? "" : " @ " + fmt(resolution, 0) + " m");
+      " · CRS " + (summary.crs || "—") + (dem.available === false ? " · 无 DEM" : " · DEM " + shape +
+      (resolution === null ? "" : " @ " + fmt(resolution, 0) + " m"));
+    const scale = document.getElementById("status-scale");
+    if (scale) scale.textContent = "CRS " + (summary.crs || "—") + " · 单位 m";
+    const attrib = document.querySelector("#statusbar .status-attrib");
+    if (attrib) attrib.textContent = dem.available === false ? "无 DEM（仅控制网）" : (dem.source ? "DEM: " + dem.source : attrib.textContent);
     renderScenarioMeta(summary, scenario);
   }
 
@@ -386,7 +390,12 @@
     const hs = byId.hillshade;
 
 
-    state.groups.contours = L.geoJSON(byId.contours.geojson, {
+    state.hasDem = layersPayload.dem !== false;
+    ["lyr-hillshade", "lyr-contours"].forEach(function (id) {
+      const input = document.getElementById(id);
+      if (input && !state.hasDem) { input.checked = false; input.disabled = true; input.title = "该工程未配置 DEM"; }
+    });
+    state.groups.contours = L.geoJSON(byId.contours ? byId.contours.geojson : {type: "FeatureCollection", features: []}, {
       pane: "contourPane", style: styleContours, interactive: false,
     });
 
@@ -499,8 +508,25 @@
     });
   }
 
+  function noRegistration() {
+    // Imported projects have no scan-registration demo: hide its controls instead of failing boot.
+    state.registration = null;
+    ["lyr-scan", "lyr-gcp", "reload-registration"].forEach(function (id) {
+      const node = document.getElementById(id);
+      if (node) { if ("checked" in node) node.checked = false; node.disabled = true; node.title = "该工程没有扫描图配准示例"; }
+    });
+    const status = document.getElementById("registration-status");
+    if (status) status.textContent = "该工程没有扫描图配准示例。";
+    window.ctrlnetReady = true;
+    return null;
+  }
+
   function loadRegistration() {
-    return getJSON("/api/registration/demo").then(function (data) {
+    return getJSON("/api/registration/demo").catch(function (error) {
+      if (/ → 404 /.test(error.message)) return null;
+      throw error;
+    }).then(function (data) {
+      if (data === null) return noRegistration();
       state.registration = data;
       const status = document.getElementById("registration-status");
       if (state.groups.scan) state.groups.scan.clearLayers();
@@ -695,6 +721,10 @@
 
   function showProfile(from, to) {
     const mode = document.getElementById("profile-mode");
+    if (state.hasDem === false) {
+      mode.textContent = "该工程未配置 DEM，剖面/通视不可用";
+      return Promise.resolve(null);
+    }
     mode.textContent = "计算中…";
     return getJSON("/api/profile?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to))
       .then(function (data) {
@@ -732,6 +762,11 @@
   let terrainTimer;
   async function refreshTerrain() {
     if (!state.groups.contours) return;
+    if (state.hasDem === false) {
+      const note = document.getElementById("terrain-status");
+      if (note) note.textContent = "该工程未配置 DEM：仅显示控制网（剖面/通视/等高线不可用）";
+      return;
+    }
     const sequence = ++terrainSequence;
     const b = map.getBounds();
     const bbox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
@@ -902,7 +937,10 @@
     select.textContent = "";
     const offlineGroup = document.createElement("optgroup"); offlineGroup.label = "离线（无需网络）";
     const onlineGroup = document.createElement("optgroup"); onlineGroup.label = "在线实景 / 地图（需联网）";
-    offlineGroup.append(new Option("离线 DEM（默认）", "offline"), new Option(sources["warped-dem"].label, "warped-dem"));
+    const noDem = state.project && state.project.summary && state.project.summary.dem && state.project.summary.dem.available === false;
+    const warpedOption = new Option(sources["warped-dem"].label + (noDem ? "（无 DEM）" : ""), "warped-dem");
+    warpedOption.disabled = !!noDem;
+    offlineGroup.append(new Option(noDem ? "离线平面视图（无 DEM，默认）" : "离线 DEM（默认）", "offline"), warpedOption);
     tiles.resources.forEach(resource => {
       const m = resource.metadata, id = "mbtiles:" + resource.name;
       sources[id] = {url:"/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", kind:"mbtiles",
@@ -953,7 +991,9 @@
       document.getElementById("profile-mode").textContent = id === "offline" ? "点击两点" : "XYZ 点击两点采样原 DEM";
       const crs = "工程 " + state.project.summary.crs;
       if (id === "offline") {
-        status.textContent = (options.failure ? options.failure + "；" : "") + crs + " · DEM / CRS.Simple；剖面、等高线、配准可用";
+        status.textContent = (options.failure ? options.failure + "；" : "") + crs + (state.hasDem === false
+          ? " · 平面视图 / CRS.Simple（无 DEM）；剖面、等高线不可用"
+          : " · DEM / CRS.Simple；剖面、等高线、配准可用");
         window.ctrlnetBasemap.state = "ready";
         map.invalidateSize(); return;
       }
@@ -995,6 +1035,7 @@
         note += " 缓存 " + window.ctrlnetXYZ.data.warps.map(w => w.id + ":" + w.cache).join(" / ");
         if (xyzLayers.hillshade) xyzLayers.hillshade.setOpacity(demOverlayOpacity());
         if (id === "warped-dem") {
+          if (!xyzLayers.hillshade) return failed("该工程未配置 DEM");
           xyzLayers.hillshade.addTo(xyzMap);
           status.textContent = "离线 DEM 晕渲（重投影）已加载 · " + note;
           window.ctrlnetBasemap.state = "ready";

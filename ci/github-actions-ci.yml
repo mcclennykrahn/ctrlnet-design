@@ -86,10 +86,11 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[test,webmap,e2e]"
       - run: python -m playwright install --with-deps chromium
-      - name: Chromium smoke (measured panel, field import/export, basemap persistence)
+      - name: Chromium smoke (measured panel, field import/export, basemap persistence, DEM-less project)
         working-directory: scripts
         run: |
           export CTRLNET_CHROME="$(python -c 'from playwright.sync_api import sync_playwright as s; p = s().start(); print(p.chromium.executable_path); p.stop()')"
           python test_measured_panel_e2e.py
           python test_field_io_e2e.py
           python test_basemap_persistence_e2e.py
+          python test_dem_less_project_e2e.py

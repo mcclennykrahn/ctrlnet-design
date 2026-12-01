@@ -409,11 +409,38 @@ def build_ellipse_geojson(project: dict) -> dict:
     }
 
 
-def build_layers(project: dict, dem: DEM, *, contour_interval: float = 50.0, include_contours: bool = True) -> dict:
+def build_layers(project: dict, dem: Optional[DEM], *, contour_interval: float = 50.0, include_contours: bool = True,
+                 bounds: Optional[Sequence[float]] = None, crs: Optional[str] = None) -> dict:
+    """Map layers in native coordinates; without a DEM only the network layers (no hillshade/contours)."""
+    vector = [
+        {
+            "id": "observations",
+            "title": "观测线（距离/角度 · 通视/遮挡）",
+            "kind": "geojson",
+            "geojson": build_observation_geojson(project),
+        },
+        {
+            "id": "ellipses",
+            "title": "95% 误差椭圆（放大）",
+            "kind": "geojson",
+            "geojson": build_ellipse_geojson(project),
+        },
+        {
+            "id": "points",
+            "title": "控制点（固定 / 待定）",
+            "kind": "geojson",
+            "geojson": build_point_geojson(project),
+        },
+    ]
+    if dem is None:
+        if bounds is None:
+            raise ValueError("没有 DEM 时需要给出 bounds")
+        return {"crs": crs, "bounds_native": [float(v) for v in bounds], "dem": False, "layers": vector}
     left, bottom, right, top = dem.bounds
     return {
         "crs": project.get("dem", {}).get("crs", "EPSG:32650"),
         "bounds_native": [left, bottom, right, top],
+        "dem": True,
         "layers": [
             {
                 "id": "hillshade",
@@ -431,24 +458,7 @@ def build_layers(project: dict, dem: DEM, *, contour_interval: float = 50.0, inc
                 "kind": "geojson",
                 "geojson": build_contours_geojson(dem, interval=contour_interval) if include_contours else {"type": "FeatureCollection", "features": []},
             },
-            {
-                "id": "observations",
-                "title": "观测线（距离/角度 · 通视/遮挡）",
-                "kind": "geojson",
-                "geojson": build_observation_geojson(project),
-            },
-            {
-                "id": "ellipses",
-                "title": "95% 误差椭圆（放大）",
-                "kind": "geojson",
-                "geojson": build_ellipse_geojson(project),
-            },
-            {
-                "id": "points",
-                "title": "控制点（固定 / 待定）",
-                "kind": "geojson",
-                "geojson": build_point_geojson(project),
-            },
+            *vector,
         ],
     }
 
