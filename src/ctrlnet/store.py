@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from . import __version__
 from .adjustment import solve
+from .exceptions import AdjustmentError
 from .design import build_parameter_index
 from .model import (
     Angle,
@@ -1172,7 +1173,9 @@ def _snapshot_payload(
         # GNSS-only point would otherwise make it rank deficient.
         planar_used = {n for o in observations if _observation_kind(o) not in NON_PLANAR_KINDS
                        for n in _observation_endpoints(o)}
-        points = [p for p in points if str(p["name"]) in planar_used]
+        # a 3-D fixed GNSS station has known E/N, so it is also a planar datum point
+        points = [dict(p, fixed=True) if (p.get("metadata") or {}).get("fixed_3d") else p
+                  for p in points if str(p["name"]) in planar_used]
     network, enabled = _build_network(points, observations)
     index = build_parameter_index(network)
     fixed = [p.name for p in network.points if p.fixed]
@@ -1266,6 +1269,8 @@ def _extra_network_sections(points: Sequence[Mapping[str, Any]], observations: S
                                    "e": float(p["E"]), "n": float(p["N"])}
             if meta.get("sigma_h_m") is not None:
                 row["sigma_H"] = float(meta["sigma_h_m"])
+            if meta.get("zeta_m") is not None:
+                row["zeta_m"] = float(meta["zeta_m"])
             rows.append(row)
         out["heights"] = rows
     if "gnss3d" in kinds:
@@ -1394,8 +1399,15 @@ def _result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
     extra = [k for k in NON_PLANAR_KINDS if any(_observation_kind(o) == k for o in observations)]
     if not extra:
         return _planar_result_from_snapshot(payload)
+    planar_error = None
     if any(_observation_kind(o) not in NON_PLANAR_KINDS for o in observations):
-        result = _planar_result_from_snapshot(payload)
+        try:
+            result = _planar_result_from_snapshot(payload)
+        except AdjustmentError as exc:
+            # e.g. planar part without orientation datum (only fixed through GNSS in a hybrid model):
+            # keep the levelling / GNSS design available and report why the planar part has none
+            planar_error = str(exc)
+            result = _empty_planar_result(payload)
     else:
         result = _empty_planar_result(payload)
     from .measured_networks import MeasuredNetworkError, design_gnss3d, design_leveling
@@ -1415,6 +1427,8 @@ def _result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
     result["observations"] = list(result.get("observations") or []) + [
         o for comp in components.values() for o in comp["observations"]]
     errors = {k: c["error"] for k, c in components.items() if c.get("error")}
+    if planar_error:
+        errors = {"planar": planar_error, **errors}
     summary = dict(result.get("summary") or {})
     summary["network_kind"] = payload.get("network", {}).get("kind")
     summary["n_observations"] = int(summary.get("n_observations") or 0) + sum(

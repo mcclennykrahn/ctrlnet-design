@@ -256,11 +256,12 @@
 
   function precisionStats(summary) {
     const kind = String(summary.network_kind || "planar").split("+");
+    const errors = summary.component_errors || {};
     const out = [];
-    if (kind.includes("planar")) out.push([fmt(summary.max_mp_mm, 2) + " mm", "最大 mp"]);
+    if (kind.includes("planar") && !errors.planar) out.push([fmt(summary.max_mp_mm, 2) + " mm", "最大 mp"]);
     if (summary.max_sigma_H_mm !== undefined && summary.max_sigma_H_mm !== null) out.push([fmt(summary.max_sigma_H_mm, 2) + " mm", "最大 σH"]);
     if (summary.max_sigma_3d_mm !== undefined && summary.max_sigma_3d_mm !== null) out.push([fmt(summary.max_sigma_3d_mm, 2) + " mm", "最大 σ3D"]);
-    Object.keys(summary.component_errors || {}).forEach(k => out.push(["—", (k === "leveling" ? "σH" : "σ3D") + " 无法计算"]));
+    Object.keys(errors).forEach(k => out.push(["—", ({planar: "mp", leveling: "σH", gnss3d: "σ3D"}[k] || k) + " 无法计算"]));
     return out.length ? out : [[fmt(summary.max_mp_mm, 2) + " mm", "最大 mp"]];
   }
 
@@ -1162,12 +1163,60 @@
     function query(extra) {
       return "/api/adjust/measured?scenario=" + encodeURIComponent(state.selectedScenario) +
         "&test=" + encodeURIComponent(document.getElementById("measured-test").value) +
-        "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) + (extra || "");
+        "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) +
+        "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
+        "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) + (extra || "");
     }
     function row(dl, key, value, cls) {
       const dt = document.createElement("dt"), dd = document.createElement("dd");
       dt.textContent = key; dd.textContent = value; if (cls) dd.className = cls;
       dl.append(dt, dd);
+    }
+    function finish(data, types, labels) {
+      document.getElementById("measured-md").href = query("&format=md");
+      ["csv", "obs-csv", "geojson", "dxf"].forEach(f => { document.getElementById("measured-" + f).href = query("&format=" + f); });
+      status.textContent = "实测平差完成（" + (types.map(t => labels[t] || t).join(" + ")) + "；" + (data.snooping.test === "w" ? "Baarda w" : "Pope τ") + "，临界值 " + fmt(data.snooping.critical_value, 2) + "）" +
+        (data.sigma0_hat < 1e-6 && data.dof > 0 ? "\n注意：残差≈0，观测值与工程坐标完全一致，可能是设计值而非外业实测值。" : "");
+      box.hidden = false;
+      window.ctrlnetMeasured = data;
+    }
+    function renderHybrid(data, dl, body, labels) {
+      const h = document.createElement("dt"); h.className = "measured-section"; h.textContent = labels.hybrid; h.dataset.network = "hybrid";
+      dl.append(h, document.createElement("dd"));
+      const g0 = data.global_test_initial, g = data.global_test, sn = data.snooping;
+      row(dl, "观测 / 参与", data.n_observations + " / " + data.n_active + "（" + data.n_rows + " 行），多余观测 " + data.dof);
+      row(dl, "验后 σ̂0", fmt(data.sigma0_hat, 3) + "（先验 1）" + (data.converged ? "" : "，未收敛"));
+      row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
+      row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
+      row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
+      (sn.history || []).filter(x => (x.tied_with || []).length).forEach(x =>
+        row(dl, "无法区分", x.removed + " 与 " + x.tied_with.join(", ") + " 的 |w| 相同，剔除对象为任选", "fail"));
+      row(dl, "CRS / ζ 模型", (data.crs || "—") + " / " + data.zeta_model);
+      (data.zeta || []).forEach(z => row(dl, z.name, fmt(z.value, 4) + " ± " + fmt(z.sigma, 4)));
+      const free = (data.points || []).filter(p => p.sigma_H_mm !== undefined && !p.fixed_h);
+      if (free.length) row(dl, "最大 σH", fmt(Math.max(...free.map(p => p.sigma_H_mm)), 1) + " mm");
+      const freeEN = (data.points || []).filter(p => p.sigma_E_mm !== undefined);
+      if (freeEN.length) row(dl, "最大 σE/σN", fmt(Math.max(...freeEN.map(p => Math.max(p.sigma_E_mm, p.sigma_N_mm))), 1) + " mm");
+      const kindLabels = {distance: "距离", angle: "角度", azimuth: "方位角", direction: "方向", leveling: "水准高差", gnss3d: "GNSS 三维基线"};
+      const order = ["distance", "angle", "azimuth", "direction", "leveling", "gnss3d"];
+      order.forEach(kind => {
+        const obs = data.observations.filter(o => o.kind === kind);
+        if (!obs.length) return;
+        const tr = document.createElement("tr"); tr.className = "measured-group";
+        const td = document.createElement("td"); td.colSpan = 4; td.textContent = kindLabels[kind]; tr.append(td); body.append(tr);
+        obs.forEach(o => {
+          const r = document.createElement("tr"); r.className = o.status; r.dataset.kind = kind;
+          const stat = o.statistic !== undefined ? o.statistic : o.statistic_at_removal;
+          const big = Array.isArray(stat) ? stat.reduce((m, v) => Math.abs(v) > Math.abs(m) ? v : m, 0) : stat;
+          const res = kind === "gnss3d"
+            ? (o.residual_mm ? o.residual_mm.map(v => fmt(v, 1)).join(" / ") + " mm" : "—")
+            : (o.residual === undefined ? "—" : fmt(o.residual, 2) + " " + (o.residual_unit === "arcsec" ? "″" : "mm"));
+          [o.id + " " + o.ends.join("→"), res, fmt(big, 2), {ok: "正常", removed: "已剔除", flagged: "超限"}[o.status] || o.status].forEach(text => {
+            const c = document.createElement("td"); c.textContent = text; r.append(c);
+          });
+          body.append(r);
+        });
+      });
     }
     run.addEventListener("click", async () => {
       run.disabled = true; box.hidden = true; status.className = ""; status.textContent = "正在平差…";
@@ -1178,7 +1227,12 @@
         const dl = document.getElementById("measured-summary"); dl.textContent = "";
         const body = document.getElementById("measured-obs"); body.textContent = "";
         const types = data.network_types || ["planar"];
-        const labels = {planar: "平面网", leveling: "水准网（高程）", gnss3d: "GNSS 三维网"};
+        const labels = {planar: "平面网", leveling: "水准网（高程）", gnss3d: "GNSS 三维网", hybrid: "联合平差（平面 + 水准 + GNSS 三维）"};
+        if (data.network_type === "hybrid") {
+          renderHybrid(data, dl, body, labels);
+          finish(data, ["hybrid"], labels);
+          return;
+        }
         const sections = (types.includes("planar") ? [["planar", data]] : [])
           .concat((data.components || []).map(c => [c.network_type, c]));
         const multi = sections.length > 1 || (data.components || []).length > 0;
@@ -1219,12 +1273,7 @@
             body.append(tr);
           });
         });
-        document.getElementById("measured-md").href = query("&format=md");
-        ["csv", "obs-csv", "geojson", "dxf"].forEach(f => { document.getElementById("measured-" + f).href = query("&format=" + f); });
-        status.textContent = "实测平差完成（" + (types.map(t => labels[t] || t).join(" + ")) + "；" + (data.snooping.test === "w" ? "Baarda w" : "Pope τ") + "，临界值 " + fmt(data.snooping.critical_value, 2) + "）" +
-          (data.sigma0_hat < 1e-6 && data.dof > 0 ? "\n注意：残差≈0，观测值与工程坐标完全一致，可能是设计值而非外业实测值。" : "");
-        box.hidden = false;
-        window.ctrlnetMeasured = data;
+        finish(data, types, labels);
       } catch (err) {
         status.className = "error"; status.textContent = "实测平差失败：" + err.message;
       } finally { run.disabled = false; }

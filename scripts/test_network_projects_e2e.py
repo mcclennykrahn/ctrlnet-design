@@ -4,7 +4,9 @@ Projects are built from the Ghilani & Wolf reference files by ``tests/mixed_fixt
 project is a labelled composite of Examples 16.2 and 12.1).  For each project a real uvicorn server is
 started on a free port; the measured panel is run in Chromium and the rendered sections, rows and
 numbers are checked against the books.  The levelling project additionally goes through the panel's
-observation import with a 40 mm blunder on AB, which Baarda snooping must remove.
+observation import with a 40 mm blunder on AB, which Baarda snooping must remove.  A fourth, synthetic
+project (UTM 50N, seeded noise, +30 mm on levelling run L34) is run with the combined model (联合 + ζ plane):
+the hybrid section, the height-anomaly rows, the grouped rows and the removed blunder are checked.
 """
 import json
 import os
@@ -20,7 +22,7 @@ from test_thesis_e2e import _free_port, _wait_server
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests')]
-from mixed_fixtures import US_FT, build  # noqa: E402
+from mixed_fixtures import US_FT, build, build_hybrid  # noqa: E402
 
 out = Path(os.environ.get('VISUAL_ARTIFACTS', '/tmp/ctrlnet-network-projects'))
 out.mkdir(parents=True, exist_ok=True)
@@ -31,6 +33,18 @@ def run_panel(page, base):
     page.goto(base + '/', wait_until='networkidle')
     page.wait_for_function('window.ctrlnetReady')
     page.locator('#measured-panel').scroll_into_view_if_needed()
+    page.evaluate('window.ctrlnetMeasured = null')
+    page.click('#measured-run')
+    page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
+    return page.evaluate('window.ctrlnetMeasured')
+
+
+def run_hybrid(page, base):
+    page.goto(base + '/', wait_until='networkidle')
+    page.wait_for_function('window.ctrlnetReady')
+    page.locator('#measured-panel').scroll_into_view_if_needed()
+    page.select_option('#measured-model', 'hybrid')
+    page.select_option('#measured-zeta', 'plane')
     page.evaluate('window.ctrlnetMeasured = null')
     page.click('#measured-run')
     page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden')
@@ -50,9 +64,9 @@ def exports(page, base, kind):
 
 with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=chrome_executable(), args=['--no-sandbox'])
-    for kind in ('gnss', 'leveling', 'mixed'):
+    for kind in ('gnss', 'leveling', 'mixed', 'hybrid'):
         db = Path(temp) / f'{kind}.sqlite'
-        created = build(kind, db)
+        created = build_hybrid(db, seed=7, blunder=('L34', 0.030)) if kind == 'hybrid' else build(kind, db)
         env = dict(os.environ, CTRLNET_DB=str(db), CTRLNET_THESIS_DB=str(Path(temp) / f'{kind}-eng.sqlite'),
                    PYTHONPATH=str(ROOT / 'src') + os.pathsep + os.environ.get('PYTHONPATH', ''))
         port = _free_port()
@@ -78,12 +92,12 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 imp = page.evaluate('window.ctrlnetMeasuredImport')
                 assert imp['updated'] == 1 and imp['added'] == 0, imp
                 rec['import'] = {k: imp[k] for k in ('imported', 'updated', 'added', 'version')}
-            data = run_panel(page, base)
+            data = run_hybrid(page, base) if kind == 'hybrid' else run_panel(page, base)
             sections = page.eval_on_selector_all('#measured-summary dt.measured-section', 'els => els.map(e => e.textContent)')
             groups = page.eval_on_selector_all('#measured-obs tr.measured-group', 'els => els.map(e => e.textContent)')
             rows = page.eval_on_selector_all('#measured-obs tr:not(.measured-group)', 'els => els.map(e => [...e.children].map(c => c.textContent))')
             status = page.inner_text('#measured-status')
-            comps = data['components']
+            comps = data.get('components') or []
             if kind == 'gnss':
                 c = comps[0]
                 assert data['network_types'] == ['gnss3d'] and sections == ['GNSS 三维网'] and len(rows) == 13
@@ -100,6 +114,20 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 rec['measured'] = {'removed': c['snooping']['removed'], 'dof': c['dof'], 'sigma0_hat': c['sigma0_hat'],
                                    'initial_chi2_passed': c['global_test_initial']['passed'],
                                    'H': {p['name']: p['H'] for p in c['points']}}
+            elif kind == 'hybrid':
+                assert data['network_type'] == 'hybrid' and sections == ['联合平差（平面 + 水准 + GNSS 三维）']
+                assert groups == ['距离', '角度', '水准高差', 'GNSS 三维基线'] and len(rows) == 21, (groups, len(rows))
+                assert data['snooping']['removed'] == ['L34'] and data['global_test']['passed'], data['snooping']
+                assert [r for r in rows if r[0].startswith('L34 ')][0][3] == '已剔除'
+                summary_text = page.inner_text('#measured-summary')
+                assert 'zeta0_m' in summary_text and 'EPSG:32650 / plane' in summary_text, summary_text
+                P = {p['name']: p for p in data['points']}
+                rec['measured'] = {'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'], 'removed': data['snooping']['removed'],
+                                   'w_removed': data['snooping']['history'][0]['statistic'],
+                                   'chi2_initial': data['global_test_initial']['statistic'],
+                                   'chi2_final': data['global_test']['statistic'],
+                                   'zeta': {z['name']: [z['value'], z['sigma']] for z in data['zeta']},
+                                   'P6_H': P['P6']['H'], 'P6_sigma_H_mm': P['P6']['sigma_H_mm']}
             else:
                 assert data['network_types'] == ['planar', 'leveling'] and sections == ['平面网', '水准网（高程）']
                 assert groups == ['平面网', '水准网（高程）'] and len(rows) == 19 + 6
@@ -121,27 +149,30 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 line_kinds[f['properties']['kind']] = line_kinds.get(f['properties']['kind'], 0) + 1
             fixed = sorted(f['properties']['name'] for f in pts_layer if f['properties']['fixed'])
             top = page.inner_text('#top-stats')
-            expect = {'gnss': ({'gnss3d': 13}, ['A', 'B'], '最大 σ3D'),
+            expect = {'hybrid': ({'distance': 4, 'angle': 8, 'leveling': 6, 'gnss3d': 7}, ['P1'], '最大 σH'),
+                      'gnss': ({'gnss3d': 13}, ['A', 'B'], '最大 σ3D'),
                       'leveling': ({'leveling': 6}, ['A'], '最大 σH'),
                       'mixed': ({'distance': 6, 'angle': 24, 'leveling': 6}, ['Q'], '最大 σH')}[kind]
             assert line_kinds == expect[0], line_kinds
             assert fixed == expect[1], fixed
             assert expect[2] in top and ('最大 mp' in top) == (kind == 'mixed'), top
+            if kind == 'hybrid':
+                assert '最大 σ3D' in top and 'mp 无法计算' in top, top
             rec['map'] = {'line_kinds': line_kinds, 'fixed': fixed, 'top_stats': top.replace('\n', ' ')}
             # click one non-planar line and read the inspector
-            target = 'gnss3d' if kind == 'gnss' else 'leveling'
+            target = 'gnss3d' if kind in ('gnss', 'hybrid') else 'leveling'
             page.evaluate("""kind => { const map = window.ctrlnetMap || null; let hit = null;
                 document.querySelectorAll('path.leaflet-interactive').forEach(el => {
                   if (!hit && el.getAttribute('stroke') === (kind === 'gnss3d' ? '#c084fc' : '#f59e0b')) hit = el; });
                 if (hit) hit.dispatchEvent(new MouseEvent('click', {bubbles: true})); return !!hit; }""", target)
             page.wait_for_function('document.querySelector("#inspector").textContent.includes("r_i / MDB")', timeout=10000)
             insp = page.inner_text('#inspector')
-            assert ('ΔX / ΔY / ΔZ' in insp) if kind == 'gnss' else ('高差 dh' in insp), insp
+            assert ('ΔX / ΔY / ΔZ' in insp) if kind in ('gnss', 'hybrid') else ('高差 dh' in insp), insp
             rec['inspector'] = insp.replace('\n', ' ')[:200]
             page.screenshot(path=str(out / f'{kind}-inspector.png'))
             rec['exports'] = exports(page, base, kind)
             md = (out / f'{kind}-measured-md.txt').read_text(encoding='utf-8')
-            assert ('## 水准网（高程）' in md) or ('## GNSS 三维网' in md), md[:400]
+            assert ('## 水准网（高程）' in md) or ('## GNSS 三维网' in md) or ('联合平差报告' in md), md[:400]
             report = page.request.get(base + '/api/report?scenario=base')
             rec['report_status'] = report.status
             assert report.ok, report.status

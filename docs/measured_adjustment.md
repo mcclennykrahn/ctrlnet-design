@@ -8,8 +8,9 @@ Inputs per enabled observation: distance `value_m` (m); angle `value_deg` or `va
 (an orientation unknown per station is solved). Point coordinates in the project are used
 as fixed coordinates (role `fixed`) and as approximate coordinates for the unknown points.
 Observation sigmas come from the project's stochastic model (distance a + b·ppm, angle/direction
-arcsec, azimuth arcsec). GNSS baselines and coordinate constraints are not yet supported in this mode and are
-reported as errors, as are missing or invalid values (all problems are listed at once).
+arcsec, azimuth arcsec). Levelling and 3-D GNSS observations are adjusted per network type (`--model separate`) or
+jointly with the planar network (`--model hybrid`, see [hybrid_adjustment.md](hybrid_adjustment.md)); coordinate constraints
+are reported as errors, as are missing or invalid values (all problems are listed at once).
 
 Pipeline (engine `ctrlnet.robust`): Gauss-Newton least squares from the stored coordinates
 -> chi-square global test (alpha 0.05) -> iterative data snooping, Baarda w (default,

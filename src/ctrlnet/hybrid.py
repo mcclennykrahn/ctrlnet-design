@@ -1,0 +1,581 @@
+"""Combined planar + levelling + 3-D GNSS ("hybrid") measured adjustment on a transverse-Mercator grid.
+
+Unknowns per point: grid ``E``, ``N`` (only for points in planar or GNSS observations) and ellipsoidal
+height ``h`` (only for points in levelling or GNSS observations), plus an optional height-anomaly model
+``zeta`` so that the levelled (normal) height is ``H = h - zeta(E, N)``:
+
+* ``none``     – zeta = 0 (H and h are the same height; use when heights are ellipsoidal or for tests);
+* ``given``    – zeta per point from ``zeta_m`` (no unknowns);
+* ``constant`` – one unknown zeta0;
+* ``plane``    – zeta0 + a*(E-E0)/km + b*(N-N0)/km (three unknowns).
+
+Observation equations:
+
+* distance / azimuth / angle / direction – grid quantities of (E, N) exactly as in the planar engine
+  (observations must already be reduced to the grid);
+* levelling dh – ``(h_to - zeta_to) - (h_from - zeta_from)``;
+* GNSS baseline – ``X(to) - X(from)`` with ``X = ecef(TM^-1(E, N), h)`` (WGS84 normal; CGCS2000 differs by
+  < 0.1 mm at the surface), full 3x3 covariance.
+
+Datum: planar ``fixed`` removes E/N, ``fixed_3d`` removes E/N/h (values from the point's ECEF), ``fixed_h``
+adds the pseudo-observation ``h - zeta = H_known`` with sigma 1e-6 m (equivalent to elimination for
+the solution and the degrees of freedom; pseudo-observations are excluded from tests and tables).
+Estimation is Gauss-Newton; chi-square global test (upper tail) and iterative Baarda w data snooping
+(sigma0 known, w_i = (Pv)_i / sqrt((P Qv P)_ii); a GNSS baseline is removed as a whole). Residual =
+observed - adjusted; a-posteriori sigmas are multiplied by sigma0_hat.
+"""
+from __future__ import annotations
+
+from math import atan2, cos, hypot, pi, radians, sin, sqrt
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .gnss import ecef_to_geodetic, geodetic_to_ecef
+from .tmcrs import tm_forward, tm_inverse, tm_params
+
+ARCSEC = pi / (180.0 * 3600.0)
+FIX_SIGMA_M = 1e-6
+ZETA_MODELS = ("none", "given", "constant", "plane")
+PLANAR = ("distance", "angle", "azimuth", "direction")
+TWO_PI = 2.0 * pi
+
+
+class HybridError(ValueError):
+    """Input or model problem (message is user-facing, Chinese like the rest of the package)."""
+
+
+def _wrap(a: float) -> float:
+    """Angle residual to (-pi, pi]."""
+    a = (a + pi) % TWO_PI - pi
+    return pi if a == -pi else a
+
+
+def _az(e1: float, n1: float, e2: float, n2: float) -> float:
+    return atan2(e2 - e1, n2 - n1) % TWO_PI
+
+
+def _angle_value(row: Mapping[str, Any]) -> Optional[float]:
+    if row.get("value_rad") is not None:
+        return float(row["value_rad"])
+    if row.get("value_deg") is not None:
+        return radians(float(row["value_deg"]))
+    return None
+
+
+class _Model:
+    """Parameter bookkeeping and observation functions for one hybrid system."""
+
+    def __init__(self, points: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
+                 crs: Optional[str], zeta: str):
+        if zeta not in ZETA_MODELS:
+            raise HybridError(f"zeta 只能是 {'/'.join(ZETA_MODELS)}")
+        self.zeta_model = zeta
+        self.rows = list(rows)
+        self.pts = {str(p["name"]): dict(p) for p in points}
+        kinds = {r["kind"] for r in self.rows}
+        self.tm = tm_params(crs)
+        if "gnss3d" in kinds and self.tm is None:
+            raise HybridError(f"联合平差含 GNSS 三维基线时需要横轴墨卡托 CRS（UTM EPSG:326xx/327xx 或 CGCS2000 3° 带），"
+                              f"当前 CRS = {crs!r}")
+        missing = sorted({n for r in self.rows for n in self.endpoints(r) if n not in self.pts})
+        if missing:
+            raise HybridError("观测引用了不存在的点：" + ", ".join(missing))
+        need_en = {n for r in self.rows if r["kind"] in PLANAR + ("gnss3d",) for n in self.endpoints(r)}
+        need_h = {n for r in self.rows if r["kind"] in ("leveling", "gnss3d") for n in self.endpoints(r)}
+        # fixed 3-D points: E/N/h from their ECEF
+        for name, p in self.pts.items():
+            if p.get("fixed_3d"):
+                xyz = p.get("ecef")
+                if xyz is None:
+                    raise HybridError(f"三维固定点 {name} 缺少 ECEF 坐标")
+                lat, lon, h = ecef_to_geodetic(xyz)
+                if self.tm is not None:
+                    p["E"], p["N"] = tm_forward(lat, lon, self.tm)
+                p["h"] = float(h)
+        self.names: List[str] = []
+        self.index: Dict[Tuple[str, str], int] = {}
+        for name in self.pts:
+            p = self.pts[name]
+            if name in need_en and not (p.get("fixed") or p.get("fixed_3d")):
+                self._add(("E", name)), self._add(("N", name))
+            if name in need_h and not p.get("fixed_3d"):
+                self._add(("h", name))
+        self.stations = sorted({str(r["station"]) for r in self.rows if r["kind"] == "direction"})
+        for st in self.stations:
+            self._add(("w", st))
+        zeta_pts = [n for n in need_h]
+        self.E0 = float(np.mean([self.pts[n]["E"] for n in zeta_pts])) if zeta_pts else 0.0
+        self.N0 = float(np.mean([self.pts[n]["N"] for n in zeta_pts])) if zeta_pts else 0.0
+        if zeta in ("constant", "plane"):
+            self._add(("z", "0"))
+        if zeta == "plane":
+            self._add(("z", "E")), self._add(("z", "N"))
+        if zeta == "given":
+            lacking = sorted(n for n in need_h | {n for n, p in self.pts.items() if p.get("fixed_h")}
+                             if self.pts[n].get("zeta_m") is None)
+            if lacking:
+                raise HybridError("zeta=given 需要每个高程点的 zeta_m：" + ", ".join(lacking))
+        self.x0 = self._initial()
+
+    def _add(self, key: Tuple[str, str]) -> None:
+        self.index[key] = len(self.names)
+        self.names.append(f"{key[0]}_{key[1]}")
+
+    @staticmethod
+    def endpoints(r: Mapping[str, Any]) -> List[str]:
+        k = r["kind"]
+        if k == "angle":
+            return [str(r["rear"]), str(r["station"]), str(r["front"])]
+        if k == "direction":
+            return [str(r["station"]), str(r["target"])]
+        return [str(r["from"]), str(r["to"])]
+
+    # --- state access ------------------------------------------------------------------------
+    def _initial(self) -> np.ndarray:
+        x = np.zeros(len(self.names))
+        for (t, name), i in self.index.items():
+            p = self.pts.get(name, {})
+            if t in ("E", "N"):
+                x[i] = float(p[t])
+            elif t == "h":
+                if p.get("ecef") is not None:
+                    x[i] = ecef_to_geodetic(p["ecef"])[2]
+                elif p.get("h") is not None:
+                    x[i] = float(p["h"])
+                else:
+                    x[i] = float(p.get("H") or 0.0) + float(p.get("zeta_m") or 0.0)
+        for st in self.stations:
+            first = next(r for r in self.rows if r["kind"] == "direction" and str(r["station"]) == st
+                         and _angle_value(r) is not None)
+            e1, n1 = self.coord(x, st)
+            e2, n2 = self.coord(x, str(first["target"]))
+            x[self.index[("w", st)]] = (_az(e1, n1, e2, n2) - _angle_value(first)) % TWO_PI
+        return x
+
+    def coord(self, x: np.ndarray, name: str) -> Tuple[float, float]:
+        p = self.pts[name]
+        e = x[self.index[("E", name)]] if ("E", name) in self.index else float(p["E"])
+        n = x[self.index[("N", name)]] if ("N", name) in self.index else float(p["N"])
+        return float(e), float(n)
+
+    def height(self, x: np.ndarray, name: str) -> float:
+        if ("h", name) in self.index:
+            return float(x[self.index[("h", name)]])
+        p = self.pts[name]
+        if p.get("h") is not None:
+            return float(p["h"])
+        raise HybridError(f"点 {name} 没有椭球高参数")
+
+    def zeta(self, x: np.ndarray, name: str) -> Tuple[float, Dict[int, float]]:
+        """zeta at a point and its partials w.r.t. zeta parameters (E/N dependence of the plane ignored
+        in the partials: |a|,|b| ~ 1e-5 m per m make that term < 1e-5 of the coordinate update)."""
+        m = self.zeta_model
+        if m == "none":
+            return 0.0, {}
+        if m == "given":
+            return float(self.pts[name]["zeta_m"]), {}
+        e, n = self.coord(x, name)
+        z = x[self.index[("z", "0")]]
+        d = {self.index[("z", "0")]: 1.0}
+        if m == "plane":
+            de, dn = (e - self.E0) / 1000.0, (n - self.N0) / 1000.0
+            z += x[self.index[("z", "E")]] * de + x[self.index[("z", "N")]] * dn
+            d[self.index[("z", "E")]] = de
+            d[self.index[("z", "N")]] = dn
+        return float(z), d
+
+    def ecef(self, x: np.ndarray, name: str) -> np.ndarray:
+        e, n = self.coord(x, name)
+        lat, lon = tm_inverse(e, n, self.tm)
+        return geodetic_to_ecef(lat, lon, self.height(x, name))
+
+    def ecef_jac(self, x: np.ndarray, name: str) -> Dict[int, np.ndarray]:
+        out: Dict[int, np.ndarray] = {}
+        e, n = self.coord(x, name)
+        h = self.height(x, name)
+        step = 0.05
+        for t, val in (("E", e), ("N", n)):
+            if (t, name) in self.index:
+                args_p = (val + step, n) if t == "E" else (e, val + step)
+                args_m = (val - step, n) if t == "E" else (e, val - step)
+                xp = geodetic_to_ecef(*tm_inverse(*args_p, self.tm), h)
+                xm = geodetic_to_ecef(*tm_inverse(*args_m, self.tm), h)
+                out[self.index[(t, name)]] = (xp - xm) / (2.0 * step)
+        if ("h", name) in self.index:
+            lat, lon = tm_inverse(e, n, self.tm)
+            la, lo = radians(lat), radians(lon)
+            out[self.index[("h", name)]] = np.array([cos(la) * cos(lo), cos(la) * sin(lo), sin(la)])
+        return out
+
+    # --- linearisation -----------------------------------------------------------------------
+    def linearise(self, x: np.ndarray, active: Sequence[int]):
+        """Rows of A, misclosure l = obs - f(x), covariance blocks; row labels and owners."""
+        A_rows, l_rows, blocks, owner, comp = [], [], [], [], []
+        u = len(self.names)
+
+        def row() -> np.ndarray:
+            return np.zeros(u)
+
+        for k in active:
+            r = self.rows[k]
+            kind = r["kind"]
+            if kind == "distance":
+                (e1, n1), (e2, n2) = self.coord(x, r["from"]), self.coord(x, r["to"])
+                s = hypot(e2 - e1, n2 - n1)
+                a = row()
+                for name, sgn in ((r["from"], -1.0), (r["to"], 1.0)):
+                    if ("E", name) in self.index:
+                        a[self.index[("E", name)]] += sgn * (e2 - e1) / s
+                    if ("N", name) in self.index:
+                        a[self.index[("N", name)]] += sgn * (n2 - n1) / s
+                obs = float(r["value_m"])
+                am, bp = float(r.get("a_m", 0.002)), float(r.get("b_ppm", 2.0))
+                sig = (am + bp * 1e-6 * obs) if r.get("sigma_model") == "linear" else hypot(am, bp * 1e-6 * obs)
+                A_rows.append(a), l_rows.append(obs - s), blocks.append(np.array([[sig * sig]]))
+                owner.append(k), comp.append(0)
+            elif kind in ("azimuth", "direction", "angle"):
+                a = row()
+
+                def add_az(p_from: str, p_to: str, sign: float) -> float:
+                    (e1, n1), (e2, n2) = self.coord(x, p_from), self.coord(x, p_to)
+                    d2 = (e2 - e1) ** 2 + (n2 - n1) ** 2
+                    # d az / d(E2, N2) = (dN, -dE) / d2
+                    for name, sg in ((p_from, -1.0), (p_to, 1.0)):
+                        if ("E", name) in self.index:
+                            a[self.index[("E", name)]] += sign * sg * (n2 - n1) / d2
+                        if ("N", name) in self.index:
+                            a[self.index[("N", name)]] += sign * sg * (-(e2 - e1)) / d2
+                    return _az(e1, n1, e2, n2)
+
+                if kind == "azimuth":
+                    pred = add_az(r["from"], r["to"], 1.0)
+                elif kind == "direction":
+                    pred = add_az(r["station"], r["target"], 1.0) - x[self.index[("w", r["station"])]]
+                    a[self.index[("w", r["station"])]] = -1.0
+                else:
+                    pred = add_az(r["station"], r["front"], 1.0) - add_az(r["station"], r["rear"], -1.0)
+                obs = _angle_value(r)
+                sig = float(r.get("sigma_arcsec", 1.0)) * ARCSEC
+                A_rows.append(a), l_rows.append(_wrap(obs - pred)), blocks.append(np.array([[sig * sig]]))
+                owner.append(k), comp.append(0)
+            elif kind == "leveling":
+                a = row()
+                pred = 0.0
+                for name, sgn in ((r["from"], -1.0), (r["to"], 1.0)):
+                    z, dz = self.zeta(x, name)
+                    pred += sgn * (self.height(x, name) - z)
+                    if ("h", name) in self.index:
+                        a[self.index[("h", name)]] += sgn
+                    for j, v in dz.items():
+                        a[j] -= sgn * v
+                sig = self.leveling_sigma(r)
+                A_rows.append(a), l_rows.append(float(r["value_m"]) - pred), blocks.append(np.array([[sig * sig]]))
+                owner.append(k), comp.append(0)
+            elif kind == "gnss3d":
+                a3 = np.zeros((3, u))
+                for name, sgn in ((r["from"], -1.0), (r["to"], 1.0)):
+                    for j, col in self.ecef_jac(x, name).items():
+                        a3[:, j] += sgn * col
+                pred = self.ecef(x, r["to"]) - self.ecef(x, r["from"])
+                obs = np.array([float(r["dX"]), float(r["dY"]), float(r["dZ"])])
+                c = [float(v) for v in r["cov"]]
+                cov = np.array([[c[0], c[1], c[2]], [c[1], c[3], c[4]], [c[2], c[4], c[5]]])
+                for i in range(3):
+                    A_rows.append(a3[i]), l_rows.append(obs[i] - pred[i]), owner.append(k), comp.append(i)
+                blocks.append(cov)
+            else:
+                raise HybridError(f"联合平差不支持观测类型 {kind!r}")
+        # height datum pseudo-observations
+        for name, p in self.pts.items():
+            if p.get("fixed_h") and not p.get("fixed_3d") and ("h", name) in self.index:
+                a = row()
+                a[self.index[("h", name)]] = 1.0
+                z, dz = self.zeta(x, name)
+                for j, v in dz.items():
+                    a[j] -= v
+                A_rows.append(a), l_rows.append(float(p["H"]) - (self.height(x, name) - z))
+                blocks.append(np.array([[FIX_SIGMA_M ** 2]])), owner.append(-1), comp.append(name)
+        A = np.vstack(A_rows) if A_rows else np.zeros((0, u))
+        size = sum(b.shape[0] for b in blocks)
+        Q = np.zeros((size, size))
+        i = 0
+        for b in blocks:
+            m = b.shape[0]
+            Q[i:i + m, i:i + m] = b
+            i += m
+        return A, np.array(l_rows), Q, owner, comp
+
+    @staticmethod
+    def leveling_sigma(r: Mapping[str, Any]) -> float:
+        if r.get("sigma_mm") is not None:
+            return float(r["sigma_mm"]) / 1000.0
+        if r.get("n_stations") is not None:
+            return float(r.get("sigma_per_station_mm", 1.0)) * sqrt(float(r["n_stations"])) / 1000.0
+        return float(r.get("sigma_per_km_mm", 1.0)) * sqrt(float(r["length_km"])) / 1000.0
+
+
+def _solve(model: _Model, active: Sequence[int], max_iter: int):
+    x = model.x0.copy()
+    converged, it = False, 0
+    for it in range(1, max_iter + 1):
+        A, l, Q, owner, comp = model.linearise(x, active)
+        P = np.linalg.inv(Q)
+        N = A.T @ P @ A
+        if np.linalg.matrix_rank(N, tol=1e-9 * max(1.0, float(np.abs(N).max()))) < N.shape[0]:
+            raise HybridError("联合平差法方程秩亏：检查基准（平面固定点、fixed_h / fixed_3d）及 zeta 模型是否可估")
+        dx = np.linalg.solve(N, A.T @ P @ l)
+        x = x + dx
+        lin = [abs(dx[i]) for i, nm in enumerate(model.names) if not nm.startswith("w_")]
+        if (max(lin) if lin else 0.0) < 1e-7:
+            converged = True
+            break
+    A, l, Q, owner, comp = model.linearise(x, active)
+    P = np.linalg.inv(Q)
+    N = A.T @ P @ A
+    Qx = np.linalg.inv(N)
+    v = l - A @ np.linalg.solve(N, A.T @ P @ l)  # ~= l at convergence
+    return x, A, v, Q, P, Qx, owner, comp, converged, it
+
+
+def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
+                  crs: Optional[str] = None, zeta: str = "none", test: str = "w", alpha: float = 0.001,
+                  global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30) -> Dict[str, Any]:
+    """Combined measured adjustment; see the module docstring for the model.
+
+    ``points``: name, E, N, fixed (planar), H (levelled height, for ``fixed_h``), fixed_h, fixed_3d, ecef
+    [X, Y, Z], h (ellipsoidal, optional approximation), zeta_m (for ``zeta='given'``).
+    ``observations``: rows as stored (kind, from/to/station..., value_m / value_deg / dX..., sigmas).
+    """
+    from scipy.stats import chi2, norm
+
+    if test != "w":
+        raise HybridError("联合平差目前只提供 Baarda w 检验（σ0 已知）")
+    rows = [dict(r) for r in observations if r.get("enabled", True)]
+    problems = []
+    for r in rows:
+        k = r["kind"]
+        ident = r.get("id", "?")
+        if k == "distance" and r.get("value_m") is None or k == "leveling" and r.get("value_m") is None:
+            problems.append(f"{ident}: 缺少观测值")
+        if k in ("angle", "azimuth", "direction") and _angle_value(r) is None:
+            problems.append(f"{ident}: 缺少角度观测值")
+        if k == "gnss3d" and any(r.get(c) is None for c in ("dX", "dY", "dZ")):
+            problems.append(f"{ident}: 缺少基线分量")
+    if problems:
+        raise HybridError("联合平差输入不完整：\n" + "\n".join(problems))
+    model = _Model(points, rows, crs, zeta)
+    active = list(range(len(rows)))
+    crit = float(norm.ppf(1.0 - alpha / 2.0))
+    history: List[Dict[str, Any]] = []
+    removed: List[int] = []
+    first_stats: Dict[int, Any] = {}
+    removal_stat: Dict[int, float] = {}
+    g0 = None
+    limit = len(rows) if max_remove is None else int(max_remove)
+    while True:
+        x, A, v, Q, P, Qx, owner, comp, converged, iters = _solve(model, active, max_iter)
+        n, u = A.shape
+        dof = n - u
+        vtpv = float(v @ P @ v)
+        Qv = Q - A @ Qx @ A.T
+        PQvP = P @ Qv @ P
+        Pv = P @ v
+        w = np.full(n, np.nan)
+        for i in range(n):
+            if owner[i] >= 0 and PQvP[i, i] > 1e-12 * max(1.0, P[i, i]):
+                w[i] = Pv[i] / sqrt(PQvP[i, i])
+        gt = _global(vtpv, dof, global_alpha, chi2)
+        if g0 is None:
+            g0 = gt
+            for i in range(n):
+                if owner[i] >= 0:
+                    first_stats.setdefault(owner[i], []).append(float(w[i]))
+        cand = [(abs(w[i]), i) for i in range(n) if owner[i] >= 0 and np.isfinite(w[i])]
+        worst = max(cand) if cand else (0.0, -1)
+        if worst[0] > crit and len(removed) < limit and dof > 1:
+            k = owner[worst[1]]
+            # observations whose |w| equals the maximum (e.g. two levelling runs in series) cannot be
+            # told apart; the removal among them is arbitrary, so report them
+            tied = sorted({str(rows[owner[i]].get("id")) for a_, i in cand
+                           if owner[i] != k and abs(a_ - worst[0]) <= 1e-6 * max(1.0, worst[0])})
+            history.append({"round": len(history) + 1, "removed": str(rows[k].get("id")), "statistic": float(w[worst[1]]),
+                            "component": "XYZ"[comp[worst[1]]] if rows[k]["kind"] == "gnss3d" else None,
+                            "tied_with": tied})
+            removal_stat[k] = float(w[worst[1]])
+            removed.append(k)
+            active.remove(k)
+            continue
+        break
+    s0 = sqrt(vtpv / dof) if dof > 0 else 1.0
+    red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
+    result = _assemble(model, rows, x, v, Qx, w, red, owner, comp, removed, removal_stat, first_stats, s0, crit)
+    result.update({
+        "engine": "ctrlnet.hybrid gauss-newton LS", "mode": "measured", "network_type": "hybrid",
+        "network_types": sorted({r["kind"] for r in rows}, key=lambda k: (k not in PLANAR, k)),
+        "zeta_model": zeta, "crs": (model.tm or {}).get("crs", crs), "converged": converged, "iterations": iters,
+        "n_observations": len(rows), "n_active": len(active), "n_rows": int(n), "n_unknowns": int(u), "dof": int(dof),
+        "sigma0_prior": 1.0, "sigma0_hat": s0, "vtpv": vtpv, "global_test_initial": g0, "global_test": gt,
+        "snooping": {"test": "w", "alpha": alpha, "critical_value": crit,
+                     "removed": [str(rows[k].get("id")) for k in removed], "history": history,
+                     "stopped_by_limit": len(removed) >= limit and worst[0] > crit},
+        "datum": "fixed",
+    })
+    return result
+
+
+def _global(vtpv: float, dof: int, alpha: float, chi2) -> Dict[str, Any]:
+    if dof <= 0:
+        return {"statistic": None, "dof": 0, "critical_value": None, "p_value": 1.0, "alpha": alpha, "passed": True}
+    crit = float(chi2.ppf(1.0 - alpha, dof))
+    return {"statistic": vtpv, "dof": int(dof), "critical_value": crit, "p_value": float(chi2.sf(vtpv, dof)),
+            "alpha": alpha, "passed": bool(vtpv <= crit)}
+
+
+def _assemble(model: _Model, rows, x, v, Qx, w, red, owner, comp, removed, removal_stat, first_stats, s0, crit):
+    s = s0
+    pts_out = []
+    for name, p in model.pts.items():
+        has_en = ("E", name) in model.index
+        has_h = ("h", name) in model.index
+        used = has_en or has_h or p.get("fixed_3d") or any(name in model.endpoints(r) for r in rows)
+        if not used:
+            continue
+        e, n = model.coord(x, name)
+        item: Dict[str, Any] = {"name": name, "E": e, "N": n, "fixed": bool(p.get("fixed")),
+                                "fixed_h": bool(p.get("fixed_h")), "fixed_3d": bool(p.get("fixed_3d"))}
+        if has_en:
+            ie, i_n = model.index[("E", name)], model.index[("N", name)]
+            item.update(dE_mm=(e - float(p["E"])) * 1000.0, dN_mm=(n - float(p["N"])) * 1000.0,
+                        sigma_E_mm=sqrt(Qx[ie, ie]) * s * 1000.0, sigma_N_mm=sqrt(Qx[i_n, i_n]) * s * 1000.0,
+                        sigma_E_mm_prior=sqrt(Qx[ie, ie]) * 1000.0, sigma_N_mm_prior=sqrt(Qx[i_n, i_n]) * 1000.0)
+        try:
+            h = model.height(x, name)
+        except HybridError:
+            h = None
+        if h is not None:
+            z, dz = model.zeta(x, name)
+            item.update(h=h, zeta_m=z, H=h - z)
+            if has_h:
+                ih = model.index[("h", name)]
+                g = np.zeros(len(model.names))
+                g[ih] = 1.0
+                for j, val in dz.items():
+                    g[j] -= val
+                item["sigma_h_mm"] = sqrt(Qx[ih, ih]) * s * 1000.0
+                item["sigma_H_mm"] = sqrt(float(g @ Qx @ g)) * s * 1000.0
+                item["sigma_H_mm_prior"] = sqrt(float(g @ Qx @ g)) * 1000.0
+            if model.tm is not None:
+                X = model.ecef(x, name)
+                item.update(X=float(X[0]), Y=float(X[1]), Z=float(X[2]))
+        pts_out.append(item)
+    zeta_out = []
+    for key, label in ((("z", "0"), "zeta0_m"), (("z", "E"), "zeta_slope_E_m_per_km"), (("z", "N"), "zeta_slope_N_m_per_km")):
+        if key in model.index:
+            j = model.index[key]
+            zeta_out.append({"name": label, "value": float(x[j]), "sigma": sqrt(Qx[j, j]) * s})
+    by_owner: Dict[int, List[int]] = {}
+    for i, k in enumerate(owner):
+        if k >= 0:
+            by_owner.setdefault(k, []).append(i)
+    obs_out = []
+    for k, r in enumerate(rows):
+        kind = r["kind"]
+        ends = model.endpoints(r)
+        item = {"id": str(r.get("id")), "kind": kind, "label": "-".join(ends), "ends": ends, "status": "ok"}
+        fs = first_stats.get(k)
+        item["initial_statistic"] = (fs if kind == "gnss3d" else fs[0]) if fs else None
+        if k in removed:
+            item.update(status="removed", statistic_at_removal=removal_stat.get(k))
+        else:
+            idx = by_owner[k]
+            unit = 1000.0 if kind in ("distance", "leveling", "gnss3d") else 1.0 / ARCSEC
+            res = [float(v[i]) * unit for i in idx]
+            st = [float(w[i]) for i in idx]
+            rr = [float(red[i]) for i in idx]
+            if kind == "gnss3d":
+                item.update(residual_mm=res, statistic=st, redundancy=rr)
+            else:
+                item.update(residual=res[0], residual_unit="mm" if unit == 1000.0 else "arcsec",
+                            statistic=st[0], redundancy=rr[0])
+            if any(np.isfinite(t) and abs(t) > crit for t in st):
+                item["status"] = "flagged"
+        obs_out.append(item)
+    out = {"points": pts_out, "zeta": zeta_out, "observations": obs_out}
+    if zeta_out:
+        out["zeta_origin"] = {"E0": model.E0, "N0": model.N0}
+    return out
+
+
+def hybrid_inputs_from_payload(payload: Mapping[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
+    """Points / observations / CRS for :func:`adjust_hybrid` from a store snapshot payload."""
+    from .store import _observation_kind
+
+    pts: Dict[str, Dict[str, Any]] = {}
+    for p in payload.get("points") or []:
+        pts[str(p["id"])] = {"name": str(p["id"]), "E": float(p["e"]), "N": float(p["n"]),
+                             "fixed": p.get("role") == "fixed"}
+    for h in payload.get("heights") or []:
+        d = pts.setdefault(str(h["id"]), {"name": str(h["id"]), "E": float(h["e"]), "N": float(h["n"]), "fixed": False})
+        d.update(H=h.get("H"), fixed_h=bool(h.get("fixed")))
+        if h.get("zeta_m") is not None:
+            d["zeta_m"] = float(h["zeta_m"])
+    for g in payload.get("ecef") or []:
+        d = pts.setdefault(str(g["id"]), {"name": str(g["id"]), "E": float(g["e"]), "N": float(g["n"]), "fixed": False})
+        if g.get("X") is not None:
+            d["ecef"] = [float(g["X"]), float(g["Y"]), float(g["Z"])]
+        elif g.get("lat") is not None:
+            d["ecef"] = list(geodetic_to_ecef(g["lat"], g["lon"], g.get("h", 0.0)))
+        d["fixed_3d"] = bool(g.get("fixed"))
+    rows = []
+    for r in payload.get("observations") or []:
+        if not r.get("enabled", True):
+            continue
+        row = dict(r, kind=_observation_kind(r))
+        rows.append(row)
+    crs = (payload.get("project") or {}).get("crs")
+    return list(pts.values()), rows, crs
+
+
+def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差报告（平面 + 水准 + GNSS 三维）") -> str:
+    def f(v: Any, d: int = 2) -> str:
+        return "—" if v is None else (f"{v:.{d}f}" if isinstance(v, (int, float)) else str(v))
+
+    g0, g = result["global_test_initial"], result["global_test"]
+    sn = result["snooping"]
+    lines = [f"# {title}", "",
+             f"- 引擎：{result['engine']}；CRS：{result.get('crs')}；zeta 模型：{result['zeta_model']}；"
+             f"收敛：{'是' if result['converged'] else '否'}（{result['iterations']} 次迭代）",
+             f"- 观测 {result['n_observations']}（参与 {result['n_active']}，{result['n_rows']} 行），未知数 {result['n_unknowns']}，"
+             f"多余观测 {result['dof']}；验后 σ̂0 = {f(result['sigma0_hat'], 3)}（先验 1）",
+             f"- χ² 剔除前 {f(g0['statistic'])} / 临界 {f(g0['critical_value'])}（{'通过' if g0['passed'] else '拒绝'}）；"
+             f"最终 {f(g['statistic'])} / 临界 {f(g['critical_value'])}（{'通过' if g['passed'] else '拒绝'}）",
+             f"- Baarda w 数据探测（临界 {f(sn['critical_value'])}）剔除：{', '.join(sn['removed']) or '无'}"]
+    for h in sn.get("history") or []:
+        if h.get("tied_with"):
+            lines.append(f"- 第 {h['round']} 轮：{h['removed']} 与 {', '.join(h['tied_with'])} 的 |w| 相同（{f(h['statistic'])}），"
+                         "粗差无法区分在哪一条观测上（如串联水准路线），剔除对象为任选")
+    lines.append("")
+    if result.get("zeta"):
+        lines += ["## 高程异常模型", "", "| 参数 | 值 | σ |", "|---|---:|---:|"]
+        lines += [f"| {z['name']} | {z['value']:.4f} | {z['sigma']:.4f} |" for z in result["zeta"]]
+        lines.append("")
+    lines += ["## 点位", "", "| 点 | E | N | σE/σN mm | H | σH mm | h |", "|---|---:|---:|---:|---:|---:|---:|"]
+    for p in result["points"]:
+        lines.append(f"| {p['name']} | {f(p['E'], 4)} | {f(p['N'], 4)} | {f(p.get('sigma_E_mm'))}/{f(p.get('sigma_N_mm'))} | "
+                     f"{f(p.get('H'), 4)} | {f(p.get('sigma_H_mm'))} | {f(p.get('h'), 4)} |")
+    lines += ["", "## 观测", "", "| 观测 | 类型 | 残差 | 统计量 | r | 状态 |", "|---|---|---:|---:|---:|---|"]
+    for o in result["observations"]:
+        if o["kind"] == "gnss3d":
+            res = "/".join(f(v, 1) for v in o.get("residual_mm") or []) + " mm" if o.get("residual_mm") else "—"
+            st = f(max(o["statistic"], key=abs)) if o.get("statistic") else f(o.get("statistic_at_removal"))
+            rr = f(min(o["redundancy"]), 3) if o.get("redundancy") else "—"
+        else:
+            res = f"{f(o.get('residual'))} {o.get('residual_unit', '')}" if o.get("residual") is not None else "—"
+            st = f(o.get("statistic", o.get("statistic_at_removal")))
+            rr = f(o.get("redundancy"), 3)
+        lines.append(f"| {o['id']} {o['label']} | {o['kind']} | {res} | {st} | {rr} | {o['status']} |")
+    return "\n".join(lines) + "\n"
+
+
+__all__ = ["HybridError", "ZETA_MODELS", "adjust_hybrid", "hybrid_inputs_from_payload", "hybrid_report_markdown"]

@@ -85,6 +85,8 @@
       <div class="measured-controls">
         <label>检验 <select id="measured-test"><option value="w">Baarda w</option><option value="tau">Pope τ</option></select></label>
         <label>稳健 <select id="measured-robust"><option value="none">无</option><option value="igg3">IGG-III</option><option value="huber">Huber</option></select></label>
+        <label>模型 <select id="measured-model" title="分网：平面/水准/GNSS 各自平差；联合：同一组 E/N/h 未知数（需 UTM 或 CGCS2000 3° 带 CRS）"><option value="separate">分网</option><option value="hybrid">联合（平面+水准+GNSS）</option></select></label>
+        <label>高程异常 <select id="measured-zeta" title="联合平差 H = h − ζ"><option value="none">ζ=0</option><option value="given">点给定 zeta_m</option><option value="constant">常数（估计）</option><option value="plane">平面（估计）</option></select></label>
         <button id="measured-run" class="btn" type="button">运行实测平差</button>
       </div>
       <details class="measured-import" id="measured-import">

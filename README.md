@@ -454,6 +454,18 @@ ctrlnet network points.csv baselines.csv --type gnss3d --out result.json
     的 FA ΔZ = −4355.9062 为印误：平差输入（p. 330）用 −4355.8962，只有后者能复现 0.6135
     （前者得 0.5005）。
 
+### 7.4 平面 + 水准 + GNSS 联合平差
+
+同一工程里的距离/角度/方向、水准高差与 GNSS 三维基线可一次联合平差（`--model hybrid`，网页面板
+「模型 → 联合」，API `model=hybrid&zeta=…`）：未知数为格网 E/N、大地高 h 与高程异常模型 ζ
+（none / given / constant / plane），`H = h − ζ`。含 GNSS 时需横轴墨卡托 CRS。仅支持 Baarda w。
+模型、验证（§17.8 投影到 UTM 后与 ECEF 引擎差 1.9e-9 m，300 次蒙特卡洛 σ̂0² 均值 0.982 等）与限制见
+[`docs/hybrid_adjustment.md`](docs/hybrid_adjustment.md)。
+
+```bash
+ctrlnet adjust --project proj.sqlite --measured --model hybrid --zeta plane --format md
+```
+
 ## 8. DEM 通视与地形渲染（B2）
 
 ### 8.1 数据与快速开始

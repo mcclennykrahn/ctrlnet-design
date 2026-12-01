@@ -278,8 +278,9 @@ class ProjectStore:
             meta = base.get("metadata") or {}
             fixed_h, fixed_3d = bool(meta.get("fixed_h")), bool(meta.get("fixed_3d"))
             extra = comp_points.get(name, {})
-            # height / 3-D only networks: their datum points are the control points on the map
-            datum_fixed = (not planar_network) and (fixed_h or fixed_3d)
+            # a fixed_3d point also fixes E/N (in every model); in height-only networks the
+            # fixed_h datum points are the control points on the map
+            datum_fixed = fixed_3d or ((not planar_network) and fixed_h)
             points.append(
                 {
                     "name": name,

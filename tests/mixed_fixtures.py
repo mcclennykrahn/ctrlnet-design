@@ -83,3 +83,117 @@ def build(kind: str, db: Path, *, overwrite: bool = True) -> dict:
         return create_project(db, p, observations_text=o, name="16.2 平面 + 12.1 水准（组合测试）", crs="local",
                               unit="usft", overwrite=overwrite)
     raise ValueError(kind)
+
+
+# --- synthetic coupled network for the hybrid adjustment ----------------------------------------
+# Six stations in UTM 50N (EPSG:32650) around 30.5 N / 117.0 E with a height-anomaly plane
+# zeta = -8.000 m + 0.020 m/km * dE - 0.015 m/km * dN.  Everything below is SYNTHETIC: observations
+# are computed from this truth (grid distances / angles, levelled dh, ECEF baselines), optionally with
+# seeded Gaussian noise at the stated sigmas and one blunder.
+HYB_CRS = "EPSG:32650"
+HYB_TRUTH = {  # name: (E, N, H)
+    "P1": (500000.0, 3375000.0, 52.310), "P2": (503800.0, 3376200.0, 61.775),
+    "P3": (502100.0, 3379300.0, 48.902), "P4": (498300.0, 3378600.0, 70.441),
+    "P5": (505200.0, 3379900.0, 55.018), "P6": (500900.0, 3381800.0, 66.630),
+}
+HYB_ZETA = (-8.0, 0.020, -0.015)  # zeta0 [m], slope E, slope N [m/km]
+HYB_SIG = {"dist_a_m": 0.003, "dist_b_ppm": 1.0, "angle_arcsec": 2.0, "lev_per_km_mm": 1.5,
+           "gnss_h_mm": 3.0, "gnss_v_mm": 6.0}
+
+
+def hyb_zeta(e: float, n: float) -> float:
+    import numpy as np
+    pts = list(HYB_TRUTH.values())
+    e0, n0 = float(np.mean([p[0] for p in pts])), float(np.mean([p[1] for p in pts]))
+    return HYB_ZETA[0] + HYB_ZETA[1] * (e - e0) / 1000.0 + HYB_ZETA[2] * (n - n0) / 1000.0
+
+
+def hyb_ecef(name: str):
+    from ctrlnet.gnss import geodetic_to_ecef
+    from ctrlnet.tmcrs import tm_inverse, tm_params
+    e, n, h_n = HYB_TRUTH[name]
+    lat, lon = tm_inverse(e, n, tm_params(HYB_CRS))
+    return geodetic_to_ecef(lat, lon, h_n + hyb_zeta(e, n))
+
+
+def hybrid_synthetic(seed=None, blunder=None):
+    """Points and observation rows (adjust_hybrid format) of the synthetic network.
+
+    P1 fixed in 3-D; P2, P3 levelling benchmarks (fixed_h); P4..P6 free.  GNSS: P1-P2, P1-P3, P2-P5,
+    P3-P4, P4-P5, P3-P5, P2-P3; levelling loop P2-P3-P4-P6-P5-P2 + P3-P5; grid distances P4-P6,
+    P6-P5, P3-P6, P1-P4; angles at P6 and P4.  ``blunder``: (obs id, offset in the obs unit, m or rad).
+    """
+    import numpy as np
+    from math import atan2, hypot, pi, sqrt
+    rng = np.random.default_rng(seed) if seed is not None else None
+    T = HYB_TRUTH
+    s = HYB_SIG
+
+    def noise(sigma):
+        return float(rng.normal(0.0, sigma)) if rng is not None else 0.0
+
+    pts = []
+    for name, (e, n, h_n) in T.items():
+        p = {"name": name, "E": e + (0 if name == "P1" else noise(0.5)), "N": n + (0 if name == "P1" else noise(0.5))}
+        if name == "P1":
+            p.update(fixed_3d=True, ecef=[float(v) for v in hyb_ecef(name)])
+        if name in ("P2", "P3"):
+            p.update(fixed_h=True, H=h_n)
+        if name in ("P2", "P3", "P4", "P5"):
+            approx = hyb_ecef(name)
+            p.setdefault("ecef", [round(float(v), 0) for v in approx])  # 1 m approximations
+        pts.append(p)
+    rows = []
+    for a, b in [("P1", "P2"), ("P1", "P3"), ("P2", "P5"), ("P3", "P4"), ("P4", "P5"), ("P3", "P5"), ("P2", "P3")]:
+        d = hyb_ecef(b) - hyb_ecef(a)
+        sh, sv = s["gnss_h_mm"] / 1000.0, s["gnss_v_mm"] / 1000.0
+        cov = [sh * sh, 0.0, 0.0, sh * sh, 0.0, sv * sv]  # diagonal in XYZ (simple synthetic model)
+        sig = [sh, sh, sv]
+        rows.append({"id": f"G{a[1]}{b[1]}", "kind": "gnss3d", "from": a, "to": b,
+                     "dX": float(d[0]) + noise(sig[0]), "dY": float(d[1]) + noise(sig[1]),
+                     "dZ": float(d[2]) + noise(sig[2]), "cov": cov})
+    for a, b in [("P2", "P3"), ("P3", "P4"), ("P4", "P6"), ("P6", "P5"), ("P5", "P2"), ("P3", "P5")]:
+        length = hypot(T[b][0] - T[a][0], T[b][1] - T[a][1]) / 1000.0
+        sig = s["lev_per_km_mm"] * sqrt(length) / 1000.0
+        rows.append({"id": f"L{a[1]}{b[1]}", "kind": "leveling", "from": a, "to": b,
+                     "value_m": T[b][2] - T[a][2] + noise(sig), "length_km": length,
+                     "sigma_per_km_mm": s["lev_per_km_mm"]})
+    for a, b in [("P4", "P6"), ("P6", "P5"), ("P3", "P6"), ("P1", "P4")]:
+        dist = hypot(T[b][0] - T[a][0], T[b][1] - T[a][1])
+        sig = hypot(s["dist_a_m"], s["dist_b_ppm"] * 1e-6 * dist)
+        rows.append({"id": f"D{a[1]}{b[1]}", "kind": "distance", "from": a, "to": b, "value_m": dist + noise(sig),
+                     "a_m": s["dist_a_m"], "b_ppm": s["dist_b_ppm"]})
+
+    def az(a, b):
+        return atan2(T[b][0] - T[a][0], T[b][1] - T[a][1]) % (2 * pi)
+
+    sa = s["angle_arcsec"] * pi / 648000.0
+    for rear, st, front in [("P4", "P6", "P5"), ("P3", "P6", "P4"), ("P1", "P4", "P6"), ("P6", "P4", "P3")]:
+        val = (az(st, front) - az(st, rear)) % (2 * pi) + noise(sa)
+        rows.append({"id": f"A{rear[1]}{st[1]}{front[1]}", "kind": "angle", "rear": rear, "station": st,
+                     "front": front, "value_rad": val, "sigma_arcsec": s["angle_arcsec"]})
+    if blunder:
+        rid, off = blunder
+        r = next(r for r in rows if r["id"] == rid)
+        key = {"leveling": "value_m", "distance": "value_m", "angle": "value_rad", "gnss3d": "dZ"}[r["kind"]]
+        r[key] += off
+    return pts, rows
+
+
+def hybrid_files(seed=7, blunder=None):
+    """Points CSV + observations JSON of :func:`hybrid_synthetic` for ``create_project`` (CRS EPSG:32650)."""
+    import json as _json
+    pts, rows = hybrid_synthetic(seed=seed, blunder=blunder)
+    lines = ["name,E,N,H,fixed_h,ecef_x,ecef_y,ecef_z,fixed_3d"]
+    for p in pts:
+        ecef = p.get("ecef") or ["", "", ""]
+        lines.append(",".join(str(v) for v in [p["name"], repr(p["E"]), repr(p["N"]), p.get("H", ""),
+                                                int(bool(p.get("fixed_h"))), *ecef, int(bool(p.get("fixed_3d")))]))
+    return "\n".join(lines) + "\n", _json.dumps({"observations": rows})
+
+
+def build_hybrid(db, seed=7, blunder=None, overwrite=True):
+    from ctrlnet.fieldio import create_project
+    p, o = hybrid_files(seed=seed, blunder=blunder)
+    return create_project(db, p, observations_text=o, observations_format="json",
+                          name="联合平差合成网（UTM 50N，合成数据）", crs=HYB_CRS, overwrite=overwrite)

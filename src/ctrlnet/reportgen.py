@@ -585,8 +585,10 @@ def _collect(
     assets_dir.mkdir(parents=True, exist_ok=True)
     figures: List[Tuple[str, Path]] = []
     network_path = assets_dir / "design_network.png"
-    _figure_network(project_path, selected_id, selected, options, network_path)
-    figures.append(("网图与 95% 误差椭圆", network_path))
+    if not ((selected.get("summary") or {}).get("component_errors") or {}).get("planar"):
+        # (a planar part without its own datum, e.g. oriented only through GNSS, has no design ellipses)
+        _figure_network(project_path, selected_id, selected, options, network_path)
+        figures.append(("网图与 95% 误差椭圆", network_path))
 
     reliability_path = assets_dir / "design_reliability.png"
     try:
@@ -918,6 +920,10 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         f"最大点位中误差 {_fmt(summary.get('max_mp_mm'), 3)} mm。"
     )
     lines.append("")
+    planar_error = (summary.get("component_errors") or {}).get("planar")
+    if planar_error:
+        lines += [f"平面部分无法单独计算设计精度：{planar_error}（平面观测仅通过 GNSS 定向时请用联合平差 "
+                  "`--model hybrid`）。", ""]
     lines.extend(_component_design_lines(selected.get("components") or {}))
 
     # 6. 边相对精度

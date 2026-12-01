@@ -17,6 +17,10 @@ def adjust_main(argv=None):
     parser.add_argument("--test", choices=("w", "tau"), default="w", help="粗差探测统计量：Baarda w（默认）或 Pope τ")
     parser.add_argument("--alpha", type=float, default=0.001, help="粗差探测显著性（默认 0.001，|w|>3.29）")
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计")
+    parser.add_argument("--model", choices=("separate", "hybrid"), default="separate",
+                        help="separate：各网型分别平差（默认）；hybrid：平面+水准+GNSS 三维联合平差（需 TM CRS）")
+    parser.add_argument("--zeta", choices=("none", "given", "constant", "plane"), default="none",
+                        help="联合平差高程异常模型：none / given（点 zeta_m）/ constant / plane")
     parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "geojson", "dxf"), default="json",
                         help="输出格式（md/csv/obs-csv/geojson/dxf 仅用于 --measured）")
     args = parser.parse_args(argv)
@@ -31,7 +35,7 @@ def adjust_main(argv=None):
             parser.error("--alpha 必须在 (0, 0.5) 内")
         try:
             result = run_measured_adjustment(args.project, args.scenario, test=args.test, alpha=args.alpha,
-                                             robust=args.robust, force=args.force)
+                                             robust=args.robust, force=args.force, model=args.model, zeta=args.zeta)
         except MeasuredDataError as exc:
             print(str(exc), file=sys.stderr)
             return 2

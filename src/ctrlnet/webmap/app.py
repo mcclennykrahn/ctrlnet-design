@@ -469,12 +469,16 @@ def create_app(
         robust: str = Query("none", pattern="^(none|huber|igg3)$"),
         alpha: float = Query(0.001, gt=0.0, lt=0.5, description="数据探测显著性"),
         format: str = Query("json", pattern="^(json|md|csv|obs-csv|geojson|dxf)$"),
+        model: str = Query("separate", pattern="^(separate|hybrid)$",
+                           description="separate（各网型分别平差）| hybrid（平面+水准+GNSS 三维联合）"),
+        zeta: str = Query("none", pattern="^(none|given|constant|plane)$", description="联合平差的高程异常模型"),
     ) -> Response:
         from ..measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
         from ..exceptions import AdjustmentError
         sid = _scenario_or_404(scenario)
         try:
-            result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust)
+            result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust,
+                                             model=model, zeta=zeta)
         except MeasuredDataError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:

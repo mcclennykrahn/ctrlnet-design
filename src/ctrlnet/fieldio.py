@@ -524,6 +524,7 @@ _POINT_ALIASES = {
     "lat": "lat", "latitude": "lat", "纬度": "lat", "lon": "lon", "longitude": "lon", "经度": "lon",
     "h_ell": "h_ell", "ellipsoidal_height": "h_ell", "大地高": "h_ell",
     "fixed_3d": "fixed_3d", "fixed_xyz": "fixed_3d", "三维固定": "fixed_3d",
+    "zeta_m": "zeta_m", "zeta": "zeta_m", "height_anomaly": "zeta_m", "高程异常": "zeta_m",
 }
 _TRUE = {"1", "true", "yes", "y", "t", "fixed", "control", "known", "是", "固定", "已知"}
 _FALSE = {"", "0", "false", "no", "n", "f", "free", "unknown", "否", "待定"}
@@ -564,6 +565,8 @@ def _point_from_row(row: Mapping[str, Any], *, scale: float, xy: str) -> Dict[st
         meta["fixed_h"] = _flag(row.get("fixed_h"))
     if row.get("fixed_3d") not in (None, ""):
         meta["fixed_3d"] = _flag(row.get("fixed_3d"))
+    if row.get("zeta_m") not in (None, ""):
+        meta["zeta_m"] = float(row["zeta_m"])  # height anomaly (m), metres regardless of --unit
     if row.get("sigma_h_mm") not in (None, ""):
         meta["sigma_h_m"] = float(row["sigma_h_mm"]) / 1000.0
         if not meta["sigma_h_m"] > 0:
@@ -690,7 +693,7 @@ def project_warnings(points: Sequence[Mapping[str, Any]], observations: Sequence
     warnings = []
     kinds = {str(o.get("kind") or o.get("type") or "") for o in observations}
     planar = kinds - {"leveling", "gnss3d"}
-    fixed = [p for p in points if p.get("fixed")]
+    fixed = [p for p in points if p.get("fixed") or (p.get("metadata") or {}).get("fixed_3d")]
     weighted = [p for p in points if not p.get("fixed") and p.get("sigma_E") is not None]
     if (planar or not kinds) and not fixed and not weighted:
         warnings.append("没有固定点或加权基准点：平差需要自由网/最小约束基准")
@@ -842,6 +845,8 @@ def export_measured(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: 
                     crs: Optional[str] = None) -> Tuple[str, str, str]:
     """Return ``(content, media_type, file_suffix)`` for an adjustment result."""
     fmt = str(fmt).lower()
+    if result.get("network_type") == "hybrid":
+        return _export_hybrid(result, payload, fmt, crs=crs)
     components = list(result.get("components") or [])
     if components:
         return _export_mixed(result, components, payload, fmt, crs=crs)
@@ -988,14 +993,77 @@ def _export_mixed(result: Mapping[str, Any], components: Sequence[Mapping[str, A
     raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
 
 
+def _export_hybrid(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: str, *,
+                   crs: Optional[str]) -> Tuple[str, str, str]:
+    """Exports of a combined (hybrid) adjustment: one point table with E/N/H/h/XYZ, all observations."""
+    points = list(result.get("points") or [])
+    coords = {str(p["name"]): (float(p["E"]), float(p["N"])) for p in points}
+    if fmt == "csv":
+        cols = ["name", "fixed", "fixed_h", "fixed_3d", "E", "N", "sigma_E_mm", "sigma_N_mm", "H", "sigma_H_mm",
+                "h", "zeta_m", "X", "Y", "Z"]
+        data = [[(int(bool(p.get(c))) if c.startswith("fixed") else p.get(c)) for c in cols] for p in points]
+        return _csv([cols] + data), "text/csv; charset=utf-8", "csv"
+    rows: List[Dict[str, Any]] = []
+    for o in result.get("observations") or []:
+        ends = [str(n) for n in (o.get("ends") or str(o["label"]).split("-"))]
+        base = {"id": o["id"], "kind": o["kind"], "label": o["label"], "status": o["status"], "ends": ends}
+        if o["kind"] == "gnss3d":
+            for c, axis in enumerate("XYZ"):
+                rows.append(dict(base, id=f"{o['id']}.{axis}", unit="mm",
+                                 residual=(o.get("residual_mm") or [None] * 3)[c],
+                                 statistic=(o.get("statistic") or [o.get("statistic_at_removal")] * 3)[c],
+                                 redundancy=(o.get("redundancy") or [None] * 3)[c], line=(c == 0)))
+        else:
+            rows.append(dict(base, unit=o.get("residual_unit"), residual=o.get("residual"),
+                             statistic=o.get("statistic", o.get("statistic_at_removal")),
+                             redundancy=o.get("redundancy"), line=True))
+    if fmt == "obs-csv":
+        cols = ["id", "kind", "label", "residual", "unit", "statistic", "redundancy", "status"]
+        return _csv([cols] + [[r.get(c) for c in cols] for r in rows]), "text/csv; charset=utf-8", "csv"
+
+    def geom(r: Mapping[str, Any]) -> List[Tuple[float, float]]:
+        return [coords[n] for n in r["ends"] if n in coords]
+
+    lines = [r for r in rows if r["line"]]
+    if fmt == "geojson":
+        feats = [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [p["E"], p["N"]]},
+                  "properties": {"kind": "station", **{k: v for k, v in p.items() if k not in ("E", "N")}}}
+                 for p in points]
+        for r in lines:
+            g = geom(r)
+            if len(g) >= 2:
+                feats.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": [list(c) for c in g]},
+                              "properties": {k: v for k, v in r.items() if k not in ("ends", "line")}})
+        doc: Dict[str, Any] = {"type": "FeatureCollection", "features": feats,
+                               "ctrlnet": {"coordinates": "grid E/N of the project CRS (not WGS84)", "model": "hybrid",
+                                           "zeta_model": result.get("zeta_model"), "zeta": result.get("zeta"),
+                                           "sigma0_hat": result.get("sigma0_hat"), "dof": result.get("dof")}}
+        if crs:
+            doc["crs"] = {"type": "name", "properties": {"name": str(crs)}}
+        return json.dumps(doc, ensure_ascii=False, indent=1) + "\n", "application/geo+json", "geojson"
+    if fmt == "dxf":
+        pts = [{"name": p["name"], "fixed": bool(p.get("fixed") or p.get("fixed_h") or p.get("fixed_3d")),
+                "E": p["E"], "N": p["N"]} for p in points]
+        dxf_obs = [dict(r) for r in lines]
+        by_id = {}
+        for r in dxf_obs:
+            ends = r["ends"]
+            by_id[r["id"]] = ({"rear": ends[0], "station": ends[1], "front": ends[2]} if r["kind"] == "angle"
+                              else {"station": ends[0], "target": ends[1]} if r["kind"] == "direction"
+                              else {"from": ends[0], "to": ends[-1]})
+        return _dxf(pts, dxf_obs, by_id, coords), "application/dxf", "dxf"
+    raise FieldImportError(f"未知导出格式 {fmt!r}（{', '.join(FORMATS_OUT)}）")
+
+
 def export_project_measured(path: Path | str, scenario_id: Optional[str], fmt: str, *, test: str = "w",
-                            alpha: float = 0.001, robust: Optional[str] = None) -> Tuple[str, str, str]:
+                            alpha: float = 0.001, robust: Optional[str] = None, model: str = "separate",
+                            zeta: str = "none") -> Tuple[str, str, str]:
     """Run (or reuse the cached) measured adjustment of a scenario and export it."""
     from .measured import run_measured_adjustment
     from .store import load_project, snapshot
 
     sid = _scenario_id(path, scenario_id)
-    result = run_measured_adjustment(path, sid, test=test, alpha=alpha, robust=robust)
+    result = run_measured_adjustment(path, sid, test=test, alpha=alpha, robust=robust, model=model, zeta=zeta)
     payload = snapshot(path, sid)["payload"]
     return export_measured(result, payload, fmt, crs=load_project(path).get("crs"))
 

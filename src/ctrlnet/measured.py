@@ -310,15 +310,44 @@ def run_measured_adjustment(
     alpha: float = DEFAULT_ALPHA,
     robust: Optional[str] = None,
     force: bool = False,
+    model: str = "separate",
+    zeta: str = "none",
 ) -> Dict[str, Any]:
-    """Adjust a project scenario's measured values; cached by input hash like design results."""
+    """Adjust a project scenario's measured values; cached by input hash like design results.
+
+    ``model="separate"`` (default) adjusts each network type on its own; ``model="hybrid"`` runs the
+    combined planar + levelling + 3-D GNSS adjustment of :mod:`ctrlnet.hybrid` with height-anomaly model
+    ``zeta`` (none | given | constant | plane).
+    """
     from .store import get_or_compute_result
 
+    if model not in ("separate", "hybrid"):
+        raise MeasuredDataError("model 只能是 separate 或 hybrid")
     options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none"}
+    if model == "hybrid":  # separate keeps the historical option set, so its cache keys do not move
+        if robust not in (None, "none"):
+            raise MeasuredDataError("联合平差暂不提供稳健估计（robust 请选 none）")
+        options.update(model="hybrid", zeta=zeta)
+        return get_or_compute_result(path, scenario_id, options=options, force=force,
+                                     compute=lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
+                                                                                   alpha=alpha))
     return get_or_compute_result(
         path, scenario_id, options=options, force=force,
         compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust),
     )
+
+
+def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", test: str = "w",
+                          alpha: float = DEFAULT_ALPHA) -> Dict[str, Any]:
+    """Combined adjustment of a snapshot payload (:func:`ctrlnet.hybrid.adjust_hybrid`)."""
+    from .hybrid import HybridError, adjust_hybrid, hybrid_inputs_from_payload
+
+    points, rows, crs = hybrid_inputs_from_payload(payload)
+    try:
+        result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha)
+    except HybridError as exc:
+        raise MeasuredDataError(str(exc)) from exc
+    return _finite_or_none(result)
 
 
 def _fmt(value: Any, digits: int = 2) -> str:
@@ -337,6 +366,9 @@ def measured_report_markdown(result: Mapping[str, Any], title: str = "实测平�
     Results with levelling / 3-D GNSS ``components`` get the planar part (if any) under its own heading
     followed by one section per component.
     """
+    if result.get("network_type") == "hybrid":
+        from .hybrid import hybrid_report_markdown
+        return hybrid_report_markdown(result)
     components = list(result.get("components") or [])
     if not components:
         return _planar_report_markdown(result, title)
