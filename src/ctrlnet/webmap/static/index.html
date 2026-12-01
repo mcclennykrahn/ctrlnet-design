@@ -89,6 +89,7 @@
         <label>模型 <select id="measured-model" title="分网：平面/水准/GNSS 各自平差；联合：同一组 E/N/h 未知数（需 UTM 或 CGCS2000 3° 带 CRS）"><option value="separate">分网</option><option value="hybrid">联合（平面+水准+GNSS）</option></select></label>
         <label>高程异常 <select id="measured-zeta" title="联合平差 H = h − ζ"><option value="none">ζ=0</option><option value="given">点给定 zeta_m</option><option value="constant">常数（估计）</option><option value="plane">平面（估计）</option></select></label>
         <button id="measured-run" class="btn" type="button">运行实测平差</button>
+        <button id="hybrid-design-run" class="btn btn-secondary" type="button" title="平面 + 水准 + GNSS 同一法方程的先验精度与可靠性；不需要观测值，用当前 ζ 模型">联合设计精度</button>
       </div>
       <details class="measured-import" id="measured-import">
         <summary>导入外业观测（CSV / JSON / Leica GSI）</summary>
@@ -101,6 +102,12 @@
         <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…。详见 docs/field_io.md。</p>
       </details>
       <div id="measured-status" role="status" aria-live="polite"></div>
+      <div id="hybrid-design-result" class="hybrid-design" hidden>
+        <dl id="hybrid-design-summary" class="measured-summary"></dl>
+        <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>σE/σN mm</th><th>mp mm</th><th>σH mm</th></tr></thead><tbody id="hybrid-design-points"></tbody></table></div>
+        <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>观测</th><th>σ</th><th>r_i</th><th>MDB</th></tr></thead><tbody id="hybrid-design-obs" title="GNSS 基线显示最弱分量（最大 σ / 最小 r_i / 最大 MDB），悬停看 X/Y/Z"></tbody></table></div>
+        <a id="hybrid-design-md" class="report-btn" href="#" download>下载联合设计（MD）</a>
+      </div>
       <div id="measured-result" hidden>
         <dl id="measured-summary" class="measured-summary"></dl>
         <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>观测</th><th>残差</th><th>统计量</th><th>状态</th></tr></thead><tbody id="measured-obs"></tbody></table></div>

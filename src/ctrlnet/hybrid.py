@@ -579,3 +579,178 @@ def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差
 
 
 __all__ = ["HybridError", "ZETA_MODELS", "adjust_hybrid", "hybrid_inputs_from_payload", "hybrid_report_markdown"]
+
+
+# ---------------------------------------------------------------------------------------------------------
+# design (pre-analysis) of the combined system
+# ---------------------------------------------------------------------------------------------------------
+def _synthesise_values(points, rows, crs, zeta):
+    """Observation values computed from the approximate coordinates (misclosures zero), so that a design
+    needs no field values. Two passes: distance sigmas depend on the observed length."""
+    filled = []
+    for r in rows:
+        d = dict(r)
+        k = d["kind"]
+        if k in ("distance", "leveling") and d.get("value_m") is None:
+            d["value_m"] = 1.0 if k == "distance" else 0.0
+        if k in PLANAR[1:] and _angle_value(d) is None:
+            d["value_rad"] = 0.0
+        if k == "gnss3d" and any(d.get(c) is None for c in ("dX", "dY", "dZ")):
+            d.update(dX=0.0, dY=0.0, dZ=0.0)
+        filled.append(d)
+    for _ in range(2):
+        model = _Model(points, filled, crs, zeta)
+        A, l, Q, owner, comp = model.linearise(model.x0, list(range(len(filled))))
+        out = [dict(r) for r in filled]
+        for i, k in enumerate(owner):
+            if k < 0:
+                continue
+            r, kind = out[k], out[k]["kind"]
+            if kind in ("distance", "leveling"):
+                r["value_m"] = float(r["value_m"]) - float(l[i])
+            elif kind in PLANAR[1:]:
+                r["value_rad"] = (_angle_value(r) - float(l[i])) % TWO_PI
+                r.pop("value_deg", None)
+            elif kind == "gnss3d":
+                key = ("dX", "dY", "dZ")[comp[i]]
+                r[key] = float(r[key]) - float(l[i])
+        filled = out
+    return filled
+
+
+def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
+                  crs: Optional[str] = None, zeta: str = "none", confidence: float = 0.95) -> Dict[str, Any]:
+    """A-priori precision and reliability of the combined planar + levelling + 3-D GNSS system.
+
+    Same model, datum and stochastic model as :func:`adjust_hybrid`; observed values are not needed (they
+    are synthesised from the approximate coordinates). Output per point: σE/σN/mp, ``confidence`` error
+    ellipse, σh/σH (and ζ parameter σ); per observation: r_i and MDB = sqrt(λ0) / sqrt((P Qv P)_ii) with
+    λ0 = 7.849 (α 0.05 two-sided, power 0.80, the package convention), per X/Y/Z component for baselines.
+    """
+    from scipy.stats import chi2 as chi2_dist
+
+    from .reliability import LAMBDA0_DEFAULT
+
+    rows = [dict(r) for r in observations if r.get("enabled", True)]
+    if not rows:
+        raise HybridError("没有可用于联合设计的观测")
+    rows = _synthesise_values(points, rows, crs, zeta)
+    model = _Model(points, rows, crs, zeta)
+    A, _l, Q, owner, comp = model.linearise(model.x0, list(range(len(rows))))
+    P = np.linalg.inv(Q)
+    N = A.T @ P @ A
+    if np.linalg.matrix_rank(N, tol=1e-9 * max(1.0, float(np.abs(N).max()))) < N.shape[0]:
+        raise HybridError("联合设计法方程秩亏：检查基准（平面固定点、fixed_h / fixed_3d）及 zeta 模型是否可估")
+    Qx = np.linalg.inv(N)
+    Qv = Q - A @ Qx @ A.T
+    red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
+    pqp = np.clip(np.diag(P @ Qv @ P), 0.0, None)
+    delta0 = sqrt(LAMBDA0_DEFAULT)
+    k2 = sqrt(float(chi2_dist.ppf(confidence, 2)))
+    x = model.x0
+    pts_out = []
+    for name, p in model.pts.items():
+        has_en, has_h = ("E", name) in model.index, ("h", name) in model.index
+        if not (has_en or has_h or p.get("fixed_3d") or any(name in model.endpoints(r) for r in rows)):
+            continue
+        e, n = model.coord(x, name)
+        item: Dict[str, Any] = {"name": name, "E": e, "N": n, "fixed": bool(p.get("fixed")),
+                                "fixed_h": bool(p.get("fixed_h")), "fixed_3d": bool(p.get("fixed_3d"))}
+        if has_en:
+            ie, i_n = model.index[("E", name)], model.index[("N", name)]
+            C = Qx[np.ix_([ie, i_n], [ie, i_n])]
+            se, sn = sqrt(C[0, 0]) * 1000.0, sqrt(C[1, 1]) * 1000.0
+            ev, vec = np.linalg.eigh(C)
+            a, b = sqrt(max(ev[1], 0.0)), sqrt(max(ev[0], 0.0))
+            az = (np.degrees(np.arctan2(vec[0, 1], vec[1, 1])) % 180.0)
+            item.update(sigma_E_mm=se, sigma_N_mm=sn, mp_mm=hypot(se, sn),
+                        ellipse={"a_mm": a * k2 * 1000.0, "b_mm": b * k2 * 1000.0, "azimuth_deg": float(az),
+                                 "confidence": confidence})
+        if has_h:
+            ih = model.index[("h", name)]
+            g = np.zeros(len(model.names))
+            g[ih] = 1.0
+            z, dz = model.zeta(x, name)
+            for j, val in dz.items():
+                g[j] -= val
+            item.update(sigma_h_mm=sqrt(Qx[ih, ih]) * 1000.0, sigma_H_mm=sqrt(float(g @ Qx @ g)) * 1000.0)
+        pts_out.append(item)
+    zeta_out = [{"name": label, "sigma": sqrt(Qx[model.index[key], model.index[key]])}
+                for key, label in ((("z", "0"), "zeta0_m"), (("z", "E"), "zeta_slope_E_m_per_km"),
+                                   (("z", "N"), "zeta_slope_N_m_per_km")) if key in model.index]
+    by_owner: Dict[int, List[int]] = {}
+    for i, k in enumerate(owner):
+        if k >= 0:
+            by_owner.setdefault(k, []).append(i)
+    obs_out = []
+    for k, r in enumerate(rows):
+        kind, ends = r["kind"], model.endpoints(r)
+        idx = by_owner[k]
+        unit = 1000.0 if kind in ("distance", "leveling", "gnss3d") else 1.0 / ARCSEC
+        mdb = [float(delta0 / sqrt(pqp[i]) * unit) if red[i] > 1e-10 and pqp[i] > 0 else None for i in idx]
+        sig = [float(sqrt(Q[i, i]) * unit) for i in idx]
+        item = {"id": str(r.get("id")), "kind": kind, "label": "-".join(ends), "ends": ends,
+                "unit": "mm" if unit == 1000.0 else "arcsec"}
+        if kind == "gnss3d":
+            item.update(sigma_xyz=sig, r_xyz=[float(red[i]) for i in idx], mdb_xyz=mdb,
+                        r_i=float(min(red[i] for i in idx)),
+                        mdb=max((m for m in mdb if m is not None), default=None))
+        else:
+            item.update(sigma=sig[0], r_i=float(red[idx[0]]), mdb=mdb[0])
+        obs_out.append(item)
+    n, u = A.shape
+    free_en = [p for p in pts_out if "sigma_E_mm" in p]
+    free_h = [p for p in pts_out if "sigma_H_mm" in p and not p["fixed_h"]]
+    real = [i for i in range(n) if owner[i] >= 0]
+    summary = {"n_points": len(pts_out), "n_observations": len(rows), "n_rows": int(len(real)),
+               "n_unknowns": int(u), "dof": int(n - u),
+               "max_sigma_E_mm": max((p["sigma_E_mm"] for p in free_en), default=None),
+               "max_sigma_N_mm": max((p["sigma_N_mm"] for p in free_en), default=None),
+               "max_mp_mm": max((p["mp_mm"] for p in free_en), default=None),
+               "max_sigma_H_mm": max((p["sigma_H_mm"] for p in free_h), default=None),
+               "min_r_i": float(min(red[i] for i in real)) if real else None,
+               "trace_r": float(sum(red[i] for i in real))}
+    by_kind: Dict[str, Optional[float]] = {}
+    for o in obs_out:
+        if o["mdb"] is not None:
+            by_kind[o["kind"]] = max(by_kind.get(o["kind"]) or 0.0, o["mdb"])
+    summary["max_mdb_by_kind"] = by_kind
+    return {"engine": "ctrlnet.hybrid design", "mode": "design", "network_type": "hybrid",
+            "network_types": sorted({r["kind"] for r in rows}, key=lambda k: (k not in PLANAR, k)),
+            "zeta_model": zeta, "crs": (model.tm or {}).get("crs", crs), "lambda0": LAMBDA0_DEFAULT,
+            "confidence": confidence, "summary": summary, "points": pts_out, "zeta": zeta_out,
+            "observations": obs_out}
+
+
+def hybrid_design_markdown(result: Mapping[str, Any], heading: str = "##") -> List[str]:
+    """Markdown lines for a :func:`design_hybrid` result (headings at level ``heading``)."""
+    def f(v: Any, d: int = 2) -> str:
+        return "—" if v is None else f"{float(v):.{d}f}"
+
+    s = result["summary"]
+    lines = [f"- 联合设计：平面 + 水准 + GNSS 三维同一法方程；CRS {result.get('crs')}，ζ 模型 {result.get('zeta_model')}；"
+             f"观测 {s['n_observations']}（{s['n_rows']} 行），未知数 {s['n_unknowns']}，多余观测 {s['dof']}；"
+             f"λ0 = {f(result['lambda0'], 3)}",
+             f"- 最大 σE / σN / mp：{f(s['max_sigma_E_mm'])} / {f(s['max_sigma_N_mm'])} / {f(s['max_mp_mm'])} mm；"
+             f"最大 σH：{f(s['max_sigma_H_mm'])} mm；最小 r_i：{f(s['min_r_i'], 3)}", ""]
+    if result.get("zeta"):
+        lines += [" · ".join(f"σ({z['name']}) = {f(z['sigma'], 4)}" for z in result["zeta"]), ""]
+    lines += [f"{heading} 联合设计：点位先验精度", "",
+              f"| 点 | σE mm | σN mm | mp mm | 椭圆 a/b mm（{int(round(result['confidence'] * 100))}%） | σH mm |",
+              "|---|---:|---:|---:|---:|---:|"]
+    for p in result["points"]:
+        el = p.get("ellipse")
+        lines.append(f"| {p['name']}{'（固定）' if p['fixed'] or p['fixed_3d'] else ''} | {f(p.get('sigma_E_mm'))} | "
+                     f"{f(p.get('sigma_N_mm'))} | {f(p.get('mp_mm'))} | "
+                     f"{(f(el['a_mm']) + ' / ' + f(el['b_mm'])) if el else '—'} | {'固定' if p.get('fixed_h') else f(p.get('sigma_H_mm'))} |")
+    lines += ["", f"{heading} 联合设计：观测可靠性", "", "| 观测 | 类型 | σ | r_i | MDB |", "|---|---|---:|---:|---:|"]
+    for o in result["observations"]:
+        u = "″" if o["unit"] == "arcsec" else " mm"
+        if o["kind"] == "gnss3d":
+            sig = "/".join(f(v, 1) for v in o["sigma_xyz"]) + u
+            rr = "/".join(f(v, 3) for v in o["r_xyz"])
+            mdb = "/".join(f(v, 1) for v in o["mdb_xyz"]) + u
+        else:
+            sig, rr, mdb = f(o["sigma"]) + u, f(o["r_i"], 3), (f(o["mdb"], 1) + u) if o["mdb"] is not None else "—"
+        lines.append(f"| {o['id']} {o['label']} | {o['kind']} | {sig} | {rr} | {mdb} |")
+    return lines + [""]

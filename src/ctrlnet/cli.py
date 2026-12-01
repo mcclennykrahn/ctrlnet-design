@@ -18,7 +18,7 @@ def adjust_main(argv=None):
     parser.add_argument("--alpha", type=float, default=0.001, help="粗差探测显著性（默认 0.001，|w|>3.29）")
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计")
     parser.add_argument("--model", choices=("separate", "hybrid"), default="separate",
-                        help="separate：各网型分别平差（默认）；hybrid：平面+水准+GNSS 三维联合平差（需 TM CRS）")
+                        help="separate：各网型分别（默认）；hybrid：平面+水准+GNSS 三维联合（需 TM CRS）；不加 --measured 时为联合设计精度")
     parser.add_argument("--zeta", choices=("none", "given", "constant", "plane"), default="none",
                         help="联合平差高程异常模型：none / given（点 zeta_m）/ constant / plane")
     parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "geojson", "dxf"), default="json",
@@ -26,8 +26,8 @@ def adjust_main(argv=None):
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
-    if args.format != "json" and not args.measured:
-        parser.error(f"--format {args.format} 需要 --measured")
+    if args.format not in ("json", "md" if args.model == "hybrid" else "json") and not args.measured:
+        parser.error(f"--format {args.format} 需要 --measured（联合设计 --model hybrid 可用 json / md）")
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
@@ -49,6 +49,18 @@ def adjust_main(argv=None):
             content = export_measured(result, payload, args.format, crs=load_project(args.project).get("crs"))[0]
         elif args.format == "md":
             content = measured_report_markdown(result)
+        else:
+            content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+    elif args.model == "hybrid":  # design (pre-analysis) of the combined system
+        from .hybrid import hybrid_design_markdown
+        from .measured import MeasuredDataError, run_hybrid_design
+        try:
+            result = run_hybrid_design(args.project, args.scenario, zeta=args.zeta, force=args.force)
+        except MeasuredDataError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if args.format == "md":
+            content = "\n".join(["# 联合设计精度（平面 + 水准 + GNSS 三维）", ""] + hybrid_design_markdown(result)) + "\n"
         else:
             content = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     else:

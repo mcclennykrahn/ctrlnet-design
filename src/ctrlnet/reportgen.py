@@ -645,6 +645,13 @@ def _collect(
         except Exception:
             pass
 
+    hybrid_design, hybrid_design_note = None, None
+    if measured_model == "hybrid":
+        from .measured import MeasuredDataError, run_hybrid_design
+        try:
+            hybrid_design = run_hybrid_design(project_path, selected_id, zeta=measured_zeta, confidence=confidence)
+        except MeasuredDataError as exc:
+            hybrid_design_note = str(exc)
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta)
     if measured_result is not None:
@@ -801,6 +808,8 @@ def _collect(
         "figures": figures,
         "measured": measured_result,
         "measured_note": measured_note,
+        "hybrid_design": hybrid_design,
+        "hybrid_design_note": hybrid_design_note,
         "observation_rows": obs_table_rows,
         "point_rows": point_rows,
         "edge_rows": edge_rows,
@@ -949,6 +958,15 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         lines += [f"平面部分无法单独计算设计精度：{planar_error}（平面观测仅通过 GNSS 定向时请用联合平差 "
                   "`--model hybrid`）。", ""]
     lines.extend(_component_design_lines(selected.get("components") or {}))
+    if data.get("hybrid_design") or data.get("hybrid_design_note"):
+        from .hybrid import hybrid_design_markdown
+        start = max(i for i, line in enumerate(lines) if line.startswith("## 5."))
+        k = sum(1 for line in lines[start:] if line.startswith("### 5.")) + 1
+        lines += [f"### 5.{k} 联合设计精度（平面 + 水准 + GNSS 三维同一法方程）", ""]
+        if data.get("hybrid_design"):
+            lines += hybrid_design_markdown(data["hybrid_design"], heading="####")
+        else:
+            lines += [f"无法计算：{data['hybrid_design_note']}", ""]
 
     # 6. 边相对精度
     lines.append("## 6. 边相对精度")

@@ -63,6 +63,25 @@ and after snooping.
 - Store/API result equals the direct engine call to 6e-9 m; browser e2e
   (`scripts/test_network_projects_e2e.py`, project `hybrid`).
 
-Limits: no design (pre-analysis) in hybrid mode — design precision is still per network type, and a
-planar part without its own datum is reported as `component_errors.planar`; no robust estimation; ζ
-models are limited to the four above (no geoid grid).
+## Design (pre-analysis) of the combined system
+
+`ctrlnet adjust --project p.sqlite --model hybrid --zeta plane [--format md]` (no `--measured`), API
+`GET /api/design/hybrid?scenario=&zeta=&format=json|md`, the panel button **联合设计精度**, and report §5
+(subsection 联合设计精度 when the report uses `--measured-model hybrid`) give the a-priori precision and
+reliability of the same joint system — observed values are not needed (they are synthesised from the
+approximate coordinates, so misclosures are zero). Output: σE/σN/mp and the 95 % error ellipse, σh/σH, σ of
+the ζ parameters; per observation σ, redundancy r_i and MDB = sqrt(λ0) / sqrt((P Qv P)_ii) with λ0 = 7.849
+(α 0.05, power 0.80; per X/Y/Z component for baselines); summary maxima, min r_i, trace(R) = dof.
+
+Verification (tests/test_hybrid_design.py):
+
+- Synthetic network without any values: dof 19, trace(R) 19, equals the a-priori σ of the measured adjustment
+  on exact observations (≤ 1.7e-7 mm), r_i ≤ 3e-8, ζ σ rel. 1e-6. Max mp 7.43 mm, max σH 2.65 mm, min r_i
+  0.202; max MDB distance 31.8 mm, angle 5.7″, levelling 15.9 mm (L46 = L65, in series), GNSS 24.9 mm.
+- Levelling and planar+levelling projects equal the per-type designs: σH ≤ 2e-7 mm, r_i ≤ 1e-12, MDB rel. 1e-9,
+  planar σE/σN ≤ 1e-9 mm (an azimuth with r = 0 has no MDB in both).
+- Ghilani §17.8 on UTM 16N equals the ECEF baseline design: dof 27, r_xyz ≤ 1e-12, MDB rel. 1e-9, min r 0.446,
+  σh vs σU ≤ 0.0002 mm.
+
+Limits: no robust estimation; ζ models are limited to the four above (no geoid grid); the map and header
+statistics still show the per-type design.

@@ -129,6 +129,21 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                                    'chi2_final': data['global_test']['statistic'],
                                    'zeta': {z['name']: [z['value'], z['sigma']] for z in data['zeta']},
                                    'P6_H': P['P6']['H'], 'P6_sigma_H_mm': P['P6']['sigma_H_mm']}
+                # joint design pre-analysis (no observed values used) from the same panel
+                page.evaluate('window.ctrlnetHybridDesign = null')
+                page.click('#hybrid-design-run')
+                page.wait_for_function('window.ctrlnetHybridDesign && !document.querySelector("#hybrid-design-result").hidden')
+                des = page.evaluate('window.ctrlnetHybridDesign')
+                ds = des['summary']
+                assert ds['dof'] == 19 and round(ds['min_r_i'], 3) == 0.202 and round(ds['max_sigma_H_mm'], 2) == 2.65, ds
+                drows = page.eval_on_selector_all('#hybrid-design-obs tr', 'els => els.map(e => [...e.children].map(c => c.textContent))')
+                assert len(drows) == 21 and any(r[0].startswith('L46 ') and r[3] == '15.9 mm' for r in drows), drows[:3]
+                dsum = page.inner_text('#hybrid-design-summary')
+                assert '最大 MDB · GNSS 三维基线' in dsum and 'σ zeta0_m' in dsum, dsum
+                md_href = page.get_attribute('#hybrid-design-md', 'href')
+                assert '联合设计：观测可靠性' in page.request.get(base + md_href).text()
+                page.locator('#hybrid-design-result').screenshot(path=str(out / 'hybrid-design-panel.png'))
+                rec['design'] = {k: ds[k] for k in ('dof', 'n_rows', 'max_mp_mm', 'max_sigma_H_mm', 'min_r_i', 'max_mdb_by_kind')}
             else:
                 assert data['network_types'] == ['planar', 'leveling'] and sections == ['平面网', '水准网（高程）']
                 assert groups == ['平面网', '水准网（高程）'] and len(rows) == 19 + 6
@@ -189,6 +204,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 if shutil.which('pdftotext'):
                     text = subprocess.run(['pdftotext', str(pdf), '-'], capture_output=True, text=True).stdout
                     assert '控制网设计报告（' in text and '目录' in text and '联合平差' in text, text[:300]
+                    assert '联合设计精度' in text, 'hybrid design section missing in PDF'
                     assert '实测平差失败' not in text
                     rec['pdf']['pages'] = text.count('\f')
                 if shutil.which('pdftoppm'):

@@ -337,6 +337,26 @@ def run_measured_adjustment(
     )
 
 
+def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "none", confidence: float = 0.95,
+                      force: bool = False) -> Dict[str, Any]:
+    """A-priori precision / reliability of the combined system (:func:`ctrlnet.hybrid.design_hybrid`), cached
+    by input hash like the other results. Observed values are not needed."""
+    from .store import get_or_compute_result
+
+    options = {"mode": "design-hybrid", "zeta": zeta, "confidence": float(confidence)}
+
+    def compute(payload):
+        from .hybrid import HybridError, design_hybrid, hybrid_inputs_from_payload
+
+        points, rows, crs = hybrid_inputs_from_payload(payload)
+        try:
+            return _finite_or_none(design_hybrid(points, rows, crs=crs, zeta=zeta, confidence=confidence))
+        except HybridError as exc:
+            raise MeasuredDataError(str(exc)) from exc
+
+    return get_or_compute_result(path, scenario_id, options=options, force=force, compute=compute)
+
+
 def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", test: str = "w",
                           alpha: float = DEFAULT_ALPHA) -> Dict[str, Any]:
     """Combined adjustment of a snapshot payload (:func:`ctrlnet.hybrid.adjust_hybrid`)."""

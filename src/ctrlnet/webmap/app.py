@@ -464,6 +464,24 @@ def create_app(
             },
         )
 
+    @app.get("/api/design/hybrid", summary="联合设计精度：平面 + 水准 + GNSS 三维同一法方程的先验 σ、r_i、MDB")
+    def design_hybrid_api(
+        scenario: Optional[str] = Query(None, description="方案 id 或名称"),
+        zeta: str = Query("none", pattern="^(none|given|constant|plane)$", description="高程异常模型"),
+        format: str = Query("json", pattern="^(json|md)$"),
+    ) -> Response:
+        from ..hybrid import hybrid_design_markdown
+        from ..measured import MeasuredDataError, run_hybrid_design
+        sid = _scenario_or_404(scenario)
+        try:
+            result = run_hybrid_design(store.project_path, sid, zeta=zeta)
+        except MeasuredDataError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if format == "md":
+            text = "\n".join(["# 联合设计精度（平面 + 水准 + GNSS 三维）", ""] + hybrid_design_markdown(result)) + "\n"
+            return Response(text, media_type="text/markdown; charset=utf-8", headers={"Cache-Control": "no-store"})
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/adjust/measured", summary="实测平差：最小二乘 + χ² 整体检验 + 数据探测（可选稳健估计）")
     def adjust_measured(
         scenario: Optional[str] = Query(None, description="方案 id 或名称"),

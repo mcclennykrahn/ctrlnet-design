@@ -1163,7 +1163,73 @@
     };
   }
 
+  function setupHybridDesign() {
+    const btn = document.getElementById("hybrid-design-run");
+    if (!btn) return;
+    const box = document.getElementById("hybrid-design-result");
+    const status = document.getElementById("measured-status");
+    const f = (v, d) => (v === null || v === undefined || !Number.isFinite(Number(v))) ? "—" : Number(v).toFixed(d);
+    const labels = {distance: "距离", angle: "角度", azimuth: "方位角", direction: "方向", leveling: "水准高差", gnss3d: "GNSS 三维基线"};
+    function cell(tr, text, cls) {
+      const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td);
+    }
+    btn.addEventListener("click", async () => {
+      const zeta = document.getElementById("measured-zeta").value;
+      const url = "/api/design/hybrid?scenario=" + encodeURIComponent(state.selectedScenario) + "&zeta=" + encodeURIComponent(zeta);
+      btn.disabled = true; status.textContent = "正在计算联合设计精度…"; window.ctrlnetHybridDesign = null;
+      try {
+        const res = await fetch(url);
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : res.statusText);
+        const s = data.summary, dl = document.getElementById("hybrid-design-summary");
+        dl.innerHTML = "";
+        const row = (k, v) => { const dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; dl.append(dt, dd); };
+        const h = document.createElement("dt"); h.className = "measured-section"; h.textContent = "联合设计（先验，平面 + 水准 + GNSS）";
+        dl.append(h, document.createElement("dd"));
+        row("观测 / 多余观测", s.n_observations + "（" + s.n_rows + " 行） / " + s.dof);
+        row("CRS / ζ 模型", (data.crs || "—") + " / " + data.zeta_model);
+        row("最大 σE / σN / mp", f(s.max_sigma_E_mm, 2) + " / " + f(s.max_sigma_N_mm, 2) + " / " + f(s.max_mp_mm, 2) + " mm");
+        row("最大 σH", f(s.max_sigma_H_mm, 2) + " mm");
+        row("最小 r_i", f(s.min_r_i, 3));
+        Object.keys(s.max_mdb_by_kind || {}).forEach(k => row("最大 MDB · " + (labels[k] || k), f(s.max_mdb_by_kind[k], 1) + (["angle", "azimuth", "direction"].includes(k) ? "″" : " mm")));
+        (data.zeta || []).forEach(z => row("σ " + z.name, f(z.sigma, 4)));
+        const pts = document.getElementById("hybrid-design-points"); pts.innerHTML = "";
+        data.points.forEach(p => {
+          const tr = document.createElement("tr");
+          cell(tr, p.name + (p.fixed || p.fixed_3d ? "（固定）" : ""));
+          cell(tr, p.sigma_E_mm === undefined ? "—" : f(p.sigma_E_mm, 2) + " / " + f(p.sigma_N_mm, 2), "num");
+          cell(tr, f(p.mp_mm, 2), "num");
+          cell(tr, p.fixed_h ? "固定" : f(p.sigma_H_mm, 2), "num");
+          pts.appendChild(tr);
+        });
+        const obs = document.getElementById("hybrid-design-obs"); obs.innerHTML = "";
+        data.observations.forEach(o => {
+          const tr = document.createElement("tr"), u = o.unit === "arcsec" ? "″" : " mm";
+          cell(tr, o.id + " " + o.label);
+          if (o.kind === "gnss3d") {  // compact: worst component; X/Y/Z in the tooltip
+            cell(tr, f(Math.max(...o.sigma_xyz), 1) + u, "num");
+            cell(tr, f(o.r_i, 3), "num");
+            cell(tr, o.mdb === null ? "—" : f(o.mdb, 1) + u, "num");
+            tr.title = "X/Y/Z  σ " + o.sigma_xyz.map(v => f(v, 1)).join("/") + " mm · r " + o.r_xyz.map(v => f(v, 3)).join("/") +
+              " · MDB " + o.mdb_xyz.map(v => f(v, 1)).join("/") + " mm";
+          } else {
+            cell(tr, f(o.sigma, 2) + u, "num"); cell(tr, f(o.r_i, 3), "num"); cell(tr, o.mdb === null ? "—" : f(o.mdb, 1) + u, "num");
+          }
+          if (o.r_i < 0.1) tr.className = "weak";
+          obs.appendChild(tr);
+        });
+        document.getElementById("hybrid-design-md").href = url + "&format=md";
+        box.hidden = false;
+        status.textContent = "联合设计完成：多余观测 " + s.dof + "，最小 r_i " + f(s.min_r_i, 3);
+        window.ctrlnetHybridDesign = data;
+      } catch (err) {
+        box.hidden = true; status.textContent = "联合设计失败：" + err.message; window.ctrlnetHybridDesign = {error: err.message};
+      } finally { btn.disabled = false; }
+    });
+  }
+
   function setupMeasured() {
+    setupHybridDesign();
     const run = document.getElementById("measured-run");
     ["measured-model", "measured-zeta"].forEach(id => {
       const el = document.getElementById(id);
