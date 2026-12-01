@@ -444,6 +444,7 @@ class ProjectStore:
             "description": self.project.get("description"),
             "crs": self.project.get("crs"),
             "project_path": _relative(self.project_path, self.root),
+            "basemap_preference": (self.project.get("metadata") or {}).get("basemap"),
             "scenarios": self.scenario_records(),
             "selected_scenario": sid,
             "points": payload["points"],

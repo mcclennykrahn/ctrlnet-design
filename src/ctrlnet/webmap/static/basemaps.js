@@ -32,6 +32,35 @@
     storageSet(scope, JSON.stringify(Object.assign(current, patch)));
   }
 
+  /**
+   * Preference stored in the project file wins over the browser's localStorage copy.
+   * Returns a merged object (file keys override local ones).
+   */
+  function mergePreference(local, file) {
+    return Object.assign({}, local || {}, file && typeof file === "object" ? file : {});
+  }
+
+  /**
+   * Persist a preference patch to localStorage at once and to the project file via ``PUT url``
+   * (debounced). ``onResult(ok, message)`` reports the server outcome.
+   */
+  function makePersister(scope, url, onResult) {
+    let timer = null, pending = {};
+    return function persist(patch) {
+      savePreference(scope, patch);
+      Object.assign(pending, patch);
+      if (timer) global.clearTimeout(timer);
+      timer = global.setTimeout(async () => {
+        const body = pending; pending = {}; timer = null;
+        try {
+          const response = await global.fetch(url, {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          if (onResult) onResult(true, "");
+        } catch (err) { if (onResult) onResult(false, err.message); }
+      }, 350);
+    };
+  }
+
   /** MBTiles "bounds" metadata -> [west, south, east, north] or null. */
   function parseBounds(text) {
     const b = String(text || "").split(",").map(Number);
@@ -106,7 +135,7 @@
   }
 
   global.CtrlnetBasemaps = {
-    PREFIX, TIMEOUT_MS, scopeFor, loadPreference, savePreference, parseBounds,
+    PREFIX, TIMEOUT_MS, scopeFor, loadPreference, savePreference, mergePreference, makePersister, parseBounds,
     pickOfflineFallback, watchTiles, renderLicence,
   };
 })(window);

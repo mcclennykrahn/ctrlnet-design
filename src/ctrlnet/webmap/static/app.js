@@ -914,7 +914,11 @@
     select.append(offlineGroup, onlineGroup);
     quick.forEach(button => { if (button.dataset.basemap !== "offline" && !sources[button.dataset.basemap]) button.hidden = true; });
 
-    const pref = B.loadPreference(scope) || {};
+    const pref = B.mergePreference(B.loadPreference(scope), state.project.basemap_preference);
+    const persist = B.makePersister(scope, "/api/project/basemap", (ok, message) => {
+      window.ctrlnetBasemapSaved = {ok: ok, message: message, at: Date.now()};
+      if (!ok) console.warn("底图选择未写入工程文件（仅保存在浏览器）：" + message);
+    });
     if (Number.isFinite(Number(pref.demOpacity))) opacity.value = String(pref.demOpacity);
     document.getElementById("dem-overlay-value").textContent = opacity.value + "%";
 
@@ -935,7 +939,7 @@
       activeBasemap = id;
       select.value = id;
       setQuick(id);
-      if (options.user) B.savePreference(scope, {basemap: id});
+      if (options.user) persist({basemap: id});
       window.ctrlnetBasemap = {id: id, state: "loading", failure: options.failure || null};
       const source = sources[id];
       B.renderLicence(licence, source && source.licence_note ? source : null);
@@ -1026,7 +1030,7 @@
     opacity.addEventListener("input", () => {
       document.getElementById("dem-overlay-value").textContent = opacity.value + "%";
       if (xyzLayers.hillshade && activeBasemap !== "warped-dem") xyzLayers.hillshade.setOpacity(demOverlayOpacity());
-      B.savePreference(scope, {demOpacity: Number(opacity.value)});
+      persist({demOpacity: Number(opacity.value)});
     });
     ["points", "observations", "ellipses", "hillshade", "contours", "scan"].forEach(id => document.getElementById("lyr-" + id).addEventListener("change", event => {
       if (xyzLayers[id] && xyzMap) { if (event.target.checked) xyzLayers[id].addTo(xyzMap); else xyzMap.removeLayer(xyzLayers[id]); }

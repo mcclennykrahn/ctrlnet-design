@@ -981,6 +981,39 @@ def create_scenario(
         conn.close()
 
 
+def update_project_metadata(
+    path: Path | str,
+    patch: Mapping[str, Any],
+    *,
+    project_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Merge ``patch`` into the project's metadata (top-level keys; ``None`` deletes a key).
+
+    Used for presentation settings stored in the project file (e.g. ``basemap``); does not touch
+    scenarios, so snapshot hashes and cached results stay valid (only ``metadata.datum`` feeds them).
+    """
+    if not isinstance(patch, Mapping):
+        raise TypeError("patch 必须是字典/映射")
+    if "datum" in patch:
+        raise ValueError("datum 影响平差结果，不能通过 update_project_metadata 修改")
+    conn = connect(path)
+    try:
+        with _write_transaction(conn):
+            pid = _resolve_project_id(conn, project_id)
+            row = conn.execute("SELECT metadata_json FROM projects WHERE id=?", (pid,)).fetchone()
+            metadata = dict(_json_load(row["metadata_json"], {}) or {})
+            for key, value in patch.items():
+                if value is None:
+                    metadata.pop(str(key), None)
+                else:
+                    metadata[str(key)] = value
+            conn.execute("UPDATE projects SET metadata_json=?, updated_at=? WHERE id=?",
+                         (_json_dump(metadata), _utcnow(), pid))
+        return metadata
+    finally:
+        conn.close()
+
+
 def update_observations(
     path: Path | str,
     scenario_id: str,

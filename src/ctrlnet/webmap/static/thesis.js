@@ -165,7 +165,11 @@
     // Own pane between tiles (200) and vectors (400) so points/lines stay above the hillshade.
     if (!state.map.getPane("demOverlayPane")) state.map.createPane("demOverlayPane").style.zIndex = 250;
     const demOverlay = L.imageOverlay("/api/thesis/basemap.png", imageBounds, { opacity: 0.35, interactive: false, pane: "demOverlayPane" });
-    const pref = B.loadPreference(scope) || {};
+    const pref = B.mergePreference(B.loadPreference(scope), state.data && state.data.basemap_preference);
+    const persist = B.makePersister(scope, "/api/thesis/basemap", (ok, message) => {
+      window.ctrlnetBasemapSaved = { ok, message, at: Date.now() };
+      if (!ok) console.warn("底图选择未写入工程草稿（仅保存在浏览器）：" + message);
+    });
     if (Number.isFinite(Number(pref.demOpacity))) overlayOpacity.value = String(pref.demOpacity);
     overlayBox.checked = pref.demOverlay === true;
 
@@ -183,7 +187,7 @@
       if (bases[active]) state.map.removeLayer(bases[active]);
       active = id;
       select.value = id;
-      if (options.user) B.savePreference(scope, { basemap: id });
+      if (options.user) persist({ basemap: id });
       const source = meta[id];
       state.map.getContainer().querySelector(".map-badge-map").textContent = source.short_label || source.label.split("（")[0];
       B.renderLicence(licence, source.licence_note ? source : null);
@@ -241,9 +245,17 @@
       }
       select.append(offlineGroup, onlineGroup);
       select.addEventListener("change", () => activate(select.value, { user: true }));
-      overlayBox.addEventListener("change", () => { B.savePreference(scope, { demOverlay: overlayBox.checked }); syncOverlay(); });
-      overlayOpacity.addEventListener("input", () => { B.savePreference(scope, { demOpacity: Number(overlayOpacity.value) }); syncOverlay(); });
+      overlayBox.addEventListener("change", () => { persist({ demOverlay: overlayBox.checked }); syncOverlay(); });
+      overlayOpacity.addEventListener("input", () => { persist({ demOpacity: Number(overlayOpacity.value) }); syncOverlay(); });
       activate(pref.basemap && bases[pref.basemap] ? pref.basemap : "offline");
+      // A loaded/imported project carries its own choice: apply it without re-saving.
+      state.applyBasemapPreference = (filePref) => {
+        if (!filePref || typeof filePref !== "object") return;
+        if (Number.isFinite(Number(filePref.demOpacity))) overlayOpacity.value = String(filePref.demOpacity);
+        if (typeof filePref.demOverlay === "boolean") overlayBox.checked = filePref.demOverlay;
+        if (filePref.basemap && bases[filePref.basemap] && filePref.basemap !== active) activate(filePref.basemap);
+        else syncOverlay();
+      };
     } catch (err) { status.textContent = "底图配置失败；保留离线 DEM：" + err.message; }
   }
 
@@ -664,7 +676,12 @@
 
   function applyState(payload, options) {
     const opts = options || {};
+    const previousPref = state.data && state.data.basemap_preference;
     state.data = payload;
+    if (state.applyBasemapPreference && payload.basemap_preference &&
+        JSON.stringify(payload.basemap_preference) !== JSON.stringify(previousPref)) {
+      state.applyBasemapPreference(payload.basemap_preference);
+    }
     const projection = payload.projection;
     if (projection) {
       $("projection-cm").value = projection.central_meridian;

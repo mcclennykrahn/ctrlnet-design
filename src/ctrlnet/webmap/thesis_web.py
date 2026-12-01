@@ -415,6 +415,7 @@ def _public_state(state: Dict[str, Any]) -> Dict[str, Any]:
             for grade in GRADES
         ],
         "basemap": _basemap_payload(),
+        "basemap_preference": state.get("basemap_preference"),
         "offline": True,
         "server_bind": "127.0.0.1",
     }
@@ -849,6 +850,23 @@ class ThesisService:
             self.state, self._undo, self._redo = candidate, undo, redo
             return saved
 
+    def set_basemap_preference(self, settings):
+        """Store the editor's basemap choice in the draft (saved with named projects / JSON export).
+
+        Not an undoable edit, and undo/redo keep the current choice.
+        """
+        from .basemaps import normalize_basemap_preference
+        try:
+            pref = normalize_basemap_preference(settings)
+        except ValueError as exc:
+            raise ThesisError(str(exc)) from exc
+        with self._lock:
+            merged = dict(self.state.get("basemap_preference") or {})
+            merged.update(pref)
+            self.state["basemap_preference"] = merged
+            self._persist_draft()
+            return dict(merged)
+
     def restore_history(self, direction):
         with self._lock:
             source, target = (self._undo, self._redo) if direction == "undo" else (self._redo, self._undo)
@@ -857,7 +875,12 @@ class ThesisService:
             before = copy.deepcopy((self.state, self._undo, self._redo))
             try:
                 target.append(copy.deepcopy(self.state))
+                keep = self.state.get("basemap_preference")
                 self.state = source.pop()
+                if keep is not None:
+                    self.state["basemap_preference"] = keep
+                else:
+                    self.state.pop("basemap_preference", None)
                 result = _public_state(self.state)
                 self._persist_draft()
                 return result
@@ -998,6 +1021,12 @@ class ThesisService:
                 raise ThesisError("JSON 不得超过 4 MB")
             candidate = _empty_state(str(raw.get("name") or "导入工程"))
             candidate["projection"] = _projection(raw)
+            if raw.get("basemap_preference"):
+                from .basemaps import normalize_basemap_preference
+                try:
+                    candidate["basemap_preference"] = normalize_basemap_preference(raw["basemap_preference"])
+                except ValueError:
+                    pass  # an invalid display preference must not block importing the network
             for key in ("points", "lines", "angles"):
                 rows = raw.get(key)
                 if not isinstance(rows, list) or len(rows) > 2000:
@@ -1639,6 +1668,13 @@ def create_thesis_router(service: ThesisService) -> APIRouter:
     @router.get("/api/thesis/projects")
     def projects() -> JSONResponse:
         return JSONResponse({"projects": service.repository.list()})
+
+    @router.put("/api/thesis/basemap")
+    def save_basemap(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        try:
+            return JSONResponse({"basemap_preference": service.set_basemap_preference(payload)})
+        except ThesisError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     @router.post("/api/thesis/projects/save")
     def save_project(payload: Dict[str, Any] = Body(...)) -> JSONResponse:

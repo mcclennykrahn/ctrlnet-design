@@ -15,10 +15,20 @@ The dashboard has quick buttons **DEM 地形 / 实景影像 / 道路地图** plu
 On imagery or road tiles the DEM hillshade can be drawn on top as a translucent overlay
 (dashboard: opacity slider, default 35 %, toggle via *图层 → DEM 晕渲*; editor: *叠加 DEM 晕渲*).
 
-**Per-project memory.** The chosen basemap and overlay settings are stored in the
-browser (`localStorage`, key `ctrlnet:basemap:project:<project id>` on the dashboard and
-`ctrlnet:basemap:editor:thesis` in the editor). Nothing is written to the project database.
-A fallback caused by a failure never overwrites the saved choice.
+**Stored in the project file.** The chosen basemap and overlay settings are saved with the
+project, so they travel with the file (and with project packages):
+
+* Dashboard: `projects.metadata_json → basemap = {basemap, demOpacity}` in the SQLite project,
+  written by `PUT /api/project/basemap` and returned as `basemap_preference` by `GET /api/project`.
+* Editor: `basemap_preference = {basemap, demOverlay, demOpacity}` in the editor draft, named
+  saved projects and the exported JSON (`PUT /api/thesis/basemap`). Changing it is not an undoable
+  edit, and undo/redo keep the current choice; an invalid value in an imported JSON is dropped
+  without blocking the import.
+* Ids are validated (`offline`, `warped-dem`, `mbtiles:<name>`, or a catalogue id; opacity 0–100);
+  the value does not enter snapshot hashes, so cached results stay valid.
+* The browser keeps a copy in `localStorage` (`ctrlnet:basemap:project:<project id>`,
+  `ctrlnet:basemap:editor:thesis`) used when the file has no choice yet or the write fails;
+  the file wins when both exist. A fallback caused by a tile failure never overwrites the choice.
 
 **Honest status and offline fallback.** The status line counts the tiles that actually
 arrived in the current view. If every tile request fails, or no tile arrives within

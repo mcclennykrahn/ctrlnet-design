@@ -13,7 +13,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 ENV_SOURCES = "CTRLNET_BASEMAP_SOURCES"
 
@@ -127,3 +127,38 @@ def basemap_catalog() -> Dict[str, Any]:
         "server_fetches_tiles": False,
         "sources": sources,
     }
+
+
+_PREF_ID = re.compile(r"^(offline|warped-dem|mbtiles:[^/\\<>\"]{1,120}|[A-Za-z0-9][A-Za-z0-9_.-]{0,63})$")
+
+
+def normalize_basemap_preference(raw: Any) -> Dict[str, Any]:
+    """Validate a basemap preference stored in a project file.
+
+    Keys: ``basemap`` (``offline``, ``warped-dem``, ``mbtiles:<name>`` or a catalogue id),
+    ``demOpacity`` (0–100, percent) and ``demOverlay`` (bool, editor). Unknown keys are dropped.
+    """
+    if not isinstance(raw, Mapping):
+        raise ValueError("底图偏好必须是对象")
+    out: Dict[str, Any] = {}
+    if raw.get("basemap") is not None:
+        ident = str(raw["basemap"])
+        if not _PREF_ID.match(ident):
+            raise ValueError(f"底图 id 无效：{ident[:80]!r}")
+        out["basemap"] = ident
+    if raw.get("demOpacity") is not None:
+        try:
+            value = float(raw["demOpacity"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("demOpacity 必须是 0–100 的数") from exc
+        if not (0.0 <= value <= 100.0):
+            raise ValueError("demOpacity 必须是 0–100 的数")
+        out["demOpacity"] = value
+    if raw.get("demOverlay") is not None:
+        if not isinstance(raw["demOverlay"], bool):
+            raise ValueError("demOverlay 必须是布尔值")
+        out["demOverlay"] = raw["demOverlay"]
+    if not out:
+        raise ValueError("底图偏好为空（basemap / demOpacity / demOverlay）")
+    return out
+

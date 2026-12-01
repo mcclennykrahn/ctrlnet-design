@@ -481,6 +481,21 @@ def create_app(
                 "Content-Disposition": 'attachment; filename="%s_%s.%s"' % (stem, safe, suffix), "Cache-Control": "no-store"})
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.put("/api/project/basemap", summary="把底图选择保存到工程文件（projects.metadata.basemap）")
+    def save_basemap_preference(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..store import update_project_metadata
+        from .basemaps import normalize_basemap_preference
+        try:
+            pref = normalize_basemap_preference(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        current = dict((store.project.get("metadata") or {}).get("basemap") or {})
+        current.update(pref)
+        metadata = update_project_metadata(store.project_path, {"basemap": current})
+        with store._lock:
+            store.project["metadata"] = metadata
+        return JSONResponse({"basemap": current}, headers={"Cache-Control": "no-store"})
+
     @app.post("/api/observations/import", summary="导入外业观测（CSV / JSON / Leica GSI）到方案")
     def import_field_observations(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         from ..fieldio import FORMATS_IN, FieldImportError, guess_format, import_observations

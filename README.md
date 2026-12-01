@@ -16,7 +16,7 @@
 - 实测平差：观测值最小二乘、χ² 整体检验、Baarda w / Pope τ 数据探测、可选 IGG-III/Huber 稳健估计，CLI `ctrlnet adjust --measured`、网页面板与 Markdown 报告；已用 Ghilani & Wolf《Adjustment Computations》第 4 版例 16.2 / 图 25.3 验证（参考方差 2.20→0.1243、剔除 QTR、坐标与全部残差在公布精度内一致），支持方位角观测，见 [`docs/measured_adjustment.md`](docs/measured_adjustment.md)；
 - 外业观测导入（通用 CSV / JSON / Leica GSI 子集）与平差成果导出（点位/观测 CSV、GeoJSON、DXF R12），CLI `ctrlnet import`、`ctrlnet adjust --measured --format geojson|dxf|csv|obs-csv` 与仪表盘面板，见 [`docs/field_io.md`](docs/field_io.md)；
 - 设计报告（MD/HTML/DOCX）新增 §12 实测平差与粗差探测（统计、平差坐标、残差表与检验统计量图；`--measured auto|on|off`），见 [`docs/measured_adjustment.md`](docs/measured_adjustment.md)；
-- 网页地图底图：离线 DEM（默认）/ 实景影像（Esri World Imagery）/ OSM 道路 / 本地 MBTiles，可叠加半透明 DEM 晕渲、按工程记住选择、瓦片失败自动回退，见 [`docs/basemaps.md`](docs/basemaps.md)；
+- 网页地图底图：离线 DEM（默认）/ 实景影像（Esri World Imagery）/ OSM 道路 / 本地 MBTiles，可叠加半透明 DEM 晕渲、底图选择保存在工程文件中（SQLite 工程元数据 / 编辑器工程与 JSON）、瓦片失败自动回退，见 [`docs/basemaps.md`](docs/basemaps.md)；
 - 可靠性：多余观测分量 `r_i`、MDB、外部可靠性、w 检验；
 - 模拟观测与实测平差：按先验 σ 生成距离/方向/角度/GNSS 2D/水准观测，可注入
   k·σ 粗差；平面网高斯-牛顿迭代、水准网线性迭代；
