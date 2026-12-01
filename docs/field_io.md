@@ -176,6 +176,7 @@ project (Example 16.2 planar + Example 12.1 levelling relabelled onto Q/R/S/T) r
   * 命令行：`ctrlnet closures 网.json`（或 点.csv 观测.csv `--type leveling|gnss3d`），或 `ctrlnet closures --project 工程.sqlite --scenario base`。参数 `--grade 2|3|4|k`、`--gnss-a 5 --gnss-b 1`、`--format md|json`；加 `--strict` 时，有超限项则退出码为 1。
   * API：`/api/closures?scenario=&grade=&gnss_a=&gnss_b=&format=json|md`。
   * 网页：实测面板里的「闭合差检核」，每个环 / 路线 / 重复观测各占一行，超限项标红，可下载 Markdown。
+  * 报告：Markdown / HTML / PDF 报告 §12 的最后一节「12.n 闭合差检核（平差前）」，内容与上面的表相同；只在方案含水准或三维 GNSS 观测时出现。`python -m ctrlnet.report … --closure-grade 2 --gnss-a 5 --gnss-b 1`；`/api/report?…&closure_grade=&gnss_a=&gnss_b=`；网页的报告下载链接沿用闭合差面板里的等级和 a、b。非默认值会写入 §13 的复现命令。闭合差无法计算时，该节写明原因，报告其余部分照常生成。
 * **验证**（`tests/test_closures.py`）：
   * Ghilani 例 12.1 的三个环 W = −12 / −6 / +10 mm，与按书中 dh 手算一致。
   * Ghilani §17.8：6 个独立环、1 条 A→B 附合路线、2 对重复基线，W 与手算一致。

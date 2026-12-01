@@ -460,11 +460,15 @@ def create_app(
         measured_zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差高程异常模型"),
         tolerance: Optional[str] = Query(None, max_length=40, description="误差椭圆节的相对精度限差，如 20mm+50ppm"),
         confidence: Optional[str] = Query(None, max_length=8, description="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95"),
+        closure_grade: str = Query("3", max_length=12, description="闭合差检核节的水准等级 2 / 3 / 4 或系数 k"),
+        gnss_a: float = Query(10.0, ge=0.0, le=1000.0, description="闭合差检核节的 GNSS 标称固定误差 a（mm）"),
+        gnss_b: float = Query(5.0, ge=0.0, le=1000.0, description="闭合差检核节的 GNSS 标称比例误差 b（ppm）"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
             content, media, filename = store.report_content(sid, format, measured_model, measured_zeta, tolerance,
-                                                            confidence)
+                                                            confidence, {"grade": closure_grade, "a_mm": gnss_a,
+                                                                         "b_ppm": gnss_b})
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:

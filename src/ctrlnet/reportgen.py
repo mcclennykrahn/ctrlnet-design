@@ -568,6 +568,7 @@ def _collect(
     measured_model: str = "separate",
     measured_zeta: str = "none",
     measured_tolerance: Optional[str] = None,
+    closure_options: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -830,6 +831,14 @@ def _collect(
             ellipse_figure = None
     from .ellipse_report import design_sets as _design_sets, ellipse_svg as _ellipse_svg, report_coords as _report_coords
     design_ellipse_sets = _design_sets(selected, hybrid_design, measured_tolerance, confidence)
+    # pre-adjustment closure checks (levelling loops / routes, GNSS independent loops) of the stored values
+    from .closures import ClosureError, closures_from_payload, normalize_closure_options
+    copts = normalize_closure_options(closure_options)
+    closures, closure_note = None, None
+    try:
+        closures = closures_from_payload(snap["payload"], grade=copts["grade"], a_mm=copts["a_mm"], b_ppm=copts["b_ppm"])
+    except (ClosureError, KeyError, TypeError, ValueError) as exc:  # never sink the whole report
+        closure_note = f"闭合差无法检核：{exc}"
     design_figure, design_scale = None, 1.0
     if design_ellipse_sets:
         try:
@@ -863,6 +872,9 @@ def _collect(
         "hybrid_design_note": hybrid_design_note,
         "observation_rows": obs_table_rows,
         "reduction_rows": _reduction_rows(project_path, selected_id),
+        "closures": closures,
+        "closure_note": closure_note,
+        "closure_options": copts,
         "point_rows": point_rows,
         "edge_rows": edge_rows,
         "reliability_rows": reliability_rows,
@@ -1236,6 +1248,7 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         + (f" --measured-model hybrid --measured-zeta {data['measured'].get('zeta_model')}"
            if (data.get("measured") or {}).get("network_type") == "hybrid" else "")
         + _tolerance_arg(data.get("measured"))
+        + _closure_args(data)
         + _repro_confidence(data)
     )
     lines.append("```")
@@ -1295,13 +1308,53 @@ def _tolerance_arg(result: Optional[Mapping[str, Any]]) -> str:
     return f" --measured-tolerance {tol['c_mm']:g}mm+{tol['ppm']:g}ppm" if tol else ""
 
 
+def _closure_args(data: Mapping[str, Any]) -> str:
+    o = data.get("closure_options") or {}
+    out = ""
+    if (data.get("closures") or {}).get("networks"):
+        nets = {n["network"] for n in data["closures"]["networks"]}
+        if "leveling" in nets and str(o.get("grade", "3")) != "3":
+            out += f" --closure-grade {o['grade']}"
+        if "gnss3d" in nets and (o.get("a_mm", 10.0) != 10.0 or o.get("b_ppm", 5.0) != 5.0):
+            out += f" --gnss-a {o['a_mm']:g} --gnss-b {o['b_ppm']:g}"
+    return out
+
+
 def _measured_markdown(data: Mapping[str, Any]) -> List[str]:
+    lines = _measured_markdown_with_ellipses(data)
+    return _append_closures(lines, data)
+
+
+def _section_numbers(lines: Sequence[str]) -> List[int]:
+    return [int(m.group(1)) for line in lines for m in [re.match(r"### 12\.(\d+) ", line)] if m]
+
+
+def _append_closures(lines: List[str], data: Mapping[str, Any]) -> List[str]:
+    """§12.n 闭合差检核（平差前）: only when the scenario has levelling or 3-D GNSS observations."""
+    res, note = data.get("closures"), data.get("closure_note")
+    if not note and not (res and res.get("networks")):
+        return lines
+    while lines and lines[-1] == "":
+        lines.pop()
+    head = f"### 12.{max(_section_numbers(lines), default=0) + 1} 闭合差检核（平差前）"
+    if note:
+        return lines + ["", head, "", note, ""]
+    from .closures import closures_markdown
+    body = closures_markdown(res, heading="###").splitlines()
+    body = [line.replace("### 水准网", "#### 水准网").replace("### GNSS", "#### GNSS") if line.startswith("### ") else line
+            for line in body[1:]]  # drop the generic title, demote the network headings
+    intro = ("外业观测值在平差前的闭合差：水准环 / 附合路线 / 往返测段按 ±k√L，GNSS 独立环 / 附合路线 / 重复基线按"
+             " GB/T 18314（见 docs/field_io.md）。闭合差只用观测值和已知点，与平差模型无关。")
+    return lines + ["", head, "", intro] + body
+
+
+def _measured_markdown_with_ellipses(data: Mapping[str, Any]) -> List[str]:
     lines = _measured_markdown_body(data)
     from .ellipse_report import ellipse_markdown, result_ellipse_sets
     sets = result_ellipse_sets(data.get("measured"))
     if not sets:
         return lines
-    nums = [int(m.group(1)) for line in lines for m in [re.match(r"### 12\.(\d+) ", line)] if m]
+    nums = _section_numbers(lines)
     figure = None
     if data.get("ellipse_figure"):
         figure = os.path.relpath(data["ellipse_figure"], data.get("out_dir") or Path(data["ellipse_figure"]).parent.parent)
@@ -1664,6 +1717,7 @@ def build_report(
     measured_model: str = "separate",
     measured_zeta: str = "none",
     measured_tolerance: Optional[str] = None,
+    closure_options: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -1684,6 +1738,7 @@ def build_report(
         measured_model=measured_model,
         measured_zeta=measured_zeta,
         measured_tolerance=measured_tolerance,
+        closure_options=closure_options,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1708,6 +1763,7 @@ def write_report(
     measured_zeta: str = "none",
     pdf: bool = False,
     measured_tolerance: Optional[str] = None,
+    closure_options: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并尝试用 pandoc 生成 ``.docx``；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -1721,6 +1777,7 @@ def write_report(
         measured_model=measured_model,
         measured_zeta=measured_zeta,
         measured_tolerance=measured_tolerance,
+        closure_options=closure_options,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1779,6 +1836,7 @@ def render_html_report(
     measured_model: str = "separate",
     measured_zeta: str = "none",
     measured_tolerance: Optional[str] = None,
+    closure_options: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -1791,6 +1849,7 @@ def render_html_report(
             measured_model=measured_model,
             measured_zeta=measured_zeta,
             measured_tolerance=measured_tolerance,
+            closure_options=closure_options,
         )
         return str(data["html"])
 
@@ -1825,7 +1884,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="误差椭圆节的相对精度限差，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D，置信水平见 --confidence）")
     parser.add_argument("--measured-zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型")
+    parser.add_argument("--closure-grade", default="3", help="闭合差检核节的水准等级 2 / 3 / 4 或系数 k（mm/√km），默认 3")
+    parser.add_argument("--gnss-a", type=float, default=10.0, help="闭合差检核节的 GNSS 接收机标称固定误差 a（mm），默认 10")
+    parser.add_argument("--gnss-b", type=float, default=5.0, help="闭合差检核节的 GNSS 接收机标称比例误差 b（ppm），默认 5")
     args = parser.parse_args(argv)
+    from .closures import ClosureError, normalize_closure_options
+    try:
+        closure_options = normalize_closure_options({"grade": args.closure_grade, "a_mm": args.gnss_a, "b_ppm": args.gnss_b})
+    except ClosureError as exc:
+        parser.error(str(exc))
     if args.measured_tolerance:
         from .ellipses import parse_tolerance
         try:
@@ -1854,6 +1921,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             measured_model=args.measured_model,
             measured_zeta=args.measured_zeta,
             measured_tolerance=args.measured_tolerance,
+            closure_options=closure_options,
             pdf=args.pdf,
         )
     except Exception as exc:

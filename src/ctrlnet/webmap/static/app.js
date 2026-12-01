@@ -910,6 +910,11 @@
     if (tol && tol.value.trim()) query += "&tolerance=" + encodeURIComponent(tol.value.trim());
     const conf = document.getElementById("measured-confidence");  // …at the same ellipse confidence level
     if (conf && conf.value !== "95") query += "&confidence=" + encodeURIComponent(conf.value);
+    const grade = document.getElementById("closure-grade");  // the report's closure section uses the closure panel's grade / a / b
+    if (grade && grade.value !== "3") query += "&closure_grade=" + encodeURIComponent(grade.value);
+    const ga = document.getElementById("closure-gnss-a"), gb = document.getElementById("closure-gnss-b");
+    if (ga && gb && (Number(ga.value) !== 10 || Number(gb.value) !== 5) && ga.value !== "" && gb.value !== "")
+      query += "&gnss_a=" + encodeURIComponent(ga.value) + "&gnss_b=" + encodeURIComponent(gb.value);
     document.getElementById("report-html").href = "/api/report" + query + "&format=html";
     document.getElementById("report-md").href = "/api/report" + query + "&format=md";
     document.getElementById("report-docx").href = "/api/report" + query + "&format=docx";
@@ -1901,6 +1906,10 @@
     const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
     const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
     const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
+    ["closure-grade", "closure-gnss-a", "closure-gnss-b"].forEach(id => {
+      const el = document.getElementById(id);
+      el.addEventListener("change", updateReportLinks); el.addEventListener("input", updateReportLinks);
+    });
     run.addEventListener("click", async () => {
       run.disabled = true; out.textContent = ""; md.hidden = true; status.textContent = "正在检核…";
       window.ctrlnetClosures = null;

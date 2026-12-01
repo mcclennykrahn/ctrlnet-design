@@ -863,6 +863,11 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 assert 'confidence=99' in href, href
                 assert 'measured_model=hybrid' in href and 'measured_zeta=plane' in href, href
                 assert 'tolerance=5mm%2B0ppm' in href, href
+                # the report's closure section follows the closure panel: 二等 (4√L) flags the L34 loop
+                page.evaluate('''() => { const g = document.getElementById("closure-grade"); g.value = "2";
+                    g.dispatchEvent(new Event("change", {bubbles: true})); }''')
+                href = page.get_attribute('#report-pdf', 'href')
+                assert 'closure_grade=2' in href and 'confidence=99' in href, href
                 with page.expect_download(timeout=180000) as dl:
                     page.click('#report-pdf')
                 pdf = out / 'hybrid-report.pdf'
@@ -908,6 +913,14 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                     assert dverdict and flat.index(dverdict.group(0), md5) < m12.start(), 'a-priori verdict missing in §5'
                     assert '（99% 长半轴' in verdict.group(0) and '（99% 长半轴' in dverdict.group(0), (verdict, dverdict)
                     assert '99% 置信椭圆按验后' in flat and '99% 置信椭圆先验' in flat and '99% 二维椭圆系数' in flat
+                    # §12 closure subsection (pre-adjustment), inside §12's pages, at 二等 with the L34 loop over the limit
+                    cl_page = next(i + 1 for i, pg in enumerate(pages) if re.search(r'12\.\d+\s*闭合差检核（平差前）', pg.replace('\n', '')))
+                    assert sec12 <= cl_page <= sec13, (sec12, cl_page, sec13)
+                    mcl = re.search(r'12\.\d+\s*闭合差检核（平差前）', flat)
+                    cl_text = flat[mcl.start():mcl.start() + 3000]
+                    assert '水准网（二等 ±4√L mm）' in cl_text and '1 项超限' in cl_text and 'GNSS 三维网' in cl_text, cl_text[:600]
+                    assert '--closure-grade 2' in flat
+                    rec['pdf']['closures'] = {'section_page': cl_page, 'heading': mcl.group(0)}
                     rec['pdf']['ellipses'] = {'section_page': ell_page, 'plot_page': plot_page, 'sec12': sec12,
                                               'sec13': sec13, 'verdict': verdict.group(0)}
                     rec['pdf']['design_ellipses'] = {'section_page': dsec_page, 'plot_page': dplot_page, 'sec5': sec5,

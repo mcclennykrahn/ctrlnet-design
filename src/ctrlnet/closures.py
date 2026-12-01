@@ -348,6 +348,17 @@ def _summary(res: Dict[str, Any]) -> Dict[str, Any]:
     return res
 
 
+def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """{grade, a_mm, b_ppm} with defaults (三等, 10 mm + 5 ppm), validated; grade kept as given ('2' or k)."""
+    o = dict(options or {})
+    grade = str(o.get("grade") if o.get("grade") not in (None, "") else "3").strip()
+    k, _label, gkey = leveling_k(grade)
+    a, b = float(o.get("a_mm", 10.0) if o.get("a_mm") is not None else 10.0), float(o.get("b_ppm", 5.0) if o.get("b_ppm") is not None else 5.0)
+    if not (0 <= a <= 1000 and 0 <= b <= 1000) or (a == 0 and b == 0):
+        raise ClosureError("GNSS 标称精度 a、b 应在 [0, 1000]，且不能同时为 0")
+    return {"grade": gkey or f"{k:g}", "a_mm": a, "b_ppm": b}
+
+
 def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm: float = 10.0,
                           b_ppm: float = 5.0) -> Dict[str, Any]:
     """Closure checks of a project snapshot payload (levelling rows + heights, GNSS 3-D rows + ecef)."""
