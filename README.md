@@ -19,7 +19,7 @@ Markdown / HTML / DOCX / PDF 报告。
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[webmap]"          # 核心 + 网页；只做计算时可用 pip install -e .
-pip install -e ".[pdf]"             # PDF 报告（Playwright；也可只装 Chrome/Chromium 并设 CTRLNET_CHROME）
+pip install -e ".[pdf]"             # PDF 报告（Playwright + pypdf：封面、带页码的可点击目录；也可只装 Chrome/Chromium 并设 CTRLNET_CHROME，此时目录无页码）
 pip install -e ".[test]"            # 运行测试
 ```
 

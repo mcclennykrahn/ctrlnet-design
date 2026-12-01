@@ -5,6 +5,12 @@ Renderer order: Playwright (if installed; page header/footer with page numbers) 
 (``--headless --print-to-pdf``, footer without page numbers). Chrome is located via ``CTRLNET_CHROME`` or the
 usual install paths. Without either a :class:`RuntimeError` explains how to enable PDF output
 (the web API answers 503, like DOCX without pandoc).
+
+Contents page numbers: the contents entries link to the section headings, so Chromium writes a PDF named
+destination per section. :func:`write_pdf` renders once with blank fixed-width number cells, reads the
+destination pages (pypdf, the ``pdf`` extra), and renders again with the numbers. The cells have the same size,
+so the pagination does not move; the second PDF's destinations are checked against the numbers it prints.
+Without pypdf, or if the check fails, the contents are links without numbers, never wrong numbers.
 """
 from __future__ import annotations
 
@@ -15,7 +21,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import __version__
 
@@ -53,7 +59,10 @@ a { color: inherit; text-decoration: none; }
 .toc h2 { border: 0; }
 .toc ol { list-style: none; padding-left: 0; font-size: 11pt; }
 .toc li { border-bottom: 1px dotted #cbd5e1; padding: 5px 0; margin: 0; }
+.toc li a { display: flex; justify-content: space-between; gap: 8mm; }
+.toc .pg { flex: 0 0 12mm; text-align: right; font-variant-numeric: tabular-nums; }
 """
+_H2 = re.compile(r"<h2>(.*?)</h2>", re.S)
 
 
 def find_chrome() -> Optional[str]:
@@ -73,17 +82,6 @@ def find_chrome() -> Optional[str]:
     return None
 
 
-def _headings(markdown: str) -> List[str]:
-    out = []
-    in_code = False
-    for line in markdown.splitlines():
-        if line.startswith("```"):
-            in_code = not in_code
-        elif not in_code and line.startswith("## "):
-            out.append(re.sub(r"[*`]", "", line[3:]).strip())
-    return out
-
-
 def cover_rows(data: Mapping[str, Any]) -> List[Tuple[str, str]]:
     project = data.get("project") or {}
     scenario = data.get("scenario") or {}
@@ -99,8 +97,24 @@ def cover_rows(data: Mapping[str, Any]) -> List[Tuple[str, str]]:
     return rows
 
 
-def render_print_html(data: Mapping[str, Any], markdown: str, html_text: str) -> str:
-    """Print layout of the report HTML: cover page + contents + body with A4 print CSS."""
+def _number_sections(html_text: str) -> Tuple[str, List[Tuple[str, str]]]:
+    """Give every body ``<h2>`` an id ``sec-k``; returns the new HTML and [(id, plain title)]."""
+    heads: List[Tuple[str, str]] = []
+
+    def sub(m: "re.Match[str]") -> str:
+        sid = f"sec-{len(heads) + 1}"
+        heads.append((sid, html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip()))
+        return f'<h2 id="{sid}">{m.group(1)}</h2>'
+
+    return _H2.sub(sub, html_text), heads
+
+
+def render_print_html(data: Mapping[str, Any], markdown: str, html_text: str,
+                      page_numbers: Optional[Mapping[str, int]] = None) -> str:
+    """Print layout of the report HTML: cover page + contents + body with A4 print CSS.
+
+    Contents entries link to the section headings (ids ``sec-k``); ``page_numbers`` (id -> page, 1 = cover)
+    fills their number cells, which are blank otherwise."""
     title = html.escape(str(data.get("title") or "控制网报告"))
     kind = "设计（先验精度）+ 实测平差" if data.get("measured") else "设计（先验精度）"
     cover = ['<section class="cover">', '<div class="brand">CTRLNET · 控制网平差与设计</div>',
@@ -109,11 +123,34 @@ def render_print_html(data: Mapping[str, Any], markdown: str, html_text: str) ->
     cover += ["</tbody></table>",
               '<div class="note">本报告由 ctrlnet 根据工程快照自动生成；设计精度为先验估计，'
               "实测章节基于存储的观测值，施工与成果使用前请复核。</div>", "</section>"]
-    heads = _headings(markdown)
-    toc = ['<section class="toc"><h2>目录</h2><ol>'] + [f"<li>{html.escape(h)}</li>" for h in heads] + [
+    body, heads = _number_sections(html_text)
+    pages = page_numbers or {}
+    toc = ['<section class="toc"><h2>目录</h2><ol>'] + [
+        f'<li><a href="#{sid}"><span class="t">{html.escape(title)}</span>'
+        f'<span class="pg">{pages[sid] if sid in pages else ""}</span></a></li>' for sid, title in heads] + [
         "</ol></section>"]
-    out = html_text.replace("</style>", PRINT_CSS + "</style>", 1)
+    out = body.replace("</style>", PRINT_CSS + "</style>", 1)
     return out.replace("<main>\n", "<main>\n" + "\n".join(cover + toc) + "\n", 1)
+
+
+def section_pages(pdf_path: Path | str) -> Optional[Dict[str, int]]:
+    """Page (1 = first page) of every ``sec-k`` named destination in a rendered PDF; ``None`` without pypdf."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return None
+    out: Dict[str, int] = {}
+    try:
+        reader = PdfReader(str(pdf_path))
+        for name, dest in reader.named_destinations.items():
+            key = str(name).lstrip("/")
+            if key.startswith("sec-"):
+                page = reader.get_destination_page_number(dest)
+                if page is not None and page >= 0:
+                    out[key] = page + 1
+    except Exception:  # unreadable / unexpected PDF structure: no numbers rather than a failed report
+        return None
+    return out
 
 
 def _footer_text(data: Mapping[str, Any]) -> str:
@@ -173,9 +210,25 @@ def html_to_pdf(print_html: str, out_path: Path | str, *, footer: str = "CTRLNET
 
 
 def write_pdf(data: Mapping[str, Any], out_path: Path | str) -> Tuple[Path, str]:
-    """PDF of a :func:`ctrlnet.reportgen.build_report` result (needs ``markdown`` and ``html``)."""
-    return html_to_pdf(render_print_html(data, data["markdown"], data["html"]), out_path,
-                       footer=_footer_text(data))
+    """PDF of a :func:`ctrlnet.reportgen.build_report` result (needs ``markdown`` and ``html``), with contents
+    page numbers when pypdf is installed (two passes, see the module docstring)."""
+    footer = _footer_text(data)
+    blank = render_print_html(data, data["markdown"], data["html"])
+    path, renderer = html_to_pdf(blank, out_path, footer=footer)
+    pages = section_pages(path)
+    n_sections = len(_number_sections(data["html"])[1])
+    if not pages or len(pages) != n_sections:  # no pypdf / destinations missing: links without numbers
+        return path, renderer
+    for _ in range(2):  # numbers do not change the layout; a second round only guards against surprises
+        path, renderer = html_to_pdf(render_print_html(data, data["markdown"], data["html"], pages), out_path,
+                                     footer=footer)
+        again = section_pages(path)
+        if again == pages:
+            return path, renderer + "+toc"
+        if not again or len(again) != n_sections:
+            break
+        pages = again
+    return html_to_pdf(blank, out_path, footer=footer)  # not converged: never print wrong numbers
 
 
-__all__: Sequence[str] = ("find_chrome", "render_print_html", "html_to_pdf", "write_pdf", "cover_rows")
+__all__: Sequence[str] = ("find_chrome", "render_print_html", "html_to_pdf", "write_pdf", "cover_rows", "section_pages")

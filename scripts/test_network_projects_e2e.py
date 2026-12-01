@@ -9,6 +9,7 @@ project (UTM 50N, seeded noise, +30 mm on levelling run L34) is run with the com
 the hybrid section, the height-anomaly rows, the grouped rows and the removed blunder are checked.
 """
 import json
+import re
 import shutil
 import os
 import subprocess
@@ -208,6 +209,18 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                     assert '联合设计精度' in text, 'hybrid design section missing in PDF'
                     assert '实测平差失败' not in text
                     rec['pdf']['pages'] = text.count('\f')
+                    toc = subprocess.run(['pdftotext', '-layout', '-f', '2', '-l', '2', str(pdf), '-'],
+                                         capture_output=True, text=True).stdout
+                    entries = [ln.strip() for ln in toc.splitlines() if re.match(r'^\s*\d+\. ', ln)]
+                    numbered = [ln for ln in entries if re.search(r'\s(\d+)$', ln)]
+                    assert '目录' in toc and len(entries) >= 10 and numbered == entries, toc
+                    nums = [int(re.search(r'(\d+)$', ln).group(1)) for ln in entries]
+                    assert nums == sorted(nums) and nums[0] >= 3 and nums[-1] <= rec['pdf']['pages'], nums
+                    # the design subsection sits in §5: its page must be the stated §5 page or later
+                    sec5 = next(n for ln, n in zip(entries, nums) if ln.startswith('5. '))
+                    design_page = next(i + 1 for i, pg in enumerate(text.split('\f')) if '联合设计精度（平面' in pg)
+                    assert sec5 <= design_page <= nums[5], (sec5, design_page, nums)
+                    rec['pdf']['toc'] = entries
                 if shutil.which('pdftoppm'):
                     subprocess.run(['pdftoppm', '-r', '60', '-png', '-f', '1', '-l', '3', str(pdf), str(out / 'hybrid-report-page')], check=True)
             if kind == 'hybrid':  # geoid grid: upload a GTX through the panel, then zeta = grid

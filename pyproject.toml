@@ -39,6 +39,7 @@ e2e = [
 ]
 pdf = [
     "playwright>=1.50",
+    "pypdf>=4",
 ]
 
 [project.scripts]
