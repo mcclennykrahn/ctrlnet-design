@@ -12,7 +12,8 @@ explain why there is no precision — then synthetic raw slope distances + zenit
 300–900 m) is imported through the panel with “归算至投影面” ticked; the measured panel must then reproduce
 the true grid coordinates (< 1 mm) and the Markdown report must carry the reduction section; on the same
 page the Helmert block estimates CF seven parameters from seeded common points (3 mm noise) and previews them
-on the project.
+on the project, then (H3 + 80 mm, σ_t 3 mm, σ_s 1 mm) the symmetric adjustment with data snooping must remove
+exactly H3.
 """
 import json
 import re
@@ -168,10 +169,39 @@ def run_helmert_panel(page):
     status = page.inner_text('#helmert-status')
     assert '未写入工程' in status, status
     page.locator('#helmert-block').screenshot(path=str(out / 'helmert-panel.png'))
+    # data snooping + symmetric adjustment: +80 mm on X of H3, σ_t 3 mm, σ_s 1 mm (Baarda w-test)
+    lines = text.splitlines()
+    cells = lines[3].split(',')
+    cells[4] = f'{float(cells[4]) + 0.08:.4f}'
+    lines[3] = ','.join(cells)
+    blunder_text = '\n'.join(lines) + '\n'
+    (out / 'helmert_common_points_blunder.csv').write_text(blunder_text, encoding='utf-8')
+    page.fill('#helmert-text', blunder_text)
+    page.check('#helmert-symmetric')
+    page.check('#helmert-snoop')
+    page.fill('#helmert-sigma-t', '3')
+    page.fill('#helmert-sigma-s', '1')
+    page.evaluate('window.ctrlnetHelmert = null')
+    page.click('#helmert-run')
+    page.wait_for_function('window.ctrlnetHelmert')
+    snoop = page.evaluate('window.ctrlnetHelmert')
+    assert snoop['symmetric'] and snoop['test'] == 'w' and [r['name'] for r in snoop['removed']] == ['H3'], snoop['removed']
+    assert snoop['n_points'] == 5 and snoop['dof'] == 8, (snoop['n_points'], snoop['dof'])
+    assert snoop['sigma0_mm'] is None and 0.3 < snoop['variance_factor'] < 2.0 and snoop['global_test']['passed']
+    removed_text = page.inner_text('#helmert-removed')
+    assert '已剔除 1 个公共点：H3' in removed_text, removed_text
+    assert page.inner_text('#helmert-test-head') == 'max|w|'
+    zs = [abs(snoop['parameters'][k] - v) / snoop['sigma'][k] for k, v in zip(('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds'), true.values)]
+    page.locator('#helmert-block').screenshot(path=str(out / 'helmert-snoop-panel.png'))
+    page.locator('#helmert-removed').scroll_into_view_if_needed()
+    page.locator('#helmert-result').screenshot(path=str(out / 'helmert-snoop-result.png'))
     return {'parameters': {k: p[k] for k in ('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds')}, 'sigma': est['sigma'],
             'true': dict(zip(('tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'ds'), true.values.tolist())),
             'sigma0_mm': est['sigma0_mm'], 'dof': est['dof'], 'max_z': max(z),
-            'preview_max_shift_m': prev['max_horizontal_shift_m'], 'status': status}
+            'preview_max_shift_m': prev['max_horizontal_shift_m'], 'status': status,
+            'snooping': {'removed': snoop['removed'], 'variance_factor': snoop['variance_factor'], 'dof': snoop['dof'],
+                         'test_critical': snoop['test_critical'], 'global_test': snoop['global_test'],
+                         'max_z_after_removal': max(zs), 'removed_text': removed_text}}
 
 
 def exports(page, base, kind):

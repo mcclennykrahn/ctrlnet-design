@@ -126,14 +126,20 @@
           <label>旋转约定 <select id="helmert-convention"><option value="position_vector">位置矢量 PV（EPSG 1033）</option><option value="coordinate_frame">坐标框架 CF / Bursa-Wolf（EPSG 1032）</option></select></label>
           <label><input id="helmert-exact" type="checkbox"> 严密旋转矩阵</label>
           <label><input id="helmert-pivot" type="checkbox"> 以重心为旋转中心（Molodensky–Badekas）</label>
+          <label>目标 σ (mm) <input id="helmert-sigma-t" type="number" min="0" step="0.1" placeholder="CSV 或留空" aria-label="目标坐标中误差 mm"></label>
+          <label><input id="helmert-symmetric" type="checkbox"> 源坐标含误差（对称平差 / WTLS）</label>
+          <label>源 σ (mm) <input id="helmert-sigma-s" type="number" min="0" step="0.1" placeholder="同目标" aria-label="源坐标中误差 mm"></label>
+          <label><input id="helmert-snoop" type="checkbox"> 粗差探测并剔除（data snooping）</label>
+          <label>α <input id="helmert-alpha" type="number" min="0.0001" max="0.1" step="0.0005" value="0.001" aria-label="检验显著水平"></label>
           <button id="helmert-run" class="btn" type="button">估计参数</button>
           <button id="helmert-apply" class="btn" type="button" disabled>应用到本工程（预览）</button>
         </div>
-        <textarea id="helmert-text" rows="4" spellcheck="false" aria-label="公共点 CSV" placeholder="name,xs,ys,zs,xt,yt,zt（地心坐标 m）或 name,lat_s,lon_s,h_s,lat_t,lon_t,h_t；可选 w / sigma_mm"></textarea>
+        <textarea id="helmert-text" rows="4" spellcheck="false" aria-label="公共点 CSV" placeholder="name,xs,ys,zs,xt,yt,zt（地心坐标 m）或 name,lat_s,lon_s,h_s,lat_t,lon_t,h_t；可选 w / sigma_mm（目标）、ws / sigma_s_mm（源）"></textarea>
         <div id="helmert-status" role="status" aria-live="polite"></div>
         <div id="helmert-result" hidden>
           <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>参数</th><th>值</th><th>中误差</th></tr></thead><tbody id="helmert-params"></tbody></table></div>
-          <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>vE/vN/vU mm</th><th>|v| mm</th></tr></thead><tbody id="helmert-resid"></tbody></table></div>
+          <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>vE/vN/vU mm</th><th>|v| mm</th><th id="helmert-test-head">max|w|</th></tr></thead><tbody id="helmert-resid"></tbody></table></div>
+          <p id="helmert-removed" class="measured-hint" hidden></p>
           <p class="measured-links"><a id="helmert-md" download="helmert_report.md">下载报告（Markdown）</a> · <a id="helmert-json" download="helmert_parameters.json">下载参数（JSON）</a></p>
         </div>
         <div id="helmert-preview" hidden>

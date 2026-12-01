@@ -620,7 +620,12 @@ def create_app(
         store.reload()
         return JSONResponse(summary, headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/helmert/estimate", summary="由公共点估计七参数 / 三参数（PV/CF，小角/严密，残差与精度）")
+    def _opt_float(value: Any) -> Optional[float]:
+        if value in (None, ""):
+            return None
+        return float(value)
+
+    @app.post("/api/helmert/estimate", summary="由公共点估计七参数 / 三参数（PV/CF，小角/严密，残差与精度；可选对称平差与粗差剔除）")
     def helmert_estimate(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         from ..datum_transform import DatumTransformError, estimate_from_text
         text = payload.get("text")
@@ -632,8 +637,12 @@ def create_app(
             result = estimate_from_text(
                 text, model=str(payload.get("model") or "7p"), convention=str(payload.get("convention") or "position_vector"),
                 exact=bool(payload.get("exact", False)), pivot="centroid" if payload.get("pivot") == "centroid" else None,
-                src_ellipsoid=str(payload.get("src_ellipsoid") or "WGS84"), dst_ellipsoid=str(payload.get("dst_ellipsoid") or "WGS84"))
-        except (DatumTransformError, ValueError) as exc:
+                src_ellipsoid=str(payload.get("src_ellipsoid") or "WGS84"), dst_ellipsoid=str(payload.get("dst_ellipsoid") or "WGS84"),
+                symmetric=bool(payload.get("symmetric", False)), snoop=bool(payload.get("snoop", False)),
+                src_sigma_mm=_opt_float(payload.get("src_sigma_mm")), dst_sigma_mm=_opt_float(payload.get("dst_sigma_mm")),
+                alpha=float(payload.get("alpha") or 0.001),
+                sigma_known=None if payload.get("sigma_known") in (None, "", "auto") else bool(payload.get("sigma_known")))
+        except (DatumTransformError, ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 

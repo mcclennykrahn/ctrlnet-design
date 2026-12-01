@@ -124,6 +124,8 @@ def estimate(src, dst, weights=None):
 from dataclasses import dataclass, field, replace  # noqa: E402
 from math import cos, radians, sin, sqrt, atan2, degrees, hypot  # noqa: E402
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple  # noqa: E402
+from statistics import NormalDist  # noqa: E402
+from .robust import chi2_critical, tau_critical  # noqa: E402
 
 ARCSEC = np.pi / (180.0 * 3600.0)
 CONVENTIONS = ("position_vector", "coordinate_frame")
@@ -412,12 +414,22 @@ class HelmertEstimate:
     sigma: np.ndarray          # per estimated parameter, units of PARAM_UNITS
     covariance: np.ndarray     # of estimated parameters (estimated order)
     estimated: Tuple[str, ...]
-    residuals: np.ndarray      # (n, 3) dst − T(src), m
+    residuals: np.ndarray      # (n, 3) dst − T(src), m (apparent misfit at the observed source coordinates)
     residuals_enu: Optional[np.ndarray]
     sigma0: float
     dof: int
     iterations: int
     names: List[str] = field(default_factory=list)
+    symmetric: bool = False                       # source coordinates carry errors (Gauss–Helmert model)
+    corrections_src: Optional[np.ndarray] = None  # (n, 3) v_s = ŝ − s (adjusted − observed), m
+    corrections_dst: Optional[np.ndarray] = None  # (n, 3) v_t = t̂ − t, m
+    test: str = "tau"                             # "w" (Baarda, σ0 = 1 known) or "tau" (Pope, σ̂0)
+    test_alpha: float = 0.001
+    test_critical: float = float("inf")
+    test_statistics: Optional[np.ndarray] = None  # (n, 3) normalised residuals for ``test``
+    redundancy: Optional[np.ndarray] = None       # (n, 3) redundancy numbers r_i
+    global_test: Optional[Dict[str, Any]] = None  # χ² test of σ̂0² against 1 (only with a-priori σ)
+    removed: List[Dict[str, Any]] = field(default_factory=list)  # data snooping: points removed, in order
 
     @property
     def correlation(self) -> np.ndarray:
@@ -436,39 +448,86 @@ class HelmertEstimate:
             if self.residuals_enu is not None:
                 e = self.residuals_enu[i]
                 row.update({"ve_mm": float(e[0] * 1000), "vn_mm": float(e[1] * 1000), "vu_mm": float(e[2] * 1000)})
+            if self.test_statistics is not None:
+                ts = self.test_statistics[i]
+                row.update({"test_x": float(ts[0]), "test_y": float(ts[1]), "test_z": float(ts[2]),
+                            "test_max": float(np.max(np.abs(ts))), "flagged": bool(np.max(np.abs(ts)) > self.test_critical)})
+            if self.redundancy is not None:
+                row["r_min"] = float(np.min(self.redundancy[i]))
+            if self.corrections_src is not None:
+                c = self.corrections_src[i]
+                row.update({"vs_x_mm": float(c[0] * 1000), "vs_y_mm": float(c[1] * 1000), "vs_z_mm": float(c[2] * 1000)})
+            if self.corrections_dst is not None:
+                c = self.corrections_dst[i]
+                row.update({"vt_x_mm": float(c[0] * 1000), "vt_y_mm": float(c[1] * 1000), "vt_z_mm": float(c[2] * 1000)})
             rows.append(row)
         v3 = [r["v3d_mm"] for r in rows]
         return {"model": self.model, "exact_rotation": self.exact, "parameters": self.helmert.as_dict(),
                 "sigma": sig, "estimated": list(self.estimated),
-                "correlation": self.correlation.round(6).tolist(), "sigma0_mm": self.sigma0 * 1000.0,
+                "correlation": self.correlation.round(6).tolist(), "sigma0": self.sigma0, "sigma0_mm": self.sigma0 * 1000.0,
                 "dof": self.dof, "iterations": self.iterations, "n_points": len(self.residuals),
                 "rms_3d_mm": float(np.sqrt(np.mean(np.square(v3)))) if v3 else None,
-                "max_3d_mm": max(v3) if v3 else None, "residuals": rows}
+                "max_3d_mm": max(v3) if v3 else None, "residuals": rows,
+                "symmetric": self.symmetric, "test": self.test, "test_alpha": self.test_alpha,
+                "test_critical": None if not np.isfinite(self.test_critical) else float(self.test_critical),
+                "global_test": self.global_test, "removed": list(self.removed)}
 
 
-def _weights(weights: Any, n: int) -> np.ndarray:
+def _weights(weights: Any, n: int, what: str = "weights") -> np.ndarray:
     if weights is None:
         return np.ones(3 * n)
     w = np.asarray(weights, dtype=float)
+    if w.ndim == 0:
+        w = np.full(n, float(w))
     if w.shape == (n,):
         w = np.repeat(w, 3)
     elif w.shape == (n, 3):
         w = w.ravel()
     if w.shape != (3 * n,) or not np.all(np.isfinite(w)) or np.any(w <= 0):
-        raise HelmertError("weights 必须为正的有限每点或每分量权")
+        raise HelmertError(f"{what} 必须为正的有限每点或每分量权")
     return w
+
+
+def _matrix_derivatives(h: Helmert, est: Sequence[int], exact: bool) -> Dict[int, np.ndarray]:
+    """∂(M·R)/∂p for the rotation (″) and scale (ppm) parameters.
+
+    Differentiated on the 3×3 matrix (entries ~1) by central differences with a 1″ / 1 ppm step: truncation
+    O(h²) ≈ 1e-11 and cancellation ≈ 1e-11 relative, i.e. effectively analytic.  (Differencing the transformed
+    geocentric coordinates (~6e6 m) instead would leave ~1e-7″ of noise in the solution.)"""
+    out: Dict[int, np.ndarray] = {}
+    base = h.values
+    for k in est:
+        if k < 3:
+            continue
+        dv = np.zeros(7)
+        dv[k] = 1.0
+        hp = Helmert.from_values(base + dv, convention=h.convention, pivot=h.pivot)
+        hm = Helmert.from_values(base - dv, convention=h.convention, pivot=h.pivot)
+        out[k] = (hp.matrix(exact=exact) - hm.matrix(exact=exact)) / 2.0
+    return out
 
 
 def estimate_transformation(src: Any, dst: Any, *, model: str = "7p", convention: str = "position_vector",
                             exact: bool = False, pivot: Any = None, weights: Any = None,
+                            src_weights: Any = None, sigma_known: bool = False, alpha: float = 0.001,
                             names: Optional[Sequence[str]] = None, enu_ellipsoid: Any = "WGS84",
-                            max_iter: int = 10) -> HelmertEstimate:
-    """Least-squares Helmert parameters from common points (source coordinates treated as error-free).
+                            max_iter: int = 30) -> HelmertEstimate:
+    """Least-squares Helmert parameters from common points.
 
     ``model``: ``"7p"`` (tx..ds) or ``"3p"`` (translations only).  ``pivot``: None, ``"centroid"`` (Molodensky–
     Badekas with the source centroid as pivot; 7 parameters, much lower correlations) or explicit [x, y, z].
-    The non-linear model (M·R with small-angle or exact R) is solved by Gauss–Newton from zero; the parameter
-    covariance is σ0²(JᵀWJ)⁻¹, σ0² = vᵀWv / (3n − u).  Residuals are also given in local E/N/U (mm).
+
+    ``weights`` are the target-coordinate weights (per point or component, 1/σ² in m⁻² when ``sigma_known``).
+    ``src_weights`` (optional) declares the source coordinates as observations too: the symmetric / weighted
+    total least-squares adjustment in the Gauss–Helmert model (condition T(ŝ) − t̂ = 0).  Without it the
+    source coordinates are error-free and the solution is the ordinary weighted Gauss–Markov one.
+
+    The model (M·R with small-angle or exact R) is iterated from zero with an analytic Jacobian; the parameter
+    covariance is σ²·N⁻¹ with σ² = σ̂0² (or 1 when ``sigma_known``), σ̂0² = vᵀPv / (3n − u).
+
+    Outlier statistics per coordinate component use the discrepancy e = t − T(s) with cofactor
+    Q_ee = M − A N⁻¹ Aᵀ (M = J Q_s Jᵀ + Q_t): Baarda's w = e/√Q_ee (σ0 = 1 known, critical N(1 − α/2)) or Pope's
+    τ = e/(σ̂0 √Q_ee) (critical from the τ distribution with 3n − u degrees of freedom).
     """
     s, t = _points(src), _points(dst)
     if s.shape != t.shape:
@@ -489,6 +548,8 @@ def estimate_transformation(src: Any, dst: Any, *, model: str = "7p", convention
         raise HelmertError(f"{model} 至少需要 {need} 个公共点")
     if pivot is not None and model == "3p":
         raise HelmertError("三参数模型不使用 pivot")
+    if not 0.0 < float(alpha) < 0.5:
+        raise HelmertError("alpha 须在 (0, 0.5) 内")
     piv = None
     if isinstance(pivot, str):
         if pivot != "centroid":
@@ -496,42 +557,81 @@ def estimate_transformation(src: Any, dst: Any, *, model: str = "7p", convention
         piv = tuple(float(v) for v in s.mean(axis=0))
     elif pivot is not None:
         piv = tuple(float(v) for v in pivot)
-    w = _weights(weights, n)
+    wt = _weights(weights, n).reshape(n, 3)
+    symmetric = src_weights is not None
+    ws = _weights(src_weights, n, "src_weights").reshape(n, 3) if symmetric else None
+    qt = 1.0 / wt
+    qs = 1.0 / ws if symmetric else np.zeros((n, 3))
     conv = _convention(convention)
     values = np.zeros(7)
+    pivot_v = np.zeros(3) if piv is None else np.asarray(piv)
 
     def make(v: np.ndarray) -> Helmert:
         return Helmert.from_values(v, convention=conv, pivot=piv)
 
-    steps = np.array([1e-3, 1e-3, 1e-3, 1e-3, 1e-3, 1e-3, 1e-3])
+    sh, th = s.copy(), t.copy()   # current estimates of the true source / target coordinates
     it = 0
-    sw = np.sqrt(w)
     for it in range(1, max_iter + 1):
-        f0 = make(values).apply(s, exact=exact)
-        resid = (t - f0).ravel()
-        jac = np.zeros((3 * n, u))
+        h = make(values)
+        mr = h.matrix(exact=exact)
+        d_m = _matrix_derivatives(h, est, exact)
+        rel = sh - pivot_v
+        a = np.zeros((n, 3, u))
         for j, k in enumerate(est):
-            dv = np.zeros(7)
-            dv[k] = steps[k]
-            jac[:, j] = (make(values + dv).apply(s, exact=exact) - make(values - dv).apply(s, exact=exact)).ravel() / (2 * steps[k])
-        a = jac * sw[:, None]
-        scales = np.linalg.norm(a, axis=0)
+            if k < 3:
+                a[:, k, j] = 1.0
+            else:
+                a[:, :, j] = rel @ d_m[k].T
+        # misclosure of T(ŝ) − t̂ = 0 linearised at (x, ŝ, t̂), evaluated for the observed (s, t)
+        wv = (h.apply(sh, exact=exact) - th) + (s - sh) @ mr.T - (t - th)
+        m_blk = np.einsum("ij,nj,kj->nik", mr, qs, mr) + np.einsum("nj,jk->njk", qt, np.eye(3))
+        m_inv = np.linalg.inv(m_blk)
+        chol = np.linalg.cholesky(m_inv)                      # L Lᵀ = M⁻¹ ; whitening with Lᵀ
+        aw = np.einsum("nji,njk->nik", chol, a).reshape(3 * n, u)
+        ww = np.einsum("nji,nj->ni", chol, wv).ravel()
+        scales = np.linalg.norm(aw, axis=0)
         if np.any(scales == 0):
             raise HelmertError("公共点几何退化")
-        un, sv, vt = np.linalg.svd(a / scales, full_matrices=False)
-        if sv[-1] <= np.finfo(float).eps * max(a.shape) * sv[0] * 1e3:
+        un, sv, vt = np.linalg.svd(aw / scales, full_matrices=False)
+        if sv[-1] <= np.finfo(float).eps * max(aw.shape) * sv[0] * 1e3:
             raise HelmertError("公共点几何退化（共线或重合），无法估计七参数")
-        delta = (vt.T @ ((un.T @ (resid * sw)) / sv)) / scales
+        delta = -(vt.T @ ((un.T @ ww) / sv)) / scales
+        k_vec = -np.einsum("nij,nj->ni", m_inv, np.einsum("nij,j->ni", a, delta) + wv)
+        sh = s + qs * (k_vec @ mr)          # v_s = Q_s Jᵀ k
+        th = t - qt * k_vec                 # v_t = −Q_t k
         values[list(est)] += delta
-        if np.max(np.abs(delta)) < 1e-7:  # m, ″, ppm
+        if np.max(np.abs(delta)) < 1e-7:  # m, ″, ppm (6e6 m coordinates: rounding ~1e-9 m)
             break
     final = make(values)
     residuals = t - final.apply(s, exact=exact)
+    v_s, v_t = sh - s, th - t
     dof = 3 * n - u
-    vtpv = float(np.dot(residuals.ravel() ** 2, w))
+    vtpv = float(np.sum(v_t ** 2 * wt) + (np.sum(v_s ** 2 * ws) if symmetric else 0.0))
     sigma0 = sqrt(vtpv / dof) if dof > 0 else 0.0
     factor = vt.T / sv / scales[:, None]
-    cov = (sigma0 ** 2 if dof > 0 else 1.0) * (factor @ factor.T)
+    n_inv = factor @ factor.T                                  # N⁻¹ (estimated order)
+    var = 1.0 if sigma_known else (sigma0 ** 2 if dof > 0 else 1.0)
+    cov = var * n_inv
+    # outlier statistics: Q_ee (diagonal blocks) = M − A N⁻¹ Aᵀ
+    q_ee = m_blk - np.einsum("nij,jk,nlk->nil", a, n_inv, a)
+    q_diag = np.clip(np.einsum("nii->ni", q_ee), 0.0, None)
+    m_diag = np.einsum("nii->ni", m_blk)
+    redundancy = q_diag / m_diag
+    tests = None
+    critical = float("inf")
+    if dof > 0:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if sigma_known:
+                tests = np.where(q_diag > 1e-12 * m_diag, residuals / np.sqrt(q_diag), 0.0)
+                critical = NormalDist().inv_cdf(1.0 - float(alpha) / 2.0)
+            else:
+                tests = np.where((q_diag > 1e-12 * m_diag) & (sigma0 > 0), residuals / (sigma0 * np.sqrt(q_diag)), 0.0)
+                critical = tau_critical(dof, float(alpha))
+    global_test = None
+    if sigma_known and dof > 0:
+        lo, hi = chi2_critical(dof, 1.0 - 0.025), chi2_critical(dof, 0.025)   # two-sided 95 %
+        global_test = {"vtpv": vtpv, "dof": dof, "sigma0_sq": vtpv / dof, "chi2_lower": lo, "chi2_upper": hi,
+                       "passed": bool(lo <= vtpv <= hi)}
     enu = None
     try:
         enu = np.array([enu_rotation(*geocentric_to_geodetic(p, enu_ellipsoid)[:2]) @ v for p, v in zip(t, residuals)])
@@ -539,4 +639,54 @@ def estimate_transformation(src: Any, dst: Any, *, model: str = "7p", convention
         enu = None
     return HelmertEstimate(final, model, bool(exact), np.sqrt(np.diag(cov)), cov,
                            tuple(PARAM_NAMES[k] for k in est), residuals, enu, sigma0, dof, it,
-                           list(names) if names is not None else [])
+                           list(names) if names is not None else [], symmetric=symmetric,
+                           corrections_src=v_s if symmetric else None, corrections_dst=v_t,
+                           test="w" if sigma_known else "tau", test_alpha=float(alpha), test_critical=critical,
+                           test_statistics=tests, redundancy=redundancy, global_test=global_test)
+
+
+def snoop_transformation(src: Any, dst: Any, *, alpha: float = 0.001, max_removals: Optional[int] = None,
+                         names: Optional[Sequence[str]] = None, weights: Any = None, src_weights: Any = None,
+                         **kwargs: Any) -> HelmertEstimate:
+    """Iterative data snooping: re-estimate, remove the common point with the largest |w| (or |τ|) above the
+    critical value, repeat until none exceeds it (or the redundancy would drop below 1 / ``max_removals``).
+
+    The returned estimate uses the remaining points; ``removed`` lists every removed point in order with the
+    statistic that removed it and its misfit under the *final* parameters (out-of-sample)."""
+    s, t = _points(src), _points(dst)
+    n = len(s)
+    labels = list(names) if names is not None else [str(i + 1) for i in range(n)]
+    wt = _weights(weights, n).reshape(n, 3)
+    ws = _weights(src_weights, n, "src_weights").reshape(n, 3) if src_weights is not None else None
+    keep = list(range(n))
+    removed: List[Dict[str, Any]] = []
+    model = str(kwargs.get("model", "7p")).lower().replace("-", "")
+    u = 3 if model in ("3", "3p", "translation", "1031") else 7
+    need = 1 if u == 3 else 3
+    while True:
+        e = estimate_transformation(s[keep], t[keep], alpha=alpha, names=[labels[i] for i in keep],
+                                    weights=wt[keep], src_weights=None if ws is None else ws[keep], **kwargs)
+        if e.test_statistics is None:
+            break
+        stat = np.abs(e.test_statistics)
+        i_loc, comp = np.unravel_index(int(np.argmax(stat)), stat.shape)
+        worst = float(stat[i_loc, comp])
+        if worst <= e.test_critical:
+            break
+        if len(keep) - 1 < need or 3 * (len(keep) - 1) - u < 1:
+            break
+        if max_removals is not None and len(removed) >= max_removals:
+            break
+        idx = keep[int(i_loc)]
+        removed.append({"name": labels[idx], "component": "XYZ"[int(comp)], "statistic": float(e.test_statistics[i_loc, comp]),
+                        "critical": float(e.test_critical), "test": e.test, "round": len(removed) + 1,
+                        "residual_mm": float(e.residuals[i_loc, comp] * 1000.0)})
+        keep.remove(idx)
+    final = e
+    for r in removed:
+        idx = labels.index(r["name"])
+        mis = t[idx] - final.helmert.apply(s[idx], exact=final.exact)
+        r["misfit_final_mm"] = [float(v * 1000.0) for v in mis]
+        r["misfit_final_3d_mm"] = float(np.linalg.norm(mis) * 1000.0)
+    final.removed = removed
+    return final

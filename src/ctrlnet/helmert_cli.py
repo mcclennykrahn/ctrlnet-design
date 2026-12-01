@@ -50,6 +50,18 @@ def main(argv=None):
     parser.add_argument("--src-ellipsoid", default="WGS84", help="CSV lat/lon/h source ellipsoid")
     parser.add_argument("--dst-ellipsoid", default="WGS84", help="CSV lat/lon/h target ellipsoid")
     parser.add_argument("--report", type=Path, help="estimate: write a Markdown report")
+    parser.add_argument("--symmetric", action="store_true",
+                        help="estimate (CSV): source coordinates carry errors too (Gauss-Helmert / weighted total LS)")
+    parser.add_argument("--src-sigma-mm", type=float, help="estimate (CSV): σ of every source coordinate (mm)")
+    parser.add_argument("--dst-sigma-mm", type=float, help="estimate (CSV): σ of every target coordinate (mm)")
+    parser.add_argument("--snoop", action="store_true",
+                        help="estimate (CSV): iterative data snooping, remove outlying common points and list them")
+    parser.add_argument("--alpha", type=float, default=0.001, help="estimate: significance level of the outlier test")
+    known = parser.add_mutually_exclusive_group()
+    known.add_argument("--sigma-known", dest="sigma_known", action="store_const", const=True,
+                       help="weights are absolute (1/σ²): Baarda w-test with σ0 = 1 (default when σ are given in mm)")
+    known.add_argument("--sigma-unknown", dest="sigma_known", action="store_const", const=False,
+                       help="weights are relative: Pope τ-test with σ̂0")
     parser.add_argument("--method", choices=("exact", "approximate", "transpose"), default="exact",
                         help="reverse formula: exact solve, EPSG sign reversal, or PROJ's transpose")
     parser.add_argument("--epoch", type=float, help="coordinate epoch for time-dependent parameters")
@@ -71,7 +83,10 @@ def main(argv=None):
             try:
                 output = {"operation": "estimate",
                           "epsg": estimate_from_text(text, src_ellipsoid=args.src_ellipsoid,
-                                                     dst_ellipsoid=args.dst_ellipsoid, **_estimate_kwargs(args))}
+                                                     dst_ellipsoid=args.dst_ellipsoid, symmetric=args.symmetric,
+                                                     src_sigma_mm=args.src_sigma_mm, dst_sigma_mm=args.dst_sigma_mm,
+                                                     snoop=args.snoop, alpha=args.alpha, sigma_known=args.sigma_known,
+                                                     **_estimate_kwargs(args))}
             except DatumTransformError as exc:
                 raise ValueError(str(exc)) from exc
         else:
@@ -84,6 +99,8 @@ def main(argv=None):
                           "residuals": result.residuals.tolist(), "sigma0_sq": result.sigma0_sq,
                           "model": "first-order position-vector"}
                 est = estimate_transformation(payload["src"], payload["dst"], weights=payload.get("weights"),
+                                              src_weights=payload.get("src_weights"), alpha=args.alpha,
+                                              sigma_known=bool(args.sigma_known),
                                               names=payload.get("names"), **_estimate_kwargs(args))
                 from .datum_transform import estimate_markdown
                 output["epsg"] = est.as_dict()

@@ -1476,7 +1476,11 @@
       try {
         const data = await post("/api/helmert/estimate", {text: text.value, model: document.getElementById("helmert-model").value,
           convention: document.getElementById("helmert-convention").value, exact: document.getElementById("helmert-exact").checked,
-          pivot: document.getElementById("helmert-pivot").checked ? "centroid" : null});
+          pivot: document.getElementById("helmert-pivot").checked ? "centroid" : null,
+          symmetric: document.getElementById("helmert-symmetric").checked, snoop: document.getElementById("helmert-snoop").checked,
+          dst_sigma_mm: document.getElementById("helmert-sigma-t").value || null,
+          src_sigma_mm: document.getElementById("helmert-sigma-s").value || null,
+          alpha: Number(document.getElementById("helmert-alpha").value) || 0.001});
         last = data;
         const p = data.parameters, sig = data.sigma || {};
         const digits = {m: 4, arcsec: 5, ppm: 5};
@@ -1490,15 +1494,30 @@
         const rb = document.getElementById("helmert-resid"); rb.textContent = "";
         data.residuals.forEach(r => {
           const tr = document.createElement("tr");
-          [r.name, fmt(r.ve_mm, 1) + " / " + fmt(r.vn_mm, 1) + " / " + fmt(r.vu_mm, 1), fmt(r.v3d_mm, 1)].forEach(t => {
+          [r.name, fmt(r.ve_mm, 1) + " / " + fmt(r.vn_mm, 1) + " / " + fmt(r.vu_mm, 1), fmt(r.v3d_mm, 1),
+           fmt(r.test_max, 2) + (r.flagged ? " ⚠" : "")].forEach(t => {
             const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+          if (r.flagged) tr.className = "flagged";
           rb.append(tr);
         });
+        const tname = data.test === "w" ? "w" : "τ";
+        document.getElementById("helmert-test-head").textContent = "max|" + tname + "|";
+        const removedNode = document.getElementById("helmert-removed");
+        const removed = data.removed || [];
+        removedNode.hidden = !(removed.length || data.snooping);
+        removedNode.textContent = removed.length
+          ? "已剔除 " + removed.length + " 个公共点：" + removed.map(r => r.name + "（" + r.component + " 分量 " + tname + " = " +
+              fmt(r.statistic, 2) + "，最终参数下偏差 " + fmt(r.misfit_final_3d_mm, 1) + " mm）").join("；")
+          : "粗差探测：未发现超过临界值 " + fmt(data.test_critical, 2) + " 的公共点。";
         document.getElementById("helmert-md").href = URL.createObjectURL(new Blob([data.markdown], {type: "text/markdown"}));
         document.getElementById("helmert-json").href = URL.createObjectURL(new Blob([JSON.stringify({helmert: p}, null, 2)], {type: "application/json"}));
         document.getElementById("helmert-result").hidden = false;
-        status.textContent = p.method + "：公共点 " + data.n_points + "，多余观测 " + data.dof + "，σ0 = " + fmt(data.sigma0_mm, 2) +
-          " mm，三维残差 RMS " + fmt(data.rms_3d_mm, 2) + " mm、最大 " + fmt(data.max_3d_mm, 2) + " mm。";
+        status.textContent = p.method + (data.symmetric ? "（对称平差）" : "") + "：公共点 " + data.n_points +
+          (data.removed && data.removed.length ? "（剔除 " + data.removed.length + "）" : "") + "，多余观测 " + data.dof +
+          (data.sigma0_mm === null || data.sigma0_mm === undefined ? "，σ̂0 = " + fmt(data.variance_factor, 3) + "（验前 1）" : "，σ0 = " + fmt(data.sigma0_mm, 2) + " mm") +
+          "，三维残差 RMS " + fmt(data.rms_3d_mm, 2) + " mm、最大 " + fmt(data.max_3d_mm, 2) + " mm" +
+          (data.global_test ? "；全局 χ² 检验" + (data.global_test.passed ? "通过" : "不通过") : "") + "。" +
+          ((data.notes || []).length ? " ⚠ " + data.notes.join("；") : "");
         apply.disabled = false;
         window.ctrlnetHelmert = data;
       } catch (err) {

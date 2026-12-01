@@ -2,9 +2,11 @@
 
 * :func:`parse_common_points` — CSV of common points: ``name, xs, ys, zs, xt, yt, zt`` (geocentric, m) or
   ``name, lat_s, lon_s, h_s, lat_t, lon_t, h_t`` (degrees / m on the given source / target ellipsoids), optional
-  ``w`` (weight) or ``sigma_mm``.
+  target weight ``w`` / ``sigma_mm`` (``sigma_t_mm``) and source weight ``ws`` / ``sigma_s_mm``.
 * :func:`estimate_from_text` — Helmert 7p / 3p (PV or CF, small-angle or exact, optional centroid pivot) with
-  residuals (XYZ and local ENU), σ0, parameter σ and correlations; :func:`estimate_markdown` renders a report.
+  residuals (XYZ and local ENU), σ0, parameter σ and correlations; optional symmetric adjustment (source
+  coordinates with errors, Gauss–Helmert / WTLS) and Baarda / Pope data snooping with the removed points listed;
+  :func:`estimate_markdown` renders a report.
 * :func:`transform_project` — applies a :class:`~ctrlnet.helmert.Helmert` to every point of a project (geocentric via
   ``metadata.ecef``, lat/lon/h or TM E/N + h) and to 3-D GNSS baselines (ΔX' = M·R·ΔX, C' = (MR)·C·(MR)ᵀ), and
   writes a **new** project file (never in place) with ``metadata.datum_transformations`` recording what was done.
@@ -23,6 +25,7 @@ import numpy as np
 from .exceptions import CtrlnetError
 from .helmert import (
     Helmert, HelmertError, estimate_transformation, geocentric_to_geodetic, geodetic_to_geocentric,
+    snoop_transformation,
 )
 
 __all__ = ["DatumTransformError", "parse_common_points", "estimate_from_text", "estimate_markdown",
@@ -46,9 +49,12 @@ def _pick(row: Mapping[str, str], names: Sequence[str]) -> Optional[str]:
     return None
 
 
-def parse_common_points(text: str, *, src_ellipsoid: Any = "WGS84", dst_ellipsoid: Any = "WGS84"
-                        ) -> Tuple[List[str], np.ndarray, np.ndarray, Optional[np.ndarray]]:
-    """Return ``(names, src (n,3), dst (n,3), weights or None)`` in geocentric metres."""
+def parse_common_points(text: str, *, src_ellipsoid: Any = "WGS84", dst_ellipsoid: Any = "WGS84",
+                        with_source: bool = False) -> Tuple[Any, ...]:
+    """Return ``(names, src (n,3), dst (n,3), weights or None)`` in geocentric metres.
+
+    With ``with_source=True``: ``(names, src, dst, target weights or None, source weights or None, info)``
+    where ``info`` says which weights were absolute (from σ in mm, weight = 1/σ² in m⁻²)."""
     lines = [ln for ln in text.lstrip("\ufeff").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     if len(lines) < 2:
         raise DatumTransformError("公共点 CSV 需表头 + 至少一行")
@@ -61,8 +67,23 @@ def parse_common_points(text: str, *, src_ellipsoid: Any = "WGS84", dst_ellipsoi
     names: List[str] = []
     src: List[List[float]] = []
     dst: List[List[float]] = []
-    weights: List[float] = []
+    weights: List[Optional[float]] = []
+    sweights: List[Optional[float]] = []
+    abs_t: List[bool] = []
+    abs_s: List[bool] = []
     problems: List[str] = []
+
+    def weight(row: Mapping[str, str], wkeys: Sequence[str], skeys: Sequence[str]) -> Tuple[Optional[float], bool]:
+        w = _pick(row, wkeys)
+        if w is not None:
+            return float(w), False
+        sig = _pick(row, skeys)
+        if sig is not None:
+            if not float(sig) > 0:
+                raise ValueError("中误差须为正")
+            return 1.0 / (float(sig) / 1000.0) ** 2, True
+        return None, False
+
     for i, raw in enumerate(reader, start=2):
         row = {k: (v.strip() if isinstance(v, str) else v) for k, v in raw.items() if k}
         try:
@@ -79,11 +100,15 @@ def parse_common_points(text: str, *, src_ellipsoid: Any = "WGS84", dst_ellipsoi
                 pair.append(list(geodetic_to_geocentric(float(g[0]), float(g[1]), float(g[2] or 0.0), ell)))
             if not all(math.isfinite(v) for p in pair for v in p):
                 raise ValueError("坐标须为有限数")
-            w = _pick(row, ("w", "weight"))
-            sig = _pick(row, ("sigma_mm", "sigma"))
-            weights.append(float(w) if w is not None else (1.0 / (float(sig) / 1000.0) ** 2 if sig is not None else 1.0))
-            if not weights[-1] > 0:
-                raise ValueError("权须为正")
+            wt, at = weight(row, ("w", "weight", "wt", "w_t"), ("sigma_mm", "sigma", "sigma_t_mm", "sigma_t"))
+            wsrc, asrc = weight(row, ("ws", "w_s"), ("sigma_s_mm", "sigma_s"))
+            for v in (wt, wsrc):
+                if v is not None and not v > 0:
+                    raise ValueError("权须为正")
+            weights.append(wt)
+            sweights.append(wsrc)
+            abs_t.append(at)
+            abs_s.append(asrc)
             names.append(str(name))
             src.append(pair[0])
             dst.append(pair[1])
@@ -93,20 +118,68 @@ def parse_common_points(text: str, *, src_ellipsoid: Any = "WGS84", dst_ellipsoi
         raise DatumTransformError("公共点 CSV 有误：\n" + "\n".join(problems))
     if len(set(names)) != len(names):
         raise DatumTransformError("公共点点名重复")
-    w_arr = np.asarray(weights)
-    return names, np.asarray(src), np.asarray(dst), (None if np.all(w_arr == 1.0) else w_arr)
+    for col, label in ((weights, "目标"), (sweights, "源")):
+        if any(v is not None for v in col) and any(v is None for v in col):
+            raise DatumTransformError(f"{label}坐标的权 / 中误差列须每行都填（或都不填）")
+    w_arr = None if weights[0] is None or all(v == 1.0 for v in weights) and not any(abs_t) else np.asarray(weights, float)
+    if not with_source:
+        return names, np.asarray(src), np.asarray(dst), w_arr
+    s_arr = None if sweights[0] is None else np.asarray(sweights, float)
+    info = {"target_weights_absolute": bool(weights[0] is not None and all(abs_t)),
+            "source_weights_absolute": bool(sweights[0] is not None and all(abs_s))}
+    return names, np.asarray(src), np.asarray(dst), w_arr, s_arr, info
 
 
 def estimate_from_text(text: str, *, model: str = "7p", convention: str = "position_vector", exact: bool = False,
-                       pivot: Any = None, src_ellipsoid: Any = "WGS84", dst_ellipsoid: Any = "WGS84") -> Dict[str, Any]:
-    names, src, dst, w = parse_common_points(text, src_ellipsoid=src_ellipsoid, dst_ellipsoid=dst_ellipsoid)
+                       pivot: Any = None, src_ellipsoid: Any = "WGS84", dst_ellipsoid: Any = "WGS84",
+                       symmetric: bool = False, src_sigma_mm: Optional[float] = None,
+                       dst_sigma_mm: Optional[float] = None, snoop: bool = False, alpha: float = 0.001,
+                       sigma_known: Optional[bool] = None) -> Dict[str, Any]:
+    """Estimate from a common-points CSV.
+
+    ``dst_sigma_mm`` / ``src_sigma_mm``: one σ for all target / source coordinates when the CSV has no weight
+    columns.  ``symmetric``: source coordinates carry errors too (Gauss–Helmert / WTLS); without any source
+    weights the source points get the target weights (equal precision).  ``sigma_known`` (default: all weights
+    given as σ in mm) selects Baarda's w-test with σ0 = 1, otherwise Pope's τ-test with σ̂0.  ``snoop`` removes
+    outlying common points iteratively at level ``alpha`` and lists them."""
+    names, src, dst, w, ws, info = parse_common_points(text, src_ellipsoid=src_ellipsoid, dst_ellipsoid=dst_ellipsoid,
+                                                       with_source=True)
+    n = len(names)
+    notes: List[str] = []
+    for val, label in ((dst_sigma_mm, "目标"), (src_sigma_mm, "源")):
+        if val is not None and not float(val) > 0:
+            raise DatumTransformError(f"{label}坐标中误差须为正")
+    if w is None and dst_sigma_mm is not None:
+        w = np.full(n, 1.0 / (float(dst_sigma_mm) / 1000.0) ** 2)
+        info["target_weights_absolute"] = True
+    if symmetric:
+        if ws is None and src_sigma_mm is not None:
+            ws = np.full(n, 1.0 / (float(src_sigma_mm) / 1000.0) ** 2)
+            info["source_weights_absolute"] = True
+        if ws is None:
+            ws = np.ones(n) if w is None else np.asarray(w, float).copy()
+            info["source_weights_absolute"] = info["target_weights_absolute"]
+            notes.append("源坐标未给权，按与目标坐标同精度处理")
+    elif ws is not None or src_sigma_mm is not None:
+        notes.append("给出了源坐标权但未选“源坐标含误差”，源坐标仍按无误差处理")
+        ws = None
+    if sigma_known is None:
+        sigma_known = info["target_weights_absolute"] and (ws is None or info["source_weights_absolute"])
+    kwargs = dict(model=model, convention=convention, exact=exact, pivot=pivot, weights=w, src_weights=ws,
+                  sigma_known=bool(sigma_known), alpha=alpha, names=names, enu_ellipsoid=dst_ellipsoid)
     try:
-        est = estimate_transformation(src, dst, model=model, convention=convention, exact=exact, pivot=pivot,
-                                      weights=w, names=names, enu_ellipsoid=dst_ellipsoid)
+        est = snoop_transformation(src, dst, **kwargs) if snoop else estimate_transformation(src, dst, **kwargs)
     except HelmertError as exc:
         raise DatumTransformError(str(exc)) from exc
     out = est.as_dict()
-    out.update({"src_ellipsoid": str(src_ellipsoid), "dst_ellipsoid": str(dst_ellipsoid), "weighted": w is not None})
+    absolute = info["target_weights_absolute"] and (ws is None or info["source_weights_absolute"])
+    if absolute:
+        # weights 1/σ² (m⁻²): σ̂0 is the dimensionless a-posteriori variance factor (a-priori 1), not a length
+        out["variance_factor"] = out["sigma0"]
+        out["sigma0_mm"] = None
+    out.update({"weights_absolute": bool(absolute)})
+    out.update({"src_ellipsoid": str(src_ellipsoid), "dst_ellipsoid": str(dst_ellipsoid), "weighted": w is not None,
+                "sigma_known": bool(sigma_known), "snooping": bool(snoop), "n_input_points": n, "notes": notes})
     out["markdown"] = estimate_markdown(out)
     return out
 
@@ -121,27 +194,63 @@ def estimate_markdown(result: Mapping[str, Any], *, title: str = "坐标基准�
     lines = [f"# {title}", "",
              f"- 方法：{p.get('method')}；旋转约定：{p.get('convention')}；旋转矩阵："
              f"{'严密（X→Y→Z 复合旋转）' if result.get('exact_rotation') else '小角近似（EPSG 定义）'}",
-             f"- 公共点 {result['n_points']}，多余观测 {result['dof']}，单位权中误差 σ0 = {_f(result['sigma0_mm'], 2)} mm，"
-             f"三维残差 RMS {_f(result.get('rms_3d_mm'), 2)} mm、最大 {_f(result.get('max_3d_mm'), 2)} mm",
+             f"- 公共点 {result['n_points']}，多余观测 {result['dof']}，"
+             + (f"验后单位权中误差 σ̂0 = {_f(result['variance_factor'], 3)}（无量纲，验前 σ0 = 1；权按给定中误差），"
+                if result.get("sigma0_mm") is None and result.get("variance_factor") is not None
+                else f"单位权中误差 σ0 = {_f(result['sigma0_mm'], 2)} mm，")
+             + f"三维残差 RMS {_f(result.get('rms_3d_mm'), 2)} mm、最大 {_f(result.get('max_3d_mm'), 2)} mm",
              ""]
     if p.get("pivot"):
         lines += [f"- 旋转中心（Molodensky–Badekas pivot）：{', '.join(f'{v:.3f}' for v in p['pivot'])} m", ""]
+    lines.append("- 平差模型：" + ("对称平差（源、目标坐标均含误差，Gauss–Helmert / 加权总体最小二乘）"
+                                if result.get("symmetric") else "源坐标视为无误差（Gauss–Markov 加权最小二乘）"))
+    if result.get("test_critical") is not None:
+        test = ("Baarda w 检验（验前 σ0 = 1）" if result.get("test") == "w" else "Pope τ 检验（验后 σ̂0）")
+        lines.append(f"- 粗差检验：{test}，α = {result.get('test_alpha')}，临界值 {_f(result.get('test_critical'), 3)}"
+                     + ("；已迭代剔除（data snooping）" if result.get("snooping") else "；仅检验、未剔除"))
+    g = result.get("global_test")
+    if g:
+        lines.append(f"- 全局 χ² 检验：vᵀPv = {g['vtpv']:.3f}，自由度 {g['dof']}，95 % 区间 [{g['chi2_lower']:.3f}, "
+                     f"{g['chi2_upper']:.3f}] → {'通过' if g['passed'] else '不通过（验前精度与残差不符）'}")
+    for note in result.get("notes") or []:
+        lines.append(f"- 注意：{note}")
+    lines.append("")
+    removed = result.get("removed") or []
+    if removed:
+        lines += [f"剔除的公共点（{len(removed)} 个，按剔除顺序）：", "",
+                  "| 轮次 | 点 | 分量 | 统计量 | 临界值 | 当轮残差/mm | 最终参数下的偏差 |v|/mm |",
+                  "|---:|---|---|---:|---:|---:|---:|"]
+        for r in removed:
+            lines.append(f"| {r['round']} | {r['name']} | {r['component']} | {r['statistic']:.2f} | {r['critical']:.2f} | "
+                         f"{r['residual_mm']:.1f} | {_f(r.get('misfit_final_3d_mm'), 1)} |")
+        lines.append("")
     lines += ["| 参数 | 值 | 中误差 | 单位 |", "|---|---:|---:|---|"]
     digits = {"m": 4, "arcsec": 5, "ppm": 5}
     for k in ("tx", "ty", "tz", "rx", "ry", "rz", "ds"):
         unit = p["units"][k]
         lines.append(f"| {k} | {p[k]:.{digits[unit]}f} | {_f(sig.get(k), digits[unit]) if k in sig else '（未估计）'} | {unit} |")
-    lines += ["", "| 点 | vX/mm | vY/mm | vZ/mm | vE/mm | vN/mm | vU/mm | |v|/mm |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    tname = "w" if result.get("test") == "w" else "τ"
+    lines += ["", f"| 点 | vX/mm | vY/mm | vZ/mm | vE/mm | vN/mm | vU/mm | |v|/mm | max|{tname}| | r_min |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for r in result["residuals"]:
+        flag = " ⚠" if r.get("flagged") else ""
         lines.append(f"| {r['name']} | {r['vx_mm']:.2f} | {r['vy_mm']:.2f} | {r['vz_mm']:.2f} | {_f(r.get('ve_mm'), 2)} | "
-                     f"{_f(r.get('vn_mm'), 2)} | {_f(r.get('vu_mm'), 2)} | {r['v3d_mm']:.2f} |")
+                     f"{_f(r.get('vn_mm'), 2)} | {_f(r.get('vu_mm'), 2)} | {r['v3d_mm']:.2f} | "
+                     f"{_f(r.get('test_max'), 2)}{flag} | {_f(r.get('r_min'), 3)} |")
+    if result.get("symmetric"):
+        lines += ["", "源 / 目标坐标改正数（平差值 − 观测值）：", "",
+                  "| 点 | vsX/mm | vsY/mm | vsZ/mm | vtX/mm | vtY/mm | vtZ/mm |", "|---|---:|---:|---:|---:|---:|---:|"]
+        for r in result["residuals"]:
+            lines.append(f"| {r['name']} | {_f(r.get('vs_x_mm'), 2)} | {_f(r.get('vs_y_mm'), 2)} | {_f(r.get('vs_z_mm'), 2)} | "
+                         f"{_f(r.get('vt_x_mm'), 2)} | {_f(r.get('vt_y_mm'), 2)} | {_f(r.get('vt_z_mm'), 2)} |")
     est = result.get("estimated") or []
     corr = result.get("correlation") or []
     if len(est) > 1 and corr:
         lines += ["", "参数相关系数：", "", "| | " + " | ".join(est) + " |", "|---|" + "---:|" * len(est)]
         for k, row in zip(est, corr):
             lines.append(f"| {k} | " + " | ".join(f"{v:.3f}" for v in row) + " |")
-    lines += ["", "残差 = 目标坐标 − 转换后源坐标；源坐标视为无误差；σ0² = vᵀPv / (3n − u)。"
+    lines += ["", "残差 = 目标坐标 − 转换后源坐标；σ0² = vᵀPv / (3n − u)；统计量 = 残差 / (σ·√Q_ee)，"
+              "Q_ee = M − A N⁻¹ Aᵀ；r_min 为该点三个分量中最小的多余观测分量。"
               " 参数可用于 `ctrlnet helmert project` 或面板“应用到本工程（预览）”。", ""]
     return "\n".join(lines)
 

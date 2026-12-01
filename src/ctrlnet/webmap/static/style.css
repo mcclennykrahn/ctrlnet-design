@@ -848,3 +848,5 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 #helmert-block select { max-width: 100%; }
 #helmert-block a { color: #7dd3fc; }
 .analysis-notice { margin: 6px 0 0; padding: 6px 8px; border-left: 3px solid #f59e0b; background: rgba(245, 158, 11, 0.12); color: #fde68a; font-size: 12px; line-height: 1.45; }
+#helmert-resid tr.flagged td { color: #fca5a5; }
+#helmert-block input[type=number] { width: 5.5em; }
