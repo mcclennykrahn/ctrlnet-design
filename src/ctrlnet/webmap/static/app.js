@@ -47,6 +47,22 @@
       maximumFractionDigits: digits === undefined ? 2 : digits,
     });
   }
+  // whole-baseline q-dimensional test (Teunissen, Network quality control, eq. 3.51–3.65): summary line and row tooltip
+  function jointSummary(rb) {
+    const j = rb && rb.joint_summary;
+    if (!j) return null;
+    const bad = (j.flagged || []);
+    const mdb = j.max_mdb === null || j.max_mdb === undefined ? "∞" : fmt(j.max_mdb, 1) + " " + (j.max_mdb_unit || "mm");
+    return {text: "q 维 T_q（α=" + fmt(j.alpha, 4) + "）：" + (j.has_statistic ? (bad.length ? "超限 " + bad.join("、") : "全部通过") : "未计算统计量") +
+      "；最弱方向最大 MDB " + mdb + "（" + j.n_tested + " 条基线）", cls: bad.length ? "fail" : ""};
+  }
+  function jointTip(o) {
+    const j = o && o.joint;
+    if (!j || j.critical_value === null || j.critical_value === undefined) return "";
+    const u = " " + (j.unit || "mm");
+    return "整条基线联合检验 q=" + j.q_eff + "：T_q=" + fmt(j.statistic, 2) + "，χ²临界值 " + fmt(j.critical_value, 2) + "，λ0=" + fmt(j.lambda0, 2) +
+      "；MDB 最强方向 " + fmt(j.mdb_min, 1) + u + "，最弱方向 " + (j.mdb_max === null ? "∞" : fmt(j.mdb_max, 1) + u);
+  }
   function fmtInt(value) {
     if (value === null || value === undefined) return "—";
     return Number(value).toLocaleString("zh-CN");
@@ -1806,6 +1822,7 @@
         const rb = data.reliability;
         row(dl, "可靠性 δ0 / λ0", fmt(rb.delta0, 3) + " / " + fmt(rb.lambda0, 3) + "（α0=" + fmt(rb.alpha, 4) + "，功效 " + fmt(rb.power, 2) + (rb.convention === "baarda-1968" ? "，Baarda 1968" : rb.convention === "custom" ? "，用户设定" : rb.convention === "design-0.05" ? "，与设计默认相同" : "") + "）");
         row(dl, "min r_i / 最大 MDB / 外部", fmt(rb.min_r_i, 3) + " / " + (rb.max_mdb == null ? "—" : fmt(rb.max_mdb, 1) + (rb.max_mdb_unit === "arcsec" ? "″" : " mm")) + " / " + (rb.max_external_mm == null ? "—" : fmt(rb.max_external_mm, 1) + " mm"));
+        { const js = jointSummary(rb); if (js) row(dl, "整条基线联合检验", js.text, js.cls); }
       }
       const kindLabels = {distance: "距离", angle: "角度", azimuth: "方位角", direction: "方向", leveling: "水准高差", gnss3d: "GNSS 三维基线"};
       const order = ["distance", "angle", "azimuth", "direction", "leveling", "gnss3d"];
@@ -1816,6 +1833,7 @@
         const td = document.createElement("td"); td.colSpan = 7; td.textContent = kindLabels[kind]; tr.append(td); body.append(tr);
         obs.forEach(o => {
           const r = document.createElement("tr"); r.className = o.status; r.dataset.kind = kind;
+          { const tip = jointTip(o); if (tip) r.title = tip; }
           const stat = o.statistic !== undefined ? o.statistic : o.statistic_at_removal;
           const big = Array.isArray(stat) ? stat.reduce((m, v) => Math.abs(v) > Math.abs(m) ? v : m, 0) : stat;
           const res = kind === "gnss3d"
@@ -1877,6 +1895,7 @@
             const rb = d.reliability;
             row(dl, "可靠性 δ0 / λ0", fmt(rb.delta0, 3) + " / " + fmt(rb.lambda0, 3) + "（α0=" + fmt(rb.alpha, 4) + "，功效 " + fmt(rb.power, 2) + (rb.convention === "baarda-1968" ? "，Baarda 1968" : rb.convention === "custom" ? "，用户设定" : rb.convention === "design-0.05" ? "，与设计默认相同" : "") + "）");
             row(dl, "min r_i / 最大 MDB / 外部", fmt(rb.min_r_i, 3) + " / " + (rb.max_mdb == null ? "—" : fmt(rb.max_mdb, 1) + (rb.max_mdb_unit === "arcsec" ? "″" : " mm")) + " / " + (rb.max_external_mm == null ? "—" : fmt(rb.max_external_mm, 1) + " mm"));
+            { const js = jointSummary(rb); if (js) row(dl, "整条基线联合检验", js.text, js.cls); }
           }
           if (multi) {
             const tr = document.createElement("tr"); tr.className = "measured-group";
@@ -1886,6 +1905,7 @@
           obs.forEach(o => {
             const tr = document.createElement("tr"); tr.className = o.status; tr.dataset.kind = o.kind;
             const stat = o.statistic !== undefined ? o.statistic : o.statistic_at_removal;
+            { const tip = jointTip(o); if (tip) tr.title = tip; }
             let res;
             if (type === "planar") res = o.residual === undefined ? "—" : fmt(o.residual, 2) + " " + o.unit;
             else res = o.residual_mm === undefined ? "—" : vec(o.residual_mm, 1) + " mm";

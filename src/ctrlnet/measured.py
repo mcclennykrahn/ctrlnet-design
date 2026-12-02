@@ -539,6 +539,9 @@ def run_measured_adjustment(
                                                                                    reliability_alpha=reliability_alpha,
                                                                                    reliability_power=reliability_power))
     options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
+    from .store import scenario_has_kind
+    if scenario_has_kind(path, scenario_id, "gnss3d"):
+        options["joint_v"] = 1  # GNSS results gained the whole-baseline q-dimensional test; other keys do not move
     # Only non-default levelling datums enter the cache key, so historical fixed-datum results stay valid.
     if leveling_datum not in (None, "", "auto", "fixed"):
         options["leveling_datum"] = str(leveling_datum)

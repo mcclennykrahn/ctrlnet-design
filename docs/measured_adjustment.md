@@ -22,7 +22,7 @@ coordinates, a priori and a posteriori standard deviations, residuals (mm / arcs
 test statistics, redundancy numbers r_i, internal reliability (MDB) and external reliability
 (the largest point displacement caused by an undetected MDB, and the corresponding λ0),
 removed/flagged observations. Results are cached in the project database by input hash, like
-design results. The cache key includes `reliability_v=1` so older cached JSON without these
+design results. The cache key includes `reliability_v=1` (and `joint_v=1` for scenarios with 3-D GNSS baselines, which gained the whole-baseline q-dimensional test) so older cached JSON without these
 fields is recomputed; least-squares / Baarda numbers themselves are unchanged.
 
 ```bash
@@ -156,6 +156,39 @@ prints the values actually used and the resulting δ0 / λ0. The cache key store
 pairs, so historical default results stay valid. Design-stage defaults (α=0.05, λ0=7.849) are
 not affected.
 
+
+### Whole-baseline (q-dimensional) test for 3-D GNSS baselines
+
+A 3-D GNSS baseline is three correlated observations (ΔX, ΔY, ΔZ). A gross error that affects the *whole*
+baseline (wrong antenna height, wrong station, bad ambiguity fix) is a q = 3 alternative hypothesis
+`E{y} = A x + C ∇`, `C` selecting the baseline's rows. Next to the component-wise w-tests, r_i and MDB (unchanged),
+every GNSS baseline gets `joint` (API / JSON), the table 「整条基线联合检验（q 维）」 (Markdown / HTML / DOCX /
+PDF report) and a summary line and row tooltip in the measured panel. Formulas — Teunissen, *Network quality
+control*, 2nd ed., TU Delft OPEN 2024, doi:10.59490/tb.100, chap. 3 (equation numbers of that edition); the
+equal-bound rule for the significance level of a q-dimensional test is Baarda (1968), *A testing procedure for use in
+geodetic networks*, Publ. on Geodesy N.S. 2(5), summary item 3:
+
+    T_q = êᵀ Qy⁻¹ C [Cᵀ Qy⁻¹ Qê Qy⁻¹ C]⁻¹ Cᵀ Qy⁻¹ ê          (3.51)   T_q ~ χ²(q,0) under H0, χ²(q,λ) under HA   (3.52)
+    λ   = ∇ᵀ Cᵀ Qy⁻¹ Qê Qy⁻¹ C ∇                              (3.53)   H0 rejected if T_q > χ²_α(q,0)
+    λ0  = λ(α, q, γ)   inverse of  γ = γ(α, q, λ)              (3.58, 3.59)
+    |∇|(d) = √( λ0 / (dᵀ Cᵀ Qy⁻¹ Qê Qy⁻¹ C d) ),  |d| = 1     (3.65)   MDB along a direction (ellipsoid of MDBs)
+
+with `Qê = Qv` and σ0 = 1 as everywhere on the measured path. `λ0(q, α, γ)` is **solved numerically** from the
+non-central χ² distribution (`ctrlnet.joint_test.joint_noncentrality`), not looked up. α and the power are the
+reliability settings of the measured path (default α = 0.001, power 0.80, changeable as above); `α` is the level of
+the χ² test itself. Reported per baseline: `q` (reduced to `q_eff` when a direction has no redundancy — then the MDB
+along it is infinite, `undetectable`), the critical value `χ²_α(q)`, `λ0`, `T_q` with p-value and flag, the MDB
+along the strongest / weakest direction (the eigen-directions of `M = Cᵀ Qy⁻¹ Qê Qy⁻¹ C`, with the weakest unit
+vector) and along each axis, and `alpha_q_equal_lambda`: Baarda's (1968) level at which the q-dimensional test has
+the *same* bound λ0 as the one-dimensional α0 test (Baarda 1968; same rule as Teunissen 3.62 for the overall model test; for α0 = 0.001, γ = 0.8, q = 3 about 0.0055; 0.0057 for the nomogram's rounded
+λ0 = 17.0). The status column (ok / removed / flagged) and data snooping still use the component w-tests; the joint
+flag is reported separately (`joint_flagged`), it does not remove observations.
+
+Checks (`scripts/validate_gnss_baseline_q.py`, `ctrlnet.joint_validation`, `tests/test_joint_baseline_test.py`):
+numeric λ0 against Ferguson (1996, Table 3: 7.849 / 9.635 / 10.903 / 11.935 for q = 1…4 at α = 0.05, power 0.80),
+Teunissen's 17.075 and Baarda's nomogram extracts (Ogundare 2019, App. A, Table A.2); Monte-Carlo on random synthetic
+3-D networks (false-alarm rate = α, detection rate of an injected whole-baseline error of size k·MDB(d) = theoretical
+power, 0.80 at k = 1).
 
 **Design-stage default is deliberately different.** Pre-analysis (including report §7 and the
 combined design) keeps `α = 0.05`, `power = 0.80`, `λ0 = 7.849` (`δ0 = √7.849 ≈ 2.8016`), which

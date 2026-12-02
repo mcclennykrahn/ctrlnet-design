@@ -807,7 +807,7 @@ def adjust_gnss3d_measured(
     names = [f"{c}_{n}" for n in unknown for c in "XYZ"]
     Qobs = np.linalg.inv(sol["P"]) if sol["P"].size else sol["P"]
     rel = reliability_of_system(sol["A"], Qobs, sol["Q"], labels=labels, kinds=kinds, param_names=names,
-                                alpha=ra, power=rp)
+                                alpha=ra, power=rp, residuals=sol["v"])
     merge_reliability(obs_out, rel)
     out = _finite_or_none({
         "mode": "measured", "network_type": "gnss3d", "engine": "ctrlnet.measured_networks linear LS (full baseline covariance)",

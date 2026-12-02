@@ -962,6 +962,21 @@ def get_scenario(path: Path | str, scenario_id: str) -> Dict[str, Any]:
         conn.close()
 
 
+def scenario_has_kind(path: Path | str, scenario_id: Optional[str], kind: str) -> bool:
+    """Read-only: does the scenario (default: the project's first) hold an enabled observation of ``kind``?
+
+    Used to extend a result-cache key only for scenarios whose result format gained a field for that kind,
+    so every other cached result (and the committed demo sample) keeps its key.
+    """
+    conn = connect(path)
+    try:
+        conn.execute("BEGIN")
+        sid = _resolve_scenario_id(conn, scenario_id, _resolve_project_id(conn, None) if scenario_id is None else None)
+        return any(_observation_kind(o) == kind and o.get("enabled", True) for o in _fetch_observations(conn, sid))
+    finally:
+        conn.close()
+
+
 def _normalize_observation_list(
     observations: Sequence[Mapping[str, Any]],
     scenario_id: str,

@@ -217,6 +217,11 @@ class ReliabilityResult:
         return self.by_label[label]
 
 
+JOINT_KINDS = ("gnss", "gnss3d")
+JOINT_REFERENCE = ("Teunissen, Network quality control, 2nd ed., TU Delft OPEN 2024, doi:10.59490/tb.100, "
+                   "eq. 3.51–3.53, 3.58–3.59, 3.65; Baarda 1968 (Publ. on Geodesy N.S. 2(5))")
+
+
 def _display_unit(kind: str) -> str:
     if kind in ("distance", "gnss", "gnss3d", "constraint", "leveling", "height", "trig_height"):
         return "mm"
@@ -486,6 +491,8 @@ def reliability_of_system(
     alpha: float = BAARDA_ALPHA0,
     power: float = BAARDA_POWER,
     lambda0_value: Optional[float] = None,
+    residuals: Optional[Sequence[float]] = None,
+    joint: bool = True,
 ) -> Dict[str, Any]:
     """r_i, internal reliability (MDB) and external reliability from A, Q, Qx (σ0 = 1).
 
@@ -500,6 +507,12 @@ def reliability_of_system(
 
     Default α/β are the Baarda 1968 pair (0.001 / 0.80). Pass α=0.05, power=0.80 to
     reproduce the design-stage λ0 = 7.849.
+
+    A GNSS baseline (``kind`` ``gnss`` / ``gnss3d``, two or three rows) additionally gets ``item["joint"]``: the
+    q-dimensional whole-baseline test and MDB of :mod:`ctrlnet.joint_test` (χ²(q, α) critical value, numerically
+    solved λ0(q, α, γ), MDB along the weakest/strongest direction and along each axis; the statistic ``T_q`` and the
+    flag when ``residuals`` (observed − adjusted, one per row of A) are given).  The component r_i / MDB above are
+    unchanged.  ``joint=False`` switches it off.
     """
     A = np.asarray(A, dtype=float)
     Q = np.asarray(Q, dtype=float)
@@ -593,12 +606,33 @@ def reliability_of_system(
             "external_max_norm_mm": None if best_dx is None else float(best_norm * 1000.0),
             "external_point": best_name,
         }
+        if joint and len(idx) > 1 and kind in JOINT_KINDS:
+            from .joint_test import joint_group_test
+
+            res_vec = None if residuals is None else np.asarray(residuals, dtype=float).reshape(-1)
+            if res_vec is not None and res_vec.size != n:
+                raise ValueError(f"残差长度应为 {n}，收到 {res_vec.size}")
+            item["joint"] = joint_group_test(P, Qv, idx, alpha=alpha, power=power, residuals=res_vec,
+                                             scale=scale, unit=unit, lambda0_equal=lam)
         rows_out.append(item)
     mdb_vals = [r["mdb"] for r in rows_out if r["mdb"] is not None]
     ext_vals = [r["external_max_norm_mm"] for r in rows_out if r["external_max_norm_mm"] is not None]
     r_vals = [r["r_i"] for r in rows_out if r["r_i"] is not None]
     real = [i for i in range(n) if owner[i] >= 0]
+    joint_items = [r for r in rows_out if r.get("joint") and r["joint"].get("critical_value") is not None]
+    joint_summary = None
+    if joint_items:
+        jm = [r["joint"]["mdb_max"] for r in joint_items if r["joint"].get("mdb_max") is not None]
+        joint_summary = {
+            "n_tested": len(joint_items), "alpha": alpha, "power": power,
+            "flagged": [r["id"] for r in joint_items if r["joint"].get("flagged")],
+            "has_statistic": any(r["joint"].get("statistic") is not None for r in joint_items),
+            "max_mdb": (max(jm) if jm else None), "max_mdb_unit": joint_items[0]["joint"].get("unit"),
+            "reference": JOINT_REFERENCE,
+        }
+    extra_joint = {"joint_summary": joint_summary} if joint_summary else {}
     return {
+        **extra_joint,
         "alpha": alpha, "power": power, "delta0": d0, "lambda0": lam,
         "convention": ("baarda-1968" if abs(alpha - BAARDA_ALPHA0) < 1e-15 and abs(power - BAARDA_POWER) < 1e-15
                        else "design-0.05" if abs(alpha - 0.05) < 1e-15 and abs(power - 0.80) < 1e-15
@@ -624,6 +658,11 @@ def merge_reliability(observations: Sequence[Mapping[str, Any]], block: Mapping[
         o["r_i"] = rec["r_i"]
         o["mdb"] = rec["mdb"]
         o["mdb_unit"] = rec["mdb_unit"]
+        if rec.get("joint"):
+            o["joint"] = rec["joint"]
+            if rec["joint"].get("statistic") is not None:
+                o["joint_statistic"] = rec["joint"]["statistic"]
+                o["joint_flagged"] = bool(rec["joint"].get("flagged"))
         if len(rec.get("r_components") or []) > 1:
             o["r_components"] = list(rec["r_components"])
             o["mdb_components"] = list(rec["mdb_components"])
@@ -669,6 +708,36 @@ def reliability_markdown(block: Mapping[str, Any], heading: str = "##") -> List[
             mtxt = "—" if o.get("mdb") is None else f"{f(o.get('mdb'), 2)} {unit}".strip()
         ext = f(o.get("external_max_norm_mm") if o.get("external_max_norm_mm") is not None else o.get("external_max_mm"), 2)
         lines.append(f"| {o.get('id')} | {o.get('kind') or ''} | {rtxt} | {mtxt} | {ext} | {o.get('external_point') or '—'} |")
+    lines += _joint_markdown(block, heading, f)
+    return lines
+
+
+def _joint_markdown(block: Mapping[str, Any], heading: str, f: Any) -> List[str]:
+    """Whole-baseline q-dimensional test table (only when the block carries ``joint`` results)."""
+    rows = [o for o in block.get("observations") or [] if (o.get("joint") or {}).get("critical_value") is not None]
+    if not rows:
+        return []
+    summ = block.get("joint_summary") or {}
+    a = block.get("alpha")
+    lines = ["", f"{heading}# 整条基线联合检验（q 维）", "",
+             f"- 备择假设为整条基线粗差 E{{y}}=Ax+C∇（q=基线分量数）；统计量 T_q=êᵀQy⁻¹C[CᵀQy⁻¹QêQy⁻¹C]⁻¹CᵀQy⁻¹ê ~ χ²(q,0)，"
+             f"取 α={f(a, 4)}、功效 {f(block.get('power'), 2)}，非中心参数 λ0(q,α,γ) 由非中心 χ² 数值求解；"
+             "MDB(d)=√(λ0/dᵀCᵀQy⁻¹QêQy⁻¹Cd)，d 为单位方向，列出最强/最弱方向（分量指标见上表，未改动）。",
+             f"- 来源：{summ.get('reference') or JOINT_REFERENCE}",
+             "",
+             "| 基线 | q | χ²临界值 | λ0 | 同 λ0 的 α_q | T_q | 判定 | MDB 最强方向 | MDB 最弱方向 |",
+             "|---|---:|---:|---:|---:|---:|---|---:|---:|"]
+    for o in rows:
+        j = o["joint"]
+        unit = j.get("unit") or ""
+        if j.get("statistic") is None:
+            verdict = "—"
+        else:
+            verdict = "超限" if j.get("flagged") else "通过"
+        weak = "∞" if j.get("mdb_max") is None else f"{f(j['mdb_max'], 2)} {unit}"
+        lines.append(f"| {o.get('id')} | {j.get('q_eff')} | {f(j.get('critical_value'), 3)} | {f(j.get('lambda0'), 3)} | "
+                     f"{f(j.get('alpha_q_equal_lambda'), 4)} | {f(j.get('statistic'), 3)} | {verdict} | "
+                     f"{f(j.get('mdb_min'), 2)} {unit} | {weak} |")
     return lines
 
 # 常用别名
