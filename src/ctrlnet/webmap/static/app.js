@@ -928,7 +928,9 @@
     const grade = document.getElementById("closure-grade");  // the report's closure section uses the closure panel's grade / a / b
     if (grade && grade.value !== "3") query += "&closure_grade=" + encodeURIComponent(grade.value);
     const terrain = document.getElementById("closure-terrain"), rule = document.getElementById("closure-gnss-rule");
+    const levStd = document.getElementById("closure-leveling-standard");
     if (terrain && terrain.value !== "plain") query += "&terrain=" + encodeURIComponent(terrain.value);
+    if (levStd && levStd.value && levStd.value !== "gb12898") query += "&leveling_standard=" + encodeURIComponent(levStd.value);
     if (rule && rule.value !== "gb18314") query += "&gnss_rule=" + encodeURIComponent(rule.value);
     const ga = document.getElementById("closure-gnss-a"), gb = document.getElementById("closure-gnss-b");
     if (ga && gb && (Number(ga.value) !== 10 || Number(gb.value) !== 5) && ga.value !== "" && gb.value !== "")
@@ -2198,6 +2200,7 @@
       let q = "/api/closures?scenario=" + encodeURIComponent(state.selectedScenario) +
         "&grade=" + encodeURIComponent(document.getElementById("closure-grade").value) +
         "&terrain=" + encodeURIComponent(document.getElementById("closure-terrain").value) +
+        "&leveling_standard=" + encodeURIComponent((document.getElementById("closure-leveling-standard") || {value: "gb12898"}).value) +
         "&gnss_rule=" + encodeURIComponent(document.getElementById("closure-gnss-rule").value) +
         "&gnss_a=" + encodeURIComponent(document.getElementById("closure-gnss-a").value || "10") +
         "&gnss_b=" + encodeURIComponent(document.getElementById("closure-gnss-b").value || "5") +
@@ -2216,7 +2219,7 @@
     const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
     const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
     const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
-    ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-gnss-rule",
+    ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-leveling-standard", "closure-gnss-rule",
      "closure-gnss-grade", "closure-edition", "closure-max-n",
      "closure-min-indep", "closure-min-ratio", "closure-min-sessions", "closure-min-hours"].forEach(id => {
       const el = document.getElementById(id);

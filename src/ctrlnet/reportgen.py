@@ -879,6 +879,7 @@ def _collect(
     try:
         closures = closures_from_payload(snap["payload"], grade=copts["grade"], a_mm=copts["a_mm"], b_ppm=copts["b_ppm"],
                                         gnss_rule=copts["gnss_rule"], terrain=copts["terrain"],
+                                        leveling_standard=copts.get("leveling_standard", "gb12898"),
                                         gnss_grade=copts.get("gnss_grade"), edition=copts.get("edition") or "2024",
                                         max_async_n=copts.get("max_async_n"),
                                         mean_length_km=copts.get("mean_length_km"),
@@ -1377,6 +1378,8 @@ def _closure_args(data: Mapping[str, Any]) -> str:
             out += f" --gnss-rule {o['gnss_rule']}"
         if "leveling" in nets and o.get("terrain", "plain") != "plain":
             out += f" --terrain {o['terrain']}"
+        if "leveling" in nets and o.get("leveling_standard", "gb12898") not in ("gb12898", "", None):
+            out += f" --leveling-standard {o['leveling_standard']}"
         if "gnss3d" in nets and o.get("gnss_grade"):
             out += f" --gnss-grade {o['gnss_grade']}"
         if "gnss3d" in nets and o.get("edition") and o.get("edition") != "2024":
@@ -1989,6 +1992,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="异步环限差：gb18314 = 3√n·σ（默认），gb50026 = 2√n·σ（工程测量规范）")
     parser.add_argument("--terrain", choices=("plain", "mountain"), default="plain",
                         help="水准地形：mountain 时三 / 四等环线与附合路线用山区限差 ±15√L / ±25√L（GB/T 12898 表 9）")
+    parser.add_argument("--leveling-standard", choices=("gb12898", "gb50026-2020"), default="gb12898",
+                        help="水准限差规范，默认 GB/T 12898；gb50026-2020 采用已核对的表 4.2.1 山地 4√n/6√n")
     parser.add_argument("--gnss-grade", default="", help="GNSS 级别 B/C/D/E（表 3 / 表 2），留空不按级别判定边数")
     parser.add_argument("--edition", choices=("2009", "2024"), default="2024", help="GB/T 18314 版本，默认 2024")
     parser.add_argument("--max-async-n", type=int, default=None, help="自定义边数上限")
@@ -1999,7 +2004,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from .closures import ClosureError, normalize_closure_options
     try:
         closure_options = normalize_closure_options({"grade": args.closure_grade, "a_mm": args.gnss_a, "b_ppm": args.gnss_b,
-                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain,
+                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain, "leveling_standard": args.leveling_standard,
                                                      "gnss_grade": args.gnss_grade or None, "edition": args.edition,
                                                      "max_async_n": args.max_async_n,
                                                      "mean_length_km": args.mean_length_km})

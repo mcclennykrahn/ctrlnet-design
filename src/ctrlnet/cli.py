@@ -368,11 +368,14 @@ def closures_main(argv=None):
     parser.add_argument("--gnss-a", type=float, default=10.0, help="GNSS 接收机标称固定误差 a（mm），默认 10")
     parser.add_argument("--gnss-b", type=float, default=5.0, help="GNSS 接收机标称比例误差 b（ppm），默认 5")
     parser.add_argument("--gnss-rule", choices=("gb18314", "gb50026"), default="gb18314",
-                        help="异步环限差：gb18314 = 3√n·σ（默认），gb50026 = 2√n·σ（工程测量规范 §3.2.11）")
+                        help="异步环限差：gb18314 = 3√n·σ（默认），gb50026 = 2√n·σ（GB 50026-2020 §3.2.12，与 2007 §3.2.11 系数相同）")
     parser.add_argument("--terrain", choices=("plain", "mountain"), default="plain",
                         help="水准地形：mountain = 三 / 四等环线与附合路线用山区限差 ±15√L / ±25√L（GB/T 12898 表 9）；"
                              "有 n_stations 时按测站数折算（每千米 --stations-per-km 站）")
     parser.add_argument("--stations-per-km", type=float, default=16.0, help="山区按测站数折算时每千米测站数，默认 16（GB 50026 条文说明）")
+    parser.add_argument("--leveling-standard", choices=("gb12898", "gb50026-2020"), default="gb12898",
+                        help="水准限差规范：gb12898（默认，GB/T 12898 山区 15√L/25√L，测站数用未取整 3.75√n/6.25√n）；"
+                             "gb50026-2020 采用已核对的表 4.2.1 山地 4√n/6√n，往返较差与环线同栏")
     parser.add_argument("--gnss-grade", default="", help="GNSS 级别 B/C/D/E（表 3 边数上限与表 2 平均边长），留空只统计不判定")
     parser.add_argument("--edition", choices=("2009", "2024"), default="2024",
                         help="GB/T 18314 版本（表 2 平均边长 C/E 级不同；表 3 边数上限相同）。默认 2024")
@@ -395,6 +398,7 @@ def closures_main(argv=None):
             result = closures_from_payload(snapshot(args.project, args.scenario)["payload"], grade=args.grade,
                                            a_mm=args.gnss_a, b_ppm=args.gnss_b, gnss_rule=args.gnss_rule,
                                            terrain=args.terrain, stations_per_km=args.stations_per_km,
+                                           leveling_standard=args.leveling_standard,
                                            gnss_grade=args.gnss_grade or None, edition=args.edition,
                                            max_async_n=args.max_async_n, mean_length_km=args.mean_length_km,
                                            infer_session=not args.no_infer_session,
@@ -405,7 +409,8 @@ def closures_main(argv=None):
             kind = str(data.get("type") or data.get("network_type") or "").lower()
             if kind in ("leveling", "levelling", "level"):
                 net = leveling_closures(data.get("points") or [], data.get("observations") or [], grade=args.grade,
-                                        terrain=args.terrain, stations_per_km=args.stations_per_km)
+                                        terrain=args.terrain, stations_per_km=args.stations_per_km,
+                                        leveling_standard=args.leveling_standard)
             elif kind in ("gnss3d", "gnss", "gps"):
                 net = gnss_closures(data.get("points") or [], data.get("baselines") or data.get("observations") or [],
                                     a_mm=args.gnss_a, b_ppm=args.gnss_b, rule=args.gnss_rule,

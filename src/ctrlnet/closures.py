@@ -64,6 +64,8 @@ LEVELING_GRADES = {"2": 4.0, "3": 12.0, "4": 20.0}  # k [mm/√km], 二 / 三 / 
 LEVELING_MW_LIMIT = {"2": 2.0, "3": 6.0, "4": 10.0}  # per-km total standard deviation M_W [mm]
 GRADE_NAMES = {"2": "二等", "3": "三等", "4": "四等"}
 LEVELING_MOUNTAIN_K = {"3": 15.0, "4": 25.0}  # 附合路线 / 环线闭合差 山区 k [mm/√km], GB/T 12898-2009 表 9
+# GB 50026-2020 表 4.2.1 另有五等 30√L / M_W=15，山地栏为取整后的 4√n / 6√n。默认仍用上面这组，
+# 产品模式可选 leveling_standard="gb50026-2020"（见 gb50026_limits）。
 GNSS_ASYNC_K = {"gb18314": 3.0, "gb50026": 2.0}  # asynchronous loop W_X,Y,Z ≤ k√n·σ, W_S ≤ k√(3n)·σ
 STATIONS_PER_KM = 16.0  # GB 50026 条文说明 4.2.1 (4): "通常每千米按 16 站计算"
 # GB/T 18314 表 3：最简异步环（2024 条文作“异步环”）边数上限。2009 与 2024 数字相同。
@@ -113,14 +115,24 @@ def _f(row: Mapping[str, Any], *keys: str) -> Optional[float]:
     return None
 
 
-def leveling_k(grade: Any) -> Tuple[float, str, Optional[str]]:
-    """'2' / '3' / '4' (also 二等…, 'second'…) or a number k [mm/√km] → (k, label, grade key)."""
+def leveling_k(grade: Any, *, allow_fifth: bool = False) -> Tuple[float, str, Optional[str]]:
+    """'2' / '3' / '4' (also 二等…, 'second'…) or a number k [mm/√km] → (k, label, grade key).
+
+    五等（30√L）只在 ``allow_fifth=True``（GB 50026-2020 表 4.2.1）时按等级识别；默认路径里 ``5`` 仍是自定义系数 k=5，以免改变旧调用。
+    """
     text = str(grade if grade is not None else "3").strip().lower()
     aliases = {"二等": "2", "二": "2", "second": "2", "三等": "3", "三": "3", "third": "3",
                "四等": "4", "四": "4", "fourth": "4"}
+    if allow_fifth:
+        aliases.update({"五等": "5", "五": "5", "fifth": "5"})
     text = aliases.get(text, text)
-    if text in LEVELING_GRADES:
-        return LEVELING_GRADES[text], f"{GRADE_NAMES[text]} ±{LEVELING_GRADES[text]:g}√L mm", text
+    grades = dict(LEVELING_GRADES)
+    names = dict(GRADE_NAMES)
+    if allow_fifth:
+        grades["5"] = 30.0
+        names["5"] = "五等"
+    if text in grades:
+        return grades[text], f"{names[text]} ±{grades[text]:g}√L mm", text
     try:
         k = float(text.replace("mm", "").strip())
     except ValueError as exc:
@@ -295,24 +307,50 @@ def _route_text(loop) -> str:
 
 def leveling_closures(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
                       grade: Any = "3", terrain: str = "plain",
-                      stations_per_km: float = STATIONS_PER_KM) -> Dict[str, Any]:
+                      stations_per_km: float = STATIONS_PER_KM,
+                      leveling_standard: str = "gb12898") -> Dict[str, Any]:
     """Loop / route / 往返 misclosures of a levelling network against k·√L (see module docstring).
 
-    ``terrain="mountain"``: 三 / 四等 loops and routes use ±15√L / ±25√L (GB/T 12898-2009 表 9), or, when every
-    segment of the loop has ``n_stations``, ±(k/√s)·√n with s = ``stations_per_km``."""
-    k, label, gkey = leveling_k(grade)
+    ``terrain="mountain"`` 且默认 ``leveling_standard="gb12898"``：三 / 四等环线与附合用 ±15√L / ±25√L
+    （GB/T 12898-2009 表 9），有测站数时按 ±(k/√s)·√n（s 默认 16，即 3.75√n / 6.25√n）；往返测仍按平原系数。
+
+    ``leveling_standard="gb50026-2020"``：改用已核对的 GB 50026-2020 表 4.2.1——山地栏为取整后的
+    ±4√n / ±6√n（有测站数时），无测站数时退回条文说明的 ±15√L / ±25√L；往返较差与环线/附合同栏；
+    并承认五等 30√L。默认路径与论文模式不要传这个参数。
+    """
+    from .gb50026_limits import (
+        LEVELING_MOUNTAIN_L_K,
+        LEVELING_MOUNTAIN_N_K,
+        LEVELING_MW_LIMIT as MW_2020,
+        LEVELING_STANDARD_GB50026,
+        normalize_leveling_standard,
+    )
+    try:
+        standard = normalize_leveling_standard(leveling_standard)
+    except ValueError as exc:
+        raise ClosureError(str(exc)) from exc
+    use_2020 = standard == LEVELING_STANDARD_GB50026
+    k, label, gkey = leveling_k(grade, allow_fifth=use_2020)
     terrain = str(terrain or "plain").strip().lower()
     if terrain not in ("plain", "mountain"):
         raise ClosureError("terrain 须为 plain 或 mountain")
     if not (0 < float(stations_per_km) <= 100):
         raise ClosureError("每千米测站数应在 (0, 100]")
     k_loop, terrain_note = k, None
+    mountain_n_k = None  # GB 50026-2020 山地栏取整系数（4 或 6）；默认路径不用
     if terrain == "mountain":
-        if gkey in LEVELING_MOUNTAIN_K:
+        if use_2020 and gkey in LEVELING_MOUNTAIN_N_K:
+            k_loop = LEVELING_MOUNTAIN_L_K[gkey]
+            mountain_n_k = LEVELING_MOUNTAIN_N_K[gkey]
+            names = dict(GRADE_NAMES, **{"5": "五等"})
+            label = (f"{names[gkey]} 山区（GB 50026-2020 表 4.2.1）±{mountain_n_k:g}√n mm"
+                     f"（无测站数时 ±{k_loop:g}√L；往返较差同栏）")
+        elif gkey in LEVELING_MOUNTAIN_K:
             k_loop = LEVELING_MOUNTAIN_K[gkey]
             label = f"{GRADE_NAMES[gkey]} 山区 环线 / 附合 ±{k_loop:g}√L mm（往返 ±{k:g}√L）"
         else:
-            terrain_note = ("二等（GB/T 12897）没有山区限差，仍按 ±4√L" if gkey == "2"
+            terrain_note = ("二等（GB/T 12897 / GB 50026-2020 表 4.2.1）没有山区限差，仍按 ±4√L" if gkey == "2"
+                            else "五等（GB 50026-2020 表 4.2.1）没有山区限差，仍按 ±30√L" if gkey == "5"
                             else "自定义系数 k 不区分山区，仍按 ±k√L")
     names = [str(p.get("name") or p.get("id") or "") for p in points]
     from .measured_networks import _truthy  # same 'fixed' parsing as the levelling adjustment
@@ -345,8 +383,11 @@ def leveling_closures(points: Sequence[Mapping[str, Any]], observations: Sequenc
         st = [stations.get(i) for i, _s in lp["obs"]]
         n_st = sum(st) if st and all(st) else None
         basis, lim = "L", (k_loop * sqrt(L) if L else None)
-        if terrain == "mountain" and gkey in LEVELING_MOUNTAIN_K and n_st:
-            basis, lim = "n", k_loop / sqrt(stations_per_km) * sqrt(n_st)
+        if terrain == "mountain" and n_st:
+            if mountain_n_k is not None:
+                basis, lim = "n", mountain_n_k * sqrt(n_st)  # 表 4.2.1 取整栏，不用 15/√16
+            elif gkey in LEVELING_MOUNTAIN_K:
+                basis, lim = "n", k_loop / sqrt(stations_per_km) * sqrt(n_st)
         out_loops.append({"kind": lp["kind"], "route": _route_text(lp), "known": lp["known"],
                           "observations": [i if s > 0 else f"−{i}" for i, s in lp["obs"]], "n": len(lp["obs"]),
                           "length_km": L, "stations": n_st, "limit_basis": basis, "w_mm": w_mm, "limit_mm": lim,
@@ -357,19 +398,31 @@ def leveling_closures(points: Sequence[Mapping[str, Any]], observations: Sequenc
         w_mm = float(rp["w"][0]) * 1000.0
         ls = [x for x in rp["lengths"] if x]
         L = sum(ls) / len(ls) if len(ls) == 2 else None
-        lim = k * sqrt(L) if L else None
+        # 默认：往返测即使在山区也用平原 k（GB/T 12898 表 9）。2020 表 4.2.1 把往返较差与环线放在同一栏。
+        if use_2020 and terrain == "mountain" and mountain_n_k is not None:
+            st_rep = [stations.get(i) for i in rp["ids"]]
+            # 往返是同一测段的两个方向，n 取两侧站数的平均（通常相同），不是相加。
+            n_rep = (sum(st_rep) / len(st_rep)) if st_rep and all(st_rep) else None
+            lim = mountain_n_k * sqrt(n_rep) if n_rep else (k_loop * sqrt(L) if L else None)
+            basis_rep = "n" if n_rep else "L"
+        else:
+            lim = k * sqrt(L) if L else None
+            basis_rep = "L"
         out_rep.append({"ids": rp["ids"], "from": rp["from"], "to": rp["to"], "opposite": rp["opposite"],
-                        "length_km": L, "w_mm": w_mm, "limit_mm": lim,
+                        "length_km": L, "w_mm": w_mm, "limit_mm": lim, "limit_basis": basis_rep,
                         "ok": None if lim is None else abs(w_mm) <= lim + 1e-9})
     pure = [lp for lp in out_loops if lp["kind"] == "loop" and lp["length_km"]]
     mw = sqrt(sum(lp["w_mm"] ** 2 / lp["length_km"] for lp in pure) / len(pure)) if pure else None
+    mw_limit = (MW_2020 if use_2020 else LEVELING_MW_LIMIT).get(gkey or "")
     return _summary({"network": "leveling", "grade": gkey, "k_mm_per_sqrt_km": k, "rule": label,
                      "terrain": terrain, "terrain_note": terrain_note,
+                     "leveling_standard": standard,
                      "k_loop_mm_per_sqrt_km": k_loop, "stations_per_km": float(stations_per_km),
+                     "mountain_n_k": mountain_n_k,
                      "n_station_limits": sum(1 for x in out_loops if x["limit_basis"] == "n"),
                      "loops": out_loops, "repeats": out_rep,
-                     "mw_mm": mw, "mw_loops": len(pure), "mw_limit_mm": LEVELING_MW_LIMIT.get(gkey or ""),
-                     "mw_applicable": len(pure) > 20})
+                     "mw_mm": mw, "mw_loops": len(pure), "mw_limit_mm": mw_limit,
+                     "mw_applicable": (len(pure) >= 1) if use_2020 else (len(pure) > 20)})
 
 
 
@@ -919,7 +972,7 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
                         "limit_mm": 2 * sqrt(2) * sigma, "ok": ds_mm <= 2 * sqrt(2) * sigma + 1e-9})
     kk = f"{k_async:g}"
     rule_text = (f"σ = √({a_mm:g}² + ({b_ppm:g}·{mean_km:.3f})²) = {sigma:.2f} mm；异步环 / 附合路线 W_X,Y,Z ≤ {kk}√n·σ，"
-                 f"W_S ≤ {kk}√(3n)·σ" + ("（GB 50026-2007 §3.2.11）" if rule == "gb50026" else "")
+                 f"W_S ≤ {kk}√(3n)·σ" + ("（GB 50026-2020 §3.2.12，与 2007 §3.2.11 系数相同）" if rule == "gb50026" else "")
                  + ("；同步环 W_X,Y,Z ≤ √n/5·σ，W_S ≤ √(3n)/5·σ（三边环 √3/5·σ、3/5·σ，附录 F）" if sync_loops else "")
                  + "；重复基线 d_s ≤ 2√2·σ")
     n_sess = len({o["session"] for o in labelled})
@@ -972,7 +1025,12 @@ def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Di
     """{grade, a_mm, b_ppm} with defaults (三等, 10 mm + 5 ppm), validated; grade kept as given ('2' or k)."""
     o = dict(options or {})
     grade = str(o.get("grade") if o.get("grade") not in (None, "") else "3").strip()
-    k, _label, gkey = leveling_k(grade)
+    from .gb50026_limits import normalize_leveling_standard
+    try:
+        leveling_standard = normalize_leveling_standard(o.get("leveling_standard"))
+    except ValueError as exc:
+        raise ClosureError(str(exc)) from exc
+    k, _label, gkey = leveling_k(grade, allow_fifth=leveling_standard == "gb50026-2020")
     a, b = float(o.get("a_mm", 10.0) if o.get("a_mm") is not None else 10.0), float(o.get("b_ppm", 5.0) if o.get("b_ppm") is not None else 5.0)
     if not (0 <= a <= 1000 and 0 <= b <= 1000) or (a == 0 and b == 0):
         raise ClosureError("GNSS 标称精度 a、b 应在 [0, 1000]，且不能同时为 0")
@@ -1034,6 +1092,7 @@ def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Di
         return x
 
     return {"grade": gkey or f"{k:g}", "a_mm": a, "b_ppm": b, "gnss_rule": rule, "terrain": terrain,
+            "leveling_standard": leveling_standard,
             "gnss_grade": gnss_grade, "edition": edition, "max_async_n": max_async_n,
             "mean_length_km": mean_lim, "infer_session": infer_session,
             "min_indep_per_point": _opt_int("min_indep_per_point", 1, 20, "每点独立基线下限"),
@@ -1050,7 +1109,8 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
                           mean_length_km: Optional[float] = None, infer_session: bool = True,
                           min_indep_per_point: Optional[int] = None, min_indep_ratio: Optional[float] = None,
                           min_sessions: Optional[float] = None, min_session_hours: Optional[float] = None,
-                          reoccupy_frac: Optional[float] = None) -> Dict[str, Any]:
+                          reoccupy_frac: Optional[float] = None,
+                          leveling_standard: str = "gb12898") -> Dict[str, Any]:
     """Closure checks of a project snapshot payload (levelling rows + heights, GNSS 3-D rows + ecef)."""
     from .store import _observation_kind
     rows = [r for r in payload.get("observations") or [] if r.get("enabled", True)]
@@ -1059,7 +1119,8 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
     if lev:
         pts = [{"name": h["id"], "H": h.get("H"), "fixed": h.get("fixed", False)} for h in payload.get("heights") or []]
         out["networks"].append(leveling_closures(pts, lev, grade=grade, terrain=terrain,
-                                                   stations_per_km=stations_per_km))
+                                                   stations_per_km=stations_per_km,
+                                                   leveling_standard=leveling_standard))
     gn = [r for r in rows if _observation_kind(r) == "gnss3d"]
     if gn:
         pts = [dict(p, name=p["id"]) for p in payload.get("ecef") or []]
@@ -1101,10 +1162,16 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
                 if net.get("terrain_note"):
                     lines += ["", net["terrain_note"] + "。"]
                 else:
-                    lines += ["", f"山区限差（GB/T 12898-2009 表 9）：附合路线 / 环线 ±{net['k_loop_mm_per_sqrt_km']:g}√L mm；往返测仍按平原系数。"
-                              + (f"其中 {net['n_station_limits']} 项按测站数计：±{net['k_loop_mm_per_sqrt_km']:g}/√{net['stations_per_km']:g}·√n"
-                                 f" = ±{net['k_loop_mm_per_sqrt_km'] / net['stations_per_km'] ** 0.5:.2f}√n mm（每千米 {net['stations_per_km']:g} 站，"
-                                 "GB 50026 条文说明 4.2.1）。" if net.get("n_station_limits") else "各环 / 路线缺少 n_stations，按 L 计。")]
+                    if net.get("leveling_standard") == "gb50026-2020" and net.get("mountain_n_k"):
+                        lines += ["", (f"山区限差（GB 50026-2020 表 4.2.1）：往返较差、附合或环线 ±{net['mountain_n_k']:g}√n mm；"
+                                       f"无测站数时按条文说明 4.2.1(4) 用 ±{net['k_loop_mm_per_sqrt_km']:g}√L mm。"
+                                       + (f"其中 {net['n_station_limits']} 项按测站数计。" if net.get("n_station_limits")
+                                          else "各环 / 路线缺少 n_stations，按 L 计。"))]
+                    else:
+                        lines += ["", f"山区限差（GB/T 12898-2009 表 9）：附合路线 / 环线 ±{net['k_loop_mm_per_sqrt_km']:g}√L mm；往返测仍按平原系数。"
+                                  + (f"其中 {net['n_station_limits']} 项按测站数计：±{net['k_loop_mm_per_sqrt_km']:g}/√{net['stations_per_km']:g}·√n"
+                                     f" = ±{net['k_loop_mm_per_sqrt_km'] / net['stations_per_km'] ** 0.5:.2f}√n mm（每千米 {net['stations_per_km']:g} 站，"
+                                     "GB 50026 条文说明 4.2.1）。" if net.get("n_station_limits") else "各环 / 路线缺少 n_stations，按 L 计。")]
             if net.get("mw_mm") is not None:
                 lim = net.get("mw_limit_mm")
                 lines += ["", f"每千米全中误差 M_W = √([WW/F]/N) = {net['mw_mm']:.2f} mm（N = {net['mw_loops']} 个环"
