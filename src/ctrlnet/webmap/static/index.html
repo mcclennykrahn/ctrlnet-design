@@ -114,6 +114,7 @@
       <p class="measured-hint">用方案中存储的观测值做最小二乘平差、χ² 整体检验与数据探测。</p>
       <div class="measured-controls">
         <label>检验 <select id="measured-test"><option value="w">Baarda w</option><option value="tau">Pope τ</option></select></label>
+        <label title="每个分网的数据探测剔除上限；留空采用引擎默认。0 只标记，不自动剔除。稳健估计仍可独立降权或淘汰观测。">探测剔除上限 <input id="measured-max-remove" type="number" min="0" step="1" placeholder="自动" style="width:5em"></label>
         <label>稳健 <select id="measured-robust"><option value="none">无</option><option value="igg3">IGG-III</option><option value="huber">Huber</option></select></label>
         <label>模型 <select id="measured-model" title="分网：平面/水准/GNSS 各自平差；联合：同一组 E/N/h 未知数（需 UTM 或 CGCS2000 3° 带 CRS）"><option value="separate">分网</option><option value="hybrid">联合（平面+水准+GNSS）</option></select></label>
         <label>高程异常 <select id="measured-zeta" title="联合平差 H = h − ζ"><option value="none">ζ=0</option><option value="given">点给定 zeta_m</option><option value="constant">常数（估计）</option><option value="plane">平面（估计）</option><option value="grid">格网模型</option><option value="grid_offset">格网 + 常数（估计）</option></select></label>

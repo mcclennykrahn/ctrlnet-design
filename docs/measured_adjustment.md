@@ -51,7 +51,7 @@ network (and each snooping pass when VCE is enabled). Omit the option for the ex
 engine default. Robust IRLS, if explicitly requested, can still downweight/reject observations
 independently of this snooping cap. The option requires `--measured`; project API
 `run_measured_adjustment(..., max_remove=0)` provides the same behavior and caches each
-explicit limit separately. The web panel retains its existing automatic behavior.
+explicit limit separately. The dashboard and measured HTTP API expose the same optional limit (see below).
 
 
 
@@ -213,3 +213,17 @@ fallback if the TOC is not updated). The heading “目录” is outline level 9
 a TOC entry. LibreOffice headless conversion to PDF resolves the `PAGEREF` page numbers
 (`tests/test_docx_report.py`); Word may still prompt once to update fields. Page numbers were
 previously only in the footer, not in the contents list.
+
+### Dashboard snooping removal limit
+
+The dashboard's **探测剔除上限** and `/api/adjust/measured?max_remove=N`
+use the same nonnegative integer limit as `ctrlnet adjust --measured --max-remove N`.
+Leave the field empty (omit the query parameter) for engine defaults. `0` retains
+all observations during data snooping and flags suspect observations; it does not
+make a failed global test pass. A warning appears when snooping stops at the limit or a solvability safeguard.
+The limit applies per network in separate mode and to the combined network in hybrid
+mode (per snooping pass when VCE is enabled). Optional robust estimation can still independently downweight/reject observations;
+select **稳健：无** to inspect the ordinary least-squares solution without robust weighting.
+The measured panel's Markdown, coordinate CSV, residual CSV, ellipse CSV, GeoJSON and
+DXF links carry the selected limit. The separate design report downloads (`/api/report`)
+do not yet accept this setting; use the measured panel's Markdown for this workflow.

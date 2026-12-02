@@ -288,3 +288,34 @@ def test_cli_removal_limit_with_custom_reliability_cache(tmp_path, capsys):
     assert run_measured_adjustment(path, max_remove=0, reliability_alpha=0.01,
                                    reliability_power=0.90) == combined
     assert run_measured_adjustment(path) == default
+
+
+def test_api_removal_limit_and_exports(tmp_path):
+    """A synthetic blunder remains flagged at zero; exports use the same solution."""
+    from ctrlnet.webmap.app import create_app
+    path = _simulated_project(tmp_path / 'api-limit.sqlite')
+    with TestClient(create_app(path, thesis_db=tmp_path / 't.sqlite')) as client:
+        retained = client.get('/api/adjust/measured', params={'max_remove': 0})
+        assert retained.status_code == 200
+        body = retained.json()
+        assert body['snooping']['removed'] == []
+        assert body['snooping']['stopped_by_limit']
+        assert body['n_active'] == body['n_observations']
+        assert any(o['status'] == 'flagged' for o in body['observations'])
+        assert not body['global_test']['passed']
+        for limit in (None, 1):
+            params = {} if limit is None else {'max_remove': limit}
+            assert client.get('/api/adjust/measured', params=params).json()['snooping']['removed'] == ['d3']
+        again = client.get('/api/adjust/measured', params={'max_remove': 0}).json()
+        assert again == body  # automatic run must not contaminate this cached result
+        export = client.get('/api/adjust/measured', params={'max_remove': 0, 'format': 'obs-csv'})
+        assert export.status_code == 200
+        import csv
+        import io
+        rows = list(csv.DictReader(io.StringIO(export.text.lstrip('\ufeff'))))
+        assert any(r.get('status') == 'flagged' for r in rows)
+        assert not any(r.get('status') == 'removed' for r in rows)
+        md = client.get('/api/adjust/measured', params={'max_remove': 0, 'format': 'md'})
+        assert md.status_code == 200 and 'd3' in md.text
+        for invalid in ('-1', '0.5', 'true', 'NaN'):
+            assert client.get('/api/adjust/measured', params={'max_remove': invalid}).status_code == 422

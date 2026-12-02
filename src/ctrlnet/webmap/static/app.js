@@ -1457,6 +1457,8 @@
     function query(extra) {
       return "/api/adjust/measured?scenario=" + encodeURIComponent(state.selectedScenario) +
         "&test=" + encodeURIComponent(document.getElementById("measured-test").value) +
+        (document.getElementById("measured-max-remove").value.trim() !== ""
+          ? "&max_remove=" + encodeURIComponent(document.getElementById("measured-max-remove").value.trim()) : "") +
         "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) + robustParams() + vceQuery() +
         "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
         "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
@@ -1787,6 +1789,7 @@
       row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
       row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
       row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
+      if (sn.stopped_by_limit) row(dl, "探测停止", "仍有疑似粗差；探测因剔除上限或可解性保护停止，请检查标记观测。", "fail");
       if (data.robust) row(dl, "稳健 " + data.robust.method, "淘汰 " + ((data.robust.rejected || []).join(", ") || "无") + "；降权 " + ((data.robust.downweighted || []).join(", ") || "无") + "（明细见下方）");
       if (data.vce) row(dl, "方差分量 " + (data.vce.method === "helmert" ? "Helmert" : "Förstner"),
         (data.vce.groups || []).map(g => g.label.split("（")[0] + " f=" + fmt(g.factor, 3)).join("；") + "（明细见下方）", data.vce.converged ? "pass" : "fail");
@@ -1860,6 +1863,7 @@
           if (g0) row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
           if (g) row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
           row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
+          if (sn.stopped_by_limit) row(dl, "探测停止", "仍有疑似粗差；探测因剔除上限或可解性保护停止，请检查标记观测。", "fail");
           if (d.robust) row(dl, "稳健 " + d.robust.method, "淘汰 " + ((d.robust.rejected || d.robust.outliers || []).join(", ") || "无") + "；降权 " + ((d.robust.downweighted || d.robust.suspected || []).join(", ") || "无") + "（明细见下方）");
           if (type === "leveling") {
             const free = (d.points || []).filter(pt => !pt.fixed);

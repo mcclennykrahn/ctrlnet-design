@@ -613,6 +613,7 @@ def create_app(
         robust_c: Optional[float] = Query(None, gt=0.0, le=20.0, description="Huber c（默认 1.345）"),
         robust_scale: Optional[str] = Query(None, pattern="^(prior|mad)$", description="稳健尺度：prior | mad"),
         robust_engine: Optional[str] = Query(None, pattern="^(irls|legacy)$", description="平面网稳健引擎：irls（默认）或 legacy"),
+        max_remove: Optional[int] = Query(None, ge=0, description="每个分网的数据探测剔除上限；0 只标记不自动剔除；省略用引擎默认。稳健估计独立降权/淘汰。"),
         alpha: float = Query(0.001, gt=0.0, lt=0.5, description="数据探测显著性"),
         reliability_alpha: Optional[float] = Query(None, description="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）"),
         reliability_power: Optional[float] = Query(None, description="实测可靠性检验功效（默认 0.80，Baarda 1968）"),
@@ -643,7 +644,7 @@ def create_app(
                                     ("scale", robust_scale), ("engine", robust_engine)) if v is not None}
             qs = [x.strip() for x in (quasi_stable or "").split(",") if x.strip()] or None
             result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust,
-                                             model=model, zeta=zeta, robust_params=rp or None,
+                                             model=model, zeta=zeta, robust_params=rp or None, max_remove=max_remove,
                                              leveling_datum=leveling_datum, quasi_stable=qs,
                                              vce=vce, vce_params=_vce_params(vce_reference, vce_min_redundancy),
                                              reliability_alpha=reliability_alpha, reliability_power=reliability_power)
