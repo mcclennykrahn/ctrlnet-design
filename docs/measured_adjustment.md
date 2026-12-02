@@ -80,7 +80,7 @@ adjusts with residuals ≈ 0; the UI and report say so.
 
 ## In the design report
 
-`python -m ctrlnet.report` / `ctrlnet report` (Markdown, HTML, DOCX via pandoc) and the dashboard
+`python -m ctrlnet.report` / `ctrlnet report` (Markdown, HTML, DOCX via python-docx, optional PDF) and the dashboard
 report downloads include **§12 实测平差与粗差探测** when every enabled observation of the scenario has
 a field value: statistics (σ̂0, variance factor, χ² before/after, snooping test, critical value,
 removed observations), adjusted coordinates with shifts and a posteriori σ, the residual table

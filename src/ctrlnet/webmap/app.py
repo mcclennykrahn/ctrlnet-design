@@ -1011,7 +1011,7 @@ def create_app(
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
-    @app.get("/api/report.docx", summary="下载 DOCX 设计报告（需要 pandoc）")
+    @app.get("/api/report.docx", summary="下载 DOCX 设计报告（python-docx，不依赖 pandoc）")
     def report_docx(scenario: Optional[str] = Query(None)) -> Response:
         sid = _scenario_or_404(scenario)
         try:

@@ -11,7 +11,7 @@
 - 网图、可靠性图、方案对比图和通视净空图。
 
 HTML 中的 PNG 以 base64 内嵌，单文件即可离线打开；Markdown 使用
-``assets/`` 相对路径，便于 pandoc 生成 DOCX。
+``assets/`` 相对路径，DOCX（python-docx）和 HTML 都从这里取图。
 """
 
 from __future__ import annotations
@@ -22,8 +22,6 @@ import json
 import math
 import os
 import re
-import shutil
-import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1770,7 +1768,7 @@ def write_report(
     measured_tolerance: Optional[str] = None,
     closure_options: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """写出 ``design_report.md``/``.html``，并尝试用 pandoc 生成 ``.docx``；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
+    """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
         project_path,
         scenario=scenario,
@@ -1797,29 +1795,9 @@ def write_report(
         try:
             if docx_path.exists():
                 docx_path.unlink()
-            if shutil.which("pandoc"):
-                completed = subprocess.run(
-                    [
-                        "pandoc",
-                        str(md_path),
-                        "--from=gfm",
-                        "--to=docx",
-                        "-o",
-                        str(docx_path),
-                        f"--resource-path={out}",
-                    ],
-                    cwd=str(out),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=180,
-                )
-                if completed.returncode == 0 and docx_path.exists() and docx_path.stat().st_size > 0:
-                    data["docx_path"] = docx_path
-                else:
-                    data["docx_error"] = completed.stderr.decode("utf-8", "replace")[-800:]
-            else:
-                data["docx_error"] = "未找到 pandoc，已跳过 DOCX"
-        except Exception as exc:  # pragma: no cover - 环境相关
+            from .docxreport import write_docx
+            data["docx_path"] = write_docx(data, docx_path)
+        except Exception as exc:
             data["docx_error"] = str(exc)
     data["pdf_path"] = None
     if pdf:
@@ -1877,7 +1855,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--title", default=None, help="报告标题")
     parser.add_argument("--confidence", type=_confidence_arg, default=0.95,
                         help="设计精度与误差椭圆（设计先验 / 实测）的置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95")
-    parser.add_argument("--no-docx", action="store_true", help="不调用 pandoc 生成 DOCX")
+    parser.add_argument("--no-docx", action="store_true", help="不生成 DOCX")
     parser.add_argument("--pdf", action="store_true", help="同时生成 PDF（封面、目录、页码；需要 Chrome/Chromium）")
     parser.add_argument("--basename", default="design_report", help="输出文件基名")
     parser.add_argument("--measured", choices=("auto", "on", "off"), default="auto",

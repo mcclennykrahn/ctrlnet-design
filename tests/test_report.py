@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import pytest
@@ -197,17 +196,20 @@ def test_report_cli(db_path: Path, tmp_path: Path):
     assert (out / "design_report.html").exists()
 
 
-def test_docx_optional(db_path: Path, tmp_path: Path):
+def test_docx_is_written_with_python_docx(db_path: Path, tmp_path: Path):
+    from ctrlnet.docxreport import document_text, heading_texts, image_count
     out = tmp_path / "docx-out"
-    data = write_report(db_path, out, scenario="base", docx=True)
-    if shutil.which("pandoc"):
-        assert data["docx_path"] is not None
-        docx = Path(data["docx_path"])
-        assert docx.exists() and docx.stat().st_size > 0
-        assert docx.read_bytes().startswith(b"PK")
-    else:  # pragma: no cover - 本机通常有 pandoc
-        assert data["docx_path"] is None
-        assert "pandoc" in data.get("docx_error", "")
+    data = write_report(db_path, out, scenario="added", docx=True)
+    docx = Path(data["docx_path"])
+    assert data.get("docx_error") is None and docx.exists() and docx.read_bytes().startswith(b"PK")
+    heads = heading_texts(docx)
+    assert "目录" in heads and "1. 工程概况" in heads and "13. 复现与数据版本" in heads
+    text = document_text(docx)
+    assert "1.310" in text and "1:81608" in text
+    assert data["snapshot"]["input_hash"] in text
+    assert "ctrlnet.report" in text and "--scenario added" in text
+    assert image_count(docx) >= 2
+    assert "pandoc" not in text
 
 
 def test_unknown_scenario_raises(db_path: Path, tmp_path: Path):

@@ -23,7 +23,7 @@ pip install -e ".[pdf]"             # PDF 报告（Playwright + pypdf：封面�
 pip install -e ".[test]"            # 运行测试
 ```
 
-DOCX 报告需要 `pandoc`。离线环境的安装说明见 [docs/offline_install.md](docs/offline_install.md)。
+DOCX 报告用项目自带的 python-docx 生成，不需要 pandoc。离线环境的安装说明见 [docs/offline_install.md](docs/offline_install.md)。
 
 ## 快速开始
 
@@ -68,6 +68,7 @@ ctrlnet package --help                                     # 工程包导出 / �
 | 联合平差合成网，300 次蒙特卡洛 | σ̂0² 均值 0.982（期望 1 ± 0.019），χ² 拒绝 14/300（期望约 15），P6 的 σH 实测 2.585 mm、先验 2.650 mm |
 | 平差前闭合差检核：水准环 / 路线、GNSS 同步环 / 异步环（按基线 `session`）、山区限差 | 手算算例：同步三边环限差 1.7321 / 3.0 mm（附录 F），含 AB 的两个三角形 W_X = 1.5 mm 合格、2.0 mm 超限；异步 6 边环 3√6σ = 36.742 mm（GB 50026 为 24.495 mm）；山区 W = +28 mm 的环，三等平原 24 mm 超限、山区 30 mm 合格 |
 | 中国坐标系：CGCS2000 / Xian 1980 / Beijing 1954 的 192 个 6° / 3° 高斯-克吕格 EPSG（EPSG Dataset v12.029，proj.db 读出） | 对照 PROJ 9.8.1 的正反算（192 CRS × 3 点）最大差 2.8e-9 m / 3.2e-9 m；EPSG 对这些基准只有 6 条 Beijing 1954→WGS 84 区域参数，Xian 1980 ↔ CGCS2000 等没有公开参数，只提供公共点解算流程 |
+| 平差报告 DOCX（python-docx，不依赖 pandoc） | 回读含目录、第 1–13 节、闭合差、复现命令与 Markdown 相同的关键数值；LibreOffice 转 PDF 可打开，pdftotext 能读出这些章节 |
 | 地方独立坐标系（任意中央经线、加常数、投影高程面）与网页 CRS 选择器 | 对照 PROJ 9.8.1（同椭球纯投影，6 组 × 5 点，含椭球放大 a′=a(1+h0/R)）最大差约 7e-9 m；写入工程后按经纬度重算平面坐标 |
 
 ## 文档

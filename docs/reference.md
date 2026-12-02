@@ -46,7 +46,7 @@
   样例包约 324 KiB（大 DEM 仍只引用路径）；
 - 设计报告（`reportgen.py`）：工程概况、点/观测清单、先验精度模型、基准、
   点位精度与误差椭圆、边相对精度、可靠性、方案对比、优化建议、通视结果与图表，
-  输出 Markdown / 自包含 HTML / 可选 DOCX（pandoc）；
+  输出 Markdown / 自包含 HTML / DOCX（python-docx，不依赖 pandoc）；
 - 网页方案切换与报告下载：第 13 节基准/增补、DEM 全部通视边/优化方案，
   切换后刷新点、观测、椭圆与统计；`/api/report` 返回 HTML/Markdown/DOCX。
 - 论文第 3–5 章约定（`thesis.py`）：CGCS2000/WGS84 3° 带高斯正反算、
@@ -174,12 +174,12 @@ cd /workspace/ctrlnet-design
   （点/观测/快照哈希/精度结果一致）、坏 manifest/缺文件/字节数/SHA-256
   不一致/路径穿越拒绝、非空目标目录保护、样例包 ≤2 MiB 且可回读；
 - `tests/test_report.py`：Markdown 12 个章节、HTML base64 自包含、方案对比、
-  DOCX（有 pandoc 时）、CLI 与未知方案错误；
+  DOCX（python-docx 回读目录与关键数值）、CLI 与未知方案错误；
 - `tests/test_webmap.py`：TestClient 覆盖页面、离线 Leaflet 静态资源、
   `/api/project`、`/api/scenarios`、`/api/scenario/{id}`、`/api/layers` 方案切换、
   `/api/report` HTML/MD/DOCX、晕渲 PNG、通视/遮挡剖面、配准演示与叠加 PNG。
 
-预期结果（2026-12-01，Python 3.13）：`1339 passed, 3 skipped, 2 xfailed`（pyproj、ezdxf、pandoc 未安装时各跳过一项；
+预期结果（2026-12-01，Python 3.13）：`1339 passed, 3 skipped, 2 xfailed`（当时的计数；pyproj、ezdxf 未安装时各跳过一项，DOCX 现已用 python-docx 生成不再跳过；
 两条 xfail 为论文 19/27 角算例的已知不可复现项；FastAPI TestClient 会提示
 一条 httpx 弃用警告，不影响结果）。
 
@@ -242,7 +242,7 @@ UTM 手算近似、grid/ground 往返和跨带检查表；`build_sample_package.
 
 报告生成命令也支持 `--scenario s13-added`（按 id 或名称）、`--title`、
 `--confidence`、`--no-docx` 与 `--basename`；默认输出
-`outputs/report/design_report.md`、`.html`、`.docx` 与 `assets/*.png`。
+`outputs/report/design_report.md`、`.html`、`.docx`（python-docx）与 `assets/*.png`。
 
 Notebook 与脚本同源（`scripts/build_notebook.py` 从脚本的 `# %%` 单元生成），
 已执行版本在 `notebooks/demo.ipynb`，kernel 名为 `ctrlnet-venv`。重新生成并执行：
@@ -309,7 +309,7 @@ JUPYTER_PATH=/workspace/ctrlnet-design/.jupyter/share/jupyter \
 | `webmap_profile_screenshot.png` | B3 网页剖面：P1→P6 地形线、曲率折光视线、遮挡点与净空（历史截图） |
 | `report/design_report.md` | C4 设计报告 Markdown：工程概况、点/观测、精度、椭圆、边、可靠性、对比、建议、通视、图表 |
 | `report/design_report.html` | C4 自包含 HTML（PNG 以 base64 内嵌，可离线打开） |
-| `report/design_report.docx` | C4 DOCX（本机 pandoc 转换；失败自动跳过） |
+| `report/design_report.docx` | C4 DOCX（python-docx 生成，不依赖 pandoc） |
 | `report/assets/design_network.png` | 报告网图与 95% 误差椭圆 |
 | `report/assets/design_reliability.png` | 报告可靠性 `r_i` 柱状图与 0.1/0.3 阈值线 |
 | `report/assets/design_scenario_comparison.png` | 报告方案对比：各方案最大点位中误差 |
@@ -628,7 +628,7 @@ max mp、min r_i、通视对数、冗余数、父方案、快照哈希），并�
 | GET | `/api/profile?from=&to=` | `from`/`to` 可点名（如 `P1`）或 `E,N`；返回剖面、视线、净空、遮挡 JSON |
 | GET | `/api/report?scenario=&format=` | 设计报告：`html`（自包含，默认）、`md`、`docx`；带下载文件名 |
 | GET | `/api/report.md?scenario=` | Markdown 报告快捷入口 |
-| GET | `/api/report.docx?scenario=` | DOCX 报告快捷入口（pandoc 不可用时 503） |
+| GET | `/api/report.docx?scenario=` | DOCX 报告快捷入口（python-docx） |
 | GET | `/api/registration/demo` | 4 对控制点拟合结果、逐点残差、RMS、检查点 RMS、叠加范围 |
 | GET | `/api/registration/demo/image.png` | 示例扫描图原始 PNG |
 | GET | `/api/registration/demo/overlay.png` | 配准后重采样的半透明叠加 PNG |
@@ -1140,7 +1140,7 @@ ctrlnet-design/
   可访问。包内资源路径拒绝绝对路径、`..`、盘符与符号链接；`format_version`
   主版本不兼容时拒绝导入。
 - 报告为设计态报告：HTML 中图片 base64 内嵌；Markdown 使用 `assets/` 相对路径；
-  DOCX 依赖本机 pandoc，失败时自动跳过。PDF（`--pdf` / `format=pdf`）：封面、目录（链接到各节，装有 pypdf 时两遍渲染填入页码）、
+  DOCX 用 python-docx 直接生成，不依赖 pandoc。PDF（`--pdf` / `format=pdf`）：封面、目录（链接到各节，装有 pypdf 时两遍渲染填入页码）、
   A4 打印样式、页脚页码（Playwright）；见 `ctrlnet.pdfreport`。未实现报告模板选择与签名。
 - 网页地图报告由 SQLite 结果实时生成并在进程内缓存；方案切换只读，不写回数据库。
 - 网页地图只绑定回环地址，无鉴权、只读单工程；扫描图配准为 6 参数仿射，
@@ -1217,7 +1217,7 @@ result = get_or_compute_result(db, "s13-added")             # 命中 results 缓
 9. 复现命令与结果缓存说明。
 
 Markdown 图片使用 `assets/` 相对路径；HTML 把 PNG 以 base64 内嵌，单文件可
-离线打开；DOCX 通过本机 pandoc 从 Markdown 转换，pandoc 缺失或失败时跳过并
+离线打开；DOCX 由 python-docx 从同一份 Markdown 生成（封面、目录、表格、图、闭合差与复现命令），失败时写出原因并
 在 CLI 输出原因。`/api/report` 复用同一生成器，按方案缓存 HTML/MD/DOCX。
 
 ### 15.4 网页方案切换与报告下载
@@ -1244,7 +1244,7 @@ Markdown 图片使用 `assets/` 相对路径；HTML 把 PNG 以 base64 内嵌，
 
 `tests/test_store.py` 验证保存/读取往返、快照确定性、同一哈希缓存、修改观测
 后哈希变化、父方案版本与结果重新打开一致；`tests/test_report.py` 验证 Markdown
-章节、HTML base64 自包含、DOCX（有 pandoc 时）与 CLI；`tests/test_webmap.py`
+章节、HTML base64 自包含、DOCX（python-docx）与 CLI；`tests/test_webmap.py`
 验证四方案列表、方案切换后的点/观测/椭圆/统计、图层 GeoJSON 与报告 API。
 E1 的 `tests/test_package.py` 另验证工程包导出→导入→再计算、快照/结果逐位一致、
 坏 manifest/缺文件/哈希不一致拒收与样例包 ≤2 MiB。
@@ -1897,7 +1897,7 @@ E6 / P5 提供离线、固定随机种子的性能基线：
 | P4 观测优化（C2/E4） | ✅ 小规模精确与 Pareto | 贪心/1 换 1、A/D/E/max_mp/最弱边、≤20 候选分支定界、MILP 代理、成本—精度 Pareto 前沿 | 大规模 MICP、成本模型持久化 |
 | C4 SQLite 工程库/快照/结果缓存 | ✅ 已完成 | 六张业务表、方案乐观锁/父方案、`input_hash`、结果缓存、WAL、迁移、审计（E5） | 多工程编辑、完整迁移框架 |
 | E1 工程包 zip/manifest/回读 | ✅ 已完成（单工程） | `package.py`：manifest/版本/快照哈希/逐文件 SHA-256、小资源、导出/校验/导入 CLI、324 KiB 样例包 | 包签名/加密、多工程包、增量更新、外部大资源的自动定位 |
-| C4 设计报告 | ✅ 已完成 | Markdown、自包含 HTML、DOCX（pandoc）、PDF（封面、带页码目录）、图表与方案对比 | 模板选择、签名 |
+| C4 设计报告 | ✅ 已完成 | Markdown、自包含 HTML、DOCX（python-docx）、PDF（封面、带页码目录）、图表与方案对比 | 模板选择、签名 |
 | C4 网页方案切换/报告下载 | ✅ 已完成 | 四方案下拉、图层/统计刷新、`/api/report` HTML/MD/DOCX | 在线编辑、工程树、鉴权 |
 | D2 论文同款交互网页 | ✅ 已完成 | `/thesis` 四库、离线徐州 DEM、点线角级联、观测/优化、Q/M/椭圆、导出、SQLite 工程、算例 1/2、Playwright E2E | 三维/通视、在线协作 |
 | D3 论文截图复刻 | ✅ 已完成 | 17 张 1280×630 截图、PIL 左右对比/总览、分步视图、离线请求断言、对照自查 | 像素级底图复刻（受离线约束） |

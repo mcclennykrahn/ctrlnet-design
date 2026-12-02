@@ -924,6 +924,10 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             report = page.request.get(base + '/api/report?scenario=base')
             rec['report_status'] = report.status
             assert report.ok, report.status
+            docx = page.request.get(base + '/api/report?scenario=base&format=docx')
+            assert docx.ok and docx.body()[:2] == b'PK', (kind, docx.status)
+            (out / f'{kind}-report.docx').write_bytes(docx.body())
+            rec['report_docx_bytes'] = len(docx.body())
             if kind == 'hybrid':  # header PDF button: real download through the browser
                 page.fill('#measured-tolerance', '5mm+0ppm')  # the report's ellipse section checks the panel tolerance
                 page.dispatch_event('#measured-tolerance', 'change')
@@ -943,6 +947,12 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 dl.value.save_as(str(pdf))
                 assert pdf.read_bytes()[:5] == b'%PDF-'
                 rec['pdf'] = {'bytes': pdf.stat().st_size, 'filename': dl.value.suggested_filename}
+                docx_href = page.get_attribute('#report-docx', 'href')
+                assert 'format=docx' in docx_href and 'confidence=99' in docx_href and 'closure_grade=2' in docx_href, docx_href
+                docx_dl = page.request.get(base + docx_href)
+                assert docx_dl.ok and docx_dl.body()[:2] == b'PK'
+                (out / 'hybrid-report.docx').write_bytes(docx_dl.body())
+                rec['docx'] = {'bytes': len(docx_dl.body()), 'href': docx_href}
                 if shutil.which('pdftotext'):
                     text = subprocess.run(['pdftotext', str(pdf), '-'], capture_output=True, text=True).stdout
                     assert '控制网设计报告（' in text and '目录' in text and '联合平差' in text, text[:300]

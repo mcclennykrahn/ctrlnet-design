@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=1.24",
     "geographiclib>=2.0",
     "matplotlib>=3.6",
+    "python-docx>=1.1",
 ]
 
 [project.optional-dependencies]

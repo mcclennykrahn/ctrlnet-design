@@ -4,7 +4,7 @@ Renderer order: Playwright (if installed; page header/footer with page numbers) 
 :func:`find_chrome` or Playwright's bundled browser; otherwise the Chrome/Chromium command line
 (``--headless --print-to-pdf``, footer without page numbers). Chrome is located via ``CTRLNET_CHROME`` or the
 usual install paths. Without either a :class:`RuntimeError` explains how to enable PDF output
-(the web API answers 503, like DOCX without pandoc).
+(the web API answers 503).
 
 Contents page numbers: the contents entries link to the section headings, so Chromium writes a PDF named
 destination per section. :func:`write_pdf` renders once with blank fixed-width number cells, reads the

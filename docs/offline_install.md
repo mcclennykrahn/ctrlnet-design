@@ -32,12 +32,12 @@ python3 -m venv /workspace/ctrlnet-design/.venv
 
 ```bash
 /workspace/ctrlnet-design/.venv/bin/ctrlnet adjust --project /workspace/ctrlnet-design/data/sample/demo_project.sqlite --out /workspace/ctrlnet-design/outputs/adjust.json
-/workspace/ctrlnet-design/.venv/bin/ctrlnet report --project /workspace/ctrlnet-design/data/sample/demo_project.sqlite --out /workspace/ctrlnet-design/outputs/report --no-docx
+/workspace/ctrlnet-design/.venv/bin/ctrlnet report --project /workspace/ctrlnet-design/data/sample/demo_project.sqlite --out /workspace/ctrlnet-design/outputs/report
 /workspace/ctrlnet-design/.venv/bin/ctrlnet serve --project /workspace/ctrlnet-design/data/sample/demo_project.sqlite
 /workspace/ctrlnet-design/.venv/bin/ctrlnet tiles /workspace/ctrlnet-design/data/sample/demo_tiles.mbtiles
 ```
 
-网页服务仅监听本地回环地址。DOCX 报告另需本机 pandoc；Markdown/HTML 不需要。此交付不包含签名与 Windows 安装器。
+网页服务仅监听本地回环地址。DOCX 由 python-docx 生成，与 Markdown/HTML 一样不需要 pandoc。此交付不包含签名与 Windows 安装器。
 
 ## 未打标签的候选分发验证
 

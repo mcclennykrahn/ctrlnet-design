@@ -219,13 +219,16 @@ def test_report_html_endpoint(client: TestClient):
 
 
 def test_report_docx_endpoint(client: TestClient):
+    from ctrlnet.docxreport import document_text
     response = client.get("/api/report", params={"scenario": "s13-base", "format": "docx"})
-    if shutil.which("pandoc"):
-        assert response.status_code == 200
-        assert response.content.startswith(b"PK")
-        assert "wordprocessingml" in response.headers["content-type"]
-    else:  # pragma: no cover
-        assert response.status_code == 503
+    assert response.status_code == 200
+    assert response.content.startswith(b"PK")
+    assert "wordprocessingml" in response.headers["content-type"]
+    path = Path("/tmp/ctrlnet-webmap-s13.docx")
+    path.write_bytes(response.content)
+    text = document_text(path)
+    assert "目录" in text and "1. 工程概况" in text and "13. 复现与数据版本" in text
+    path.unlink(missing_ok=True)
 
 
 def test_report_errors(client: TestClient):
