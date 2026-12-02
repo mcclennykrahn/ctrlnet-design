@@ -16,7 +16,15 @@ def adjust_main(argv=None):
     parser.add_argument("--measured", action="store_true", help="用观测值做实测平差 + 整体检验 + 粗差探测（默认为设计精度）")
     parser.add_argument("--test", choices=("w", "tau"), default="w", help="粗差探测统计量：Baarda w（默认）或 Pope τ")
     parser.add_argument("--alpha", type=float, default=0.001, help="粗差探测显著性（默认 0.001，|w|>3.29）")
-    parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计")
+    parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none",
+                        help="附加稳健估计（等价权迭代重加权：IGG-III / Huber；平面、水准、GNSS 三维及联合平差均支持）")
+    parser.add_argument("--robust-k0", type=float, default=None, metavar="K0",
+                        help="IGG-III k0（默认 1.5；文献范围 1.0–1.5）")
+    parser.add_argument("--robust-k1", type=float, default=None, metavar="K1",
+                        help="IGG-III k1（默认 3.0；文献范围 2.5–8.0；其余取值为自定义）")
+    parser.add_argument("--robust-c", type=float, default=None, metavar="C", help="Huber 常数 c（默认 1.345）")
+    parser.add_argument("--robust-scale", choices=("prior", "mad"), default=None,
+                        help="标准化残差尺度：prior（σ0 = 1，默认，与 Baarda 一致）或 mad（1.4826·MAD，水准/GNSS/联合）")
     parser.add_argument("--model", choices=("separate", "hybrid"), default="separate",
                         help="separate：各网型分别（默认）；hybrid：平面+水准+GNSS 三维联合（需 TM CRS）；不加 --measured 时为联合设计精度")
     parser.add_argument("--zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
@@ -56,8 +64,11 @@ def adjust_main(argv=None):
         except ValueError as exc:
             parser.error(str(exc))
         try:
+            rp = {k: v for k, v in (("k0", args.robust_k0), ("k1", args.robust_k1), ("c", args.robust_c),
+                                    ("scale", args.robust_scale)) if v is not None}
             result = run_measured_adjustment(args.project, args.scenario, test=args.test, alpha=args.alpha,
-                                             robust=args.robust, force=args.force, model=args.model, zeta=args.zeta)
+                                             robust=args.robust, force=args.force, model=args.model, zeta=args.zeta,
+                                             robust_params=rp or None)
         except MeasuredDataError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -254,13 +265,25 @@ def network_main(argv=None):
     parser.add_argument("--test", choices=("w", "tau"), default="w", help="粗差探测：Baarda w 或 Pope τ")
     parser.add_argument("--alpha", type=float, default=0.001, help="数据探测显著性（默认 0.001 → w 临界 3.29）")
     parser.add_argument("--max-remove", type=int, help="最多剔除观测/基线数")
+    parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计（IGG-III / Huber 等价权迭代）")
+    parser.add_argument("--robust-k0", type=float, default=None, metavar="K0", help="IGG-III k0（默认 1.5）")
+    parser.add_argument("--robust-k1", type=float, default=None, metavar="K1", help="IGG-III k1（默认 3.0）")
+    parser.add_argument("--robust-c", type=float, default=None, metavar="C", help="Huber c（默认 1.345）")
+    parser.add_argument("--robust-scale", choices=("prior", "mad"), default=None, help="标准化残差尺度（默认 prior：σ0 = 1）")
     parser.add_argument("--format", choices=("json", "md"), default="json")
     parser.add_argument("--out", type=Path, help="写入文件（默认标准输出）")
     args = parser.parse_args(argv)
     from .measured_networks import MeasuredNetworkError, adjust_network_measured, load_network_input, network_report_markdown
     try:
         data = load_network_input(args.file, args.observations, args.type)
-        result = adjust_network_measured(data, test=args.test, alpha=args.alpha, max_remove=args.max_remove)
+        rk = {}
+        if args.robust != "none":
+            from .measured import robust_kwargs
+            rp = robust_kwargs({k: v for k, v in (("k0", args.robust_k0), ("k1", args.robust_k1), ("c", args.robust_c),
+                                                  ("scale", args.robust_scale)) if v is not None})
+            rk = {"robust": args.robust, "robust_k0": rp["k0"], "robust_k1": rp["k1"], "robust_c": rp["c"],
+                  "robust_scale": rp["scale"]}
+        result = adjust_network_measured(data, test=args.test, alpha=args.alpha, max_remove=args.max_remove, **rk)
     except (MeasuredNetworkError, OSError, ValueError) as exc:
         print(f"ctrlnet network: {exc}", file=sys.stderr)
         return 2

@@ -133,14 +133,16 @@ def test_mixed_project_planar_and_leveling_reproduce_both_books(projects):
         if inverse[p["name"]] in lev["H"]:
             assert p["H"] == pytest.approx(lev["H"][inverse[p["name"]]], abs=1e-4)
     assert any(o["kind"] == "leveling" for o in r["observations"]) is False  # top level stays planar
-    assert "notes" not in r  # the planar-only robust note appears only when robust estimation is requested
+    assert "notes" not in r  # no robust estimation requested: no notes
 
 
-def test_mixed_robust_applies_to_planar_part_only(projects):
+def test_mixed_robust_applies_to_every_network_type(projects):
     r = run_measured_adjustment(projects["mixed"], "base", robust="igg3")
     assert r["robust"]["method"] == "igg3" and r["robust"]["outliers"] == ["QTR"]
-    assert r["components"][0]["network_type"] == "leveling" and "robust" not in r["components"][0]
-    assert any("仅用于平面观测" in n for n in r["notes"])
+    comp = r["components"][0]
+    assert comp["network_type"] == "leveling" and comp["robust"]["method"] == "igg3"  # levelling is robust too now
+    assert comp["robust"]["rejected"] == [] and comp["robust"]["converged"]  # the book's data hold no blunder
+    assert "notes" not in r and r["robust"]["iterations"][0]["factors"]  # per-iteration factors, also for planar
 
 
 # --- design (pre-analysis) -------------------------------------------------------------------

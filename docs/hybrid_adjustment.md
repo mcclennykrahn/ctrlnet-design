@@ -30,7 +30,8 @@ in the degrees of freedom). Gauss-Newton; χ² global test (upper tail, α = 0.0
 snooping (σ0 known, α = 0.001, critical 3.29; a GNSS baseline is removed as a whole, the snooping history
 names the X/Y/Z component). When the largest |w| is shared by several observations (e.g. two levelling
 runs in series) the blunder cannot be localised; the history lists them in `tied_with` and the report /
-panel say so. Only `test=w` and `robust=none` are supported in hybrid mode (others return 422).
+panel say so. Only `test=w` is supported in hybrid mode (`tau` returns 422). Robust estimation (`robust=igg3|huber`) is optional and
+reported next to the least-squares / Baarda result, see [Robust estimation](#robust-estimation-igg-iii--huber).
 
 Why combine: the networks share points. GNSS fixes E/N/h, levelling fixes H, so ζ becomes estimable and
 heights gain strength from both — on the synthetic network below σH of P4/P5/P6 drops from
@@ -121,6 +122,46 @@ Validation (tests/test_geoidgrid.py; `reports/geoid_validation_vs_proj.txt`):
   - The `plane` model cannot represent this field. It flags levelling runs as blunders and H ends up 0.11 m off.
   - Design with `grid` equals design with per-point `given` ζ (σ ≤ 1e-6 mm, r_i ≤ 1e-9).
 
-Limits: no robust estimation; ζ partials w.r.t. E/N are neglected (geoid slopes ~1e-4; the iteration follows
+Limits: robust estimation is an IRLS with equivalent weights on the same Gauss-Newton model (no robust start of the
+coordinates, no robust ζ); ζ partials w.r.t. E/N are neglected (geoid slopes ~1e-4; the iteration follows
 the current position); grids must be geographic (lat/lon), and projected ISG grids are refused; the map and
 header statistics still show the per-type design.
+
+
+## Robust estimation (IGG-III / Huber)
+
+`robust=igg3` or `robust=huber` (CLI `--robust`, API `robust=`, panel 「稳健」) adds an equivalent-weight iteratively
+reweighted solution of the same system. The least-squares and Baarda results are unchanged; the robust solution is
+`result["robust"]`. The same options exist for the separate levelling and 3-D GNSS adjustments and (older, MAD scale) the
+planar one.
+
+- **Standardized residual** `z_i = v_i / σ(v_i)` with the exact residual covariance of the equivalent-weight solution,
+  `Q_v = (I − H̄) Q (I − H̄)ᵀ`, `H̄ = A (AᵀP̄A)⁻¹ AᵀP̄`. With `P̄ = P` this is `Q − A (AᵀPA)⁻¹Aᵀ`, so the redundancy
+  components r_i are inside (for uncorrelated observations z = Baarda's w). The textbook `Q − A (AᵀP̄A)⁻¹Aᵀ` is not used
+  for down-weighted observations because it can go negative. A GNSS baseline (3 rows) gets one factor from its largest
+  component; `fixed_h` pseudo-observations are not reweighted. Scale: `prior` σ0 = 1 (default, same as Baarda) or `mad`
+  1.4826·median|z|.
+- **IGG-III** (周江文 1989 IGG scheme; 杨元喜 1994 equivalent-weight form): factor 1 for |z| ≤ k0; `(k0/|z|)·((k1−|z|)/(k1−k0))²`
+  for k0 < |z| ≤ k1; 0 for |z| > k1 (kept as 1e-10 so the normal matrix stays regular). Defaults k0 = 1.5, k1 = 3.0. The
+  literature gives k0 = 1.0–1.5 and k1 = 2.5–8.0 (teaching texts 2.5–3.0; 杨元喜 et al. 2013: k1 3.0–8.5). Any other pair,
+  for example 2.0 / 4.5, is accepted as a **user value** (`--robust-k0/--robust-k1`, API `robust_k0/robust_k1`, panel
+  fields); it is recorded in the result and not presented as a standard.
+- **Huber**: factor 1 for |z| ≤ c, `c/|z|` beyond; c = 1.345 (Huber 1981, 95 % efficiency), user-settable.
+- **Iteration**: IGG-III is redescending, so started from least squares one blunder smears into its neighbours and good
+  observations are rejected at once (the iteration can lose rank). A Huber phase (convex, unique) therefore runs first
+  (rows tagged `phase = huber` in the iteration table). Convergence: max change of the factors ≤ 1e-6. If a rejected set
+  would leave the normal matrix rank-deficient, only the largest residual is rejected and the others are held
+  (`rank_protected`). If IGG-III keeps flipping between two sets (the blunder is spread over observations that alone fix
+  a parameter) the Huber solution is returned and `fallback = "huber"` is reported.
+- **Output** (`result["robust"]`): method, k0/k1/c, scale mode, converged, `iterations` (per iteration: phase, scale,
+  max|z|, max factor change, counts, factors < 1 by observation id), `observations` (id, kind, final factor, status
+  ok / downweighted / rejected, |z| initial and final, r_i), `rejected`, `downweighted`, coordinates, and `comparison`
+  with the Baarda removal (agree, only-Baarda, only-robust) and coordinate differences robust − LS, robust − Baarda,
+  Baarda − LS (mm). The Markdown report and the panel show the iteration table, the weights and the comparison.
+
+Checks (`tests/test_robust_irls.py`, synthetic UTM 50N project, seed 7, ζ plane): +30 mm on levelling run L34 — IGG-III
+rejects exactly L34 (same as Baarda), the solution differs from the Baarda solution by < 0.5 mm and from the blunder-free
+least-squares solution by 0.36 mm (least squares with the blunder: 6.1 mm); Huber down-weights L34 (factor < 0.6) and is
+2.8 mm from the blunder-free solution. +60 mm on G45-Z and +15″ on angle A643 are also located (blunder-free solution
+2.2 mm / 0.4 mm away, least squares 16.8 mm / 2.0 mm). A +50 mm distance error D46 on P6 (three distances fix its
+position) cannot be separated: IGG-III falls back to Huber and says so.

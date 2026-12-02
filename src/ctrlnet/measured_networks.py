@@ -146,6 +146,69 @@ def _propagate(names: Sequence[str], fixed: Mapping[str, Any], known: Dict[str, 
 
 
 # ---------------------------------------------------------------------------
+# robust (equivalent-weight) estimation of the linear stand-alone adjustments
+# ---------------------------------------------------------------------------
+
+def _robust_linear_block(A: np.ndarray, L: np.ndarray, Q0: np.ndarray, owner: np.ndarray, labels: Sequence[str],
+                         kinds: Sequence[str], point_names: Sequence[str], keys: Sequence[str],
+                         x_baarda: np.ndarray, removed: Sequence[str], robust: str, k0: float, k1: float,
+                         c: float, scale: str) -> Dict[str, Any]:
+    """Huber / IGG-III IRLS of ``L = A x`` (rows = observations x components, ``owner`` = observation index) with the
+    nominal covariance ``Q0``; ``x`` holds ``len(keys)`` values per point. Compared with LS and the Baarda solution."""
+    from .robust_irls import REJECT_BELOW, RobustError, equivalent_cov, irls
+
+    def solve(gamma: np.ndarray) -> Dict[str, Any]:
+        g_rows = gamma[owner]
+        Pb = np.linalg.inv(equivalent_cov(Q0, g_rows))
+        N = A.T @ Pb @ A
+        d = np.diag(N)
+        if np.any(d <= 0.0) or np.linalg.matrix_rank(N / np.sqrt(np.outer(d, d)), tol=1e-11) < N.shape[0]:
+            raise MeasuredNetworkError("法方程秩亏：有未知点未通过有效观测与固定点连通")
+        x = np.linalg.solve(N, A.T @ Pb @ L)
+        return {"x": x, "A": A, "v": L - A @ x, "Q0": Q0, "owner": owner}
+
+    try:
+        res = irls(solve, len(labels), list(labels), method=robust, k0=k0, k1=k1, c=c, scale=scale)
+    except RobustError as exc:
+        raise MeasuredNetworkError(str(exc)) from exc
+    x = res["solution"]["x"]
+    x_ls = solve(np.ones(len(labels)))["x"]
+    dim = len(keys)
+
+    def table(xv: np.ndarray) -> Dict[str, Dict[str, float]]:
+        return {n: {keys[j]: float(xv[dim * i + j]) for j in range(dim)} for i, n in enumerate(point_names)}
+
+    def diff(a: np.ndarray, b: np.ndarray) -> Dict[str, Any]:
+        d = (a - b).reshape(-1, dim) * 1000.0 if dim else a
+        norms = np.abs(d).max(axis=1) if len(d) else np.zeros(0)
+        j = int(np.argmax(norms)) if len(norms) else -1
+        return {"max_mm": float(norms[j]) if j >= 0 else 0.0, "at": point_names[j] if j >= 0 else None,
+                "per_point_mm": {n: {keys[m]: float(d[i, m]) for m in range(dim)} for i, n in enumerate(point_names)}}
+
+    gamma = res["gamma"]
+    obs = [{"id": labels[k], "kind": kinds[k], "weight": float(0.0 if gamma[k] <= REJECT_BELOW else gamma[k]),
+            "status": res["status"][k], "z_initial": float(res["z_initial"][k]), "z_final": float(res["z_final"][k]),
+            "redundancy": float(res["redundancy"][k])} for k in range(len(labels))]
+    rej = list(res["rejected"])
+    removed = [str(r) for r in removed]
+    return {
+        "method": res["method"], "k0": res["k0"], "k1": res["k1"], "c": res["c"], "scale_mode": scale,
+        "converged": bool(res["converged"]), "n_iterations": res["n_iterations"], "iterations": res["iterations"],
+        "warm_start": res["warm_start"], "fallback": res["fallback"], "rank_protected": res["rank_protected"],
+        "observations": obs, "rejected": rej, "downweighted": list(res["downweighted"]), "outliers": rej,
+        "weights": {o["id"]: o["weight"] for o in obs if o["weight"] < 1.0},
+        "points": [dict(name=n, **v) for n, v in table(x).items()],
+        "comparison": {
+            "baarda_removed": removed, "robust_rejected": rej,
+            "only_baarda": sorted(set(removed) - set(rej)), "only_robust": sorted(set(rej) - set(removed)),
+            "robust_downweighted_not_baarda": sorted(set(res["downweighted"]) - set(removed)),
+            "agree": set(removed) == set(rej),
+            "robust_vs_ls": diff(x, x_ls), "robust_vs_baarda": diff(x, x_baarda), "baarda_vs_ls": diff(x_baarda, x_ls),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # levelling
 # ---------------------------------------------------------------------------
 
@@ -158,8 +221,15 @@ def adjust_leveling_measured(
     global_alpha: float = 0.05,
     max_remove: Optional[int] = None,
     datum: Any = None,
+    robust: Optional[str] = None,
+    robust_k0: float = 1.5,
+    robust_k1: float = 3.0,
+    robust_c: float = 1.345,
+    robust_scale: str = "prior",
 ) -> Dict[str, Any]:
-    """Least-squares levelling adjustment of measured height differences + global test + snooping."""
+    """Least-squares levelling adjustment of measured height differences + global test + snooping.
+
+    ``robust`` = ``igg3`` | ``huber`` adds the equivalent-weight IRLS of :mod:`ctrlnet.robust_irls` as ``result["robust"]``."""
     from .leveling import HeightDifference, LevelingNetwork, LevelingPoint
 
     test = _check_test(test)
@@ -273,7 +343,28 @@ def adjust_leveling_measured(
                 "p_value": float(g.p_value), "alpha": float(g.alpha), "passed": bool(g.passed),
                 "sigma0_hat": float(g.sigma0_hat)}
 
-    return _finite_or_none({
+    robust_block = None
+    if robust not in (None, "none"):
+        if datum_used != "fixed":
+            raise MeasuredNetworkError("水准稳健估计仅支持固定基准（datum=fixed）")
+        unknown = [p.name for p in lpoints if not p.fixed]
+        uidx = {n: i for i, n in enumerate(unknown)}
+        Am = np.zeros((len(hds), len(unknown)))
+        Lm = np.zeros(len(hds))
+        Q0 = np.zeros((len(hds), len(hds)))
+        for i, o in enumerate(hds):
+            Lm[i] = o.delta_h
+            for nm, sign in ((o.to, 1.0), (o.frm, -1.0)):
+                if nm in uidx:
+                    Am[i, uidx[nm]] += sign
+                else:
+                    Lm[i] -= sign * float(known[nm])
+            Q0[i, i] = float(o.sigma) ** 2
+        x_b = np.array([float(final.coordinates[n][0]) for n in unknown])
+        robust_block = _robust_linear_block(
+            Am, Lm, Q0, np.arange(len(hds)), [o.label for o in hds], ["leveling"] * len(hds), unknown, ["H"], x_b,
+            list(snoop.removed_labels), robust, robust_k0, robust_k1, robust_c, robust_scale)
+    out = _finite_or_none({
         "mode": "measured", "network_type": "leveling", "engine": "ctrlnet.robust leveling LS",
         "datum": datum_used, "n_observations": len(records), "n_active": final.n_observations,
         "n_unknowns": int(final.rank), "dof": int(final.dof), "sigma0_prior": 1.0,
@@ -285,6 +376,9 @@ def adjust_leveling_measured(
                      "stopped_by_limit": bool(snoop.rounds and snoop.rounds[-1].stopped_by_limit)},
         "points": pts_out, "observations": obs_out,
     })
+    if robust_block is not None:
+        out["robust"] = _finite_or_none(robust_block)
+    return out
 
 
 def _check_test(test: str) -> str:
@@ -371,8 +465,16 @@ def adjust_gnss3d_measured(
     alpha: float = DEFAULT_ALPHA,
     global_alpha: float = 0.05,
     max_remove: Optional[int] = None,
+    robust: Optional[str] = None,
+    robust_k0: float = 1.5,
+    robust_k1: float = 3.0,
+    robust_c: float = 1.345,
+    robust_scale: str = "prior",
 ) -> Dict[str, Any]:
-    """3-D ECEF baseline network adjustment (full covariance) + global test + data snooping."""
+    """3-D ECEF baseline network adjustment (full covariance) + global test + data snooping.
+
+    ``robust`` = ``igg3`` | ``huber`` adds the equivalent-weight IRLS of :mod:`ctrlnet.robust_irls` as ``result["robust"]``
+    (one factor per baseline, from its largest standardized component)."""
     test = _check_test(test)
     names = [str(p.get("name") or p.get("id") or "") for p in points]
     if not names or any(not n for n in names):
@@ -532,7 +634,24 @@ def adjust_gnss3d_measured(
                        ellipsoid95_axes_mm=e["axes3d_conf_mm"])
     _ = approx  # approximations only validate connectivity (the model is linear)
 
-    return _finite_or_none({
+    robust_block = None
+    if robust not in (None, "none"):
+        m, u = 3 * len(base), 3 * len(unknown)
+        Am, Lm, Q0 = np.zeros((m, u)), np.zeros(m), np.zeros((m, m))
+        for k, b in enumerate(base):
+            rows = slice(3 * k, 3 * k + 3)
+            Lm[rows] = b["delta"]
+            Q0[rows, rows] = b["cov"]
+            for nm, sign in ((b["to"], 1.0), (b["from"], -1.0)):
+                if nm in idx:
+                    Am[rows, 3 * idx[nm]:3 * idx[nm] + 3] += sign * np.eye(3)
+                else:
+                    Lm[rows] -= sign * ctrl[nm]
+        robust_block = _robust_linear_block(
+            Am, Lm, Q0, np.repeat(np.arange(len(base)), 3), [b["id"] for b in base], ["gnss3d"] * len(base), unknown,
+            ["X", "Y", "Z"], np.asarray(sol["x"], dtype=float), [base[k]["id"] for k in removed],
+            robust, robust_k0, robust_k1, robust_c, robust_scale)
+    out = _finite_or_none({
         "mode": "measured", "network_type": "gnss3d", "engine": "ctrlnet.measured_networks linear LS (full baseline covariance)",
         "datum": "fixed", "n_observations": len(base), "n_active": len(sol["active"]),
         "n_unknowns": 3 * len(unknown), "dof": int(sol["dof"]), "sigma0_prior": 1.0,
@@ -545,6 +664,9 @@ def adjust_gnss3d_measured(
                      "stopped_by_limit": bool(rounds[-1]["stopped_by_limit"]), "history": rounds},
         "points": pts_out, "observations": obs_out, "ellipses": ellipses,
     })
+    if robust_block is not None:
+        out["robust"] = _finite_or_none(robust_block)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -646,6 +768,9 @@ def component_markdown(result: Mapping[str, Any], heading: str = "##") -> List[s
             st = "/".join(_n(v) for v in o.get("statistic", [])) if o.get("statistic") else _n(o.get("statistic_at_removal"))
             out.append(_md_row([o["id"], o["from"], o["to"], res, st, status.get(o["status"], o["status"])]))
     out += ["", "残差 = 观测值 − 平差值；σ 为验后（乘 σ̂0）。", ""]
+    if result.get("robust"):
+        from .robust_irls import robust_markdown
+        out += robust_markdown(result["robust"], heading)
     return out
 
 

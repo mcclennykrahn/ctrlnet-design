@@ -1850,7 +1850,7 @@ def robust_estimate(
         raise ValueError("Huber c 必须为正")
     active = list(range(dataset.n_observations))
     gamma = np.ones(dataset.row_count, dtype=float)
-    history: List[Dict[str, float]] = []
+    history: List[Dict[str, Any]] = []
     converged = False
     scale = 1.0
 
@@ -1876,6 +1876,11 @@ def robust_estimate(
                 "scale": float(scale),
                 "max_weight_change": float(change),
                 "max_coordinate_update": float(estimate.max_update),
+                # per observation (GNSS baselines: one factor per baseline): only the ones below 1
+                "factors": {rec.label: float(new_gamma[np.asarray(rec.rows, dtype=int)].min())
+                            for rec in dataset.records
+                            if new_gamma[np.asarray(rec.rows, dtype=int)].min() < 1.0 - 1e-9},
+                "max_abs_z": float(np.max(np.abs(z))) if z.size else 0.0,
             }
         )
         gamma = new_gamma

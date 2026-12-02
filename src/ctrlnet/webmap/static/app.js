@@ -1423,12 +1423,75 @@
     function query(extra) {
       return "/api/adjust/measured?scenario=" + encodeURIComponent(state.selectedScenario) +
         "&test=" + encodeURIComponent(document.getElementById("measured-test").value) +
-        "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) +
+        "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) + robustParams() +
         "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
         "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
         (document.getElementById("measured-tolerance").value.trim()
           ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") +
         confQuery() + (extra || "");
+    }
+    function robustParams() {
+      let out = "";
+      [["k0", "measured-robust-k0"], ["k1", "measured-robust-k1"], ["c", "measured-robust-c"], ["scale", "measured-robust-scale"]].forEach(([k, id]) => {
+        const el = document.getElementById(id), v = el ? String(el.value).trim() : "";
+        if (v) out += "&robust_" + k + "=" + encodeURIComponent(v);
+      });
+      return out;
+    }
+    // robust (IGG-III / Huber) detail: parameters, per-iteration weight factors, down-weighted / rejected, Baarda comparison
+    function renderRobust(sections, labels) {
+      const host = document.getElementById("measured-robust-detail");
+      host.textContent = "";
+      const withRobust = sections.filter(([, d]) => d && d.robust);
+      host.hidden = !withRobust.length;
+      withRobust.forEach(([type, d]) => {
+        const rb = d.robust, igg = rb.method === "igg3";
+        const det = document.createElement("details"); det.className = "measured-robust-block"; det.dataset.network = type; det.open = true;
+        const sum = document.createElement("summary");
+        sum.textContent = "稳健估计 · " + (labels[type] || type) + "：" + (igg ? "IGG-III（k0 " + fmt(rb.k0, 2) + "，k1 " + fmt(rb.k1, 2) + "）" : "Huber（c " + fmt(rb.c, 3) + "）") +
+          "，迭代 " + rb.n_iterations + " 次，" + (rb.converged ? "收敛" : "未收敛");
+        det.append(sum);
+        const add = (text, cls) => { const p = document.createElement("p"); p.className = "measured-hint" + (cls ? " " + cls : ""); p.textContent = text; det.append(p); };
+        add("淘汰：" + ((rb.rejected || rb.outliers || []).join(", ") || "无") + "；降权：" + ((rb.downweighted || rb.suspected || []).join(", ") || "无") +
+            "；尺度：" + (rb.scale_mode === "mad" ? "1.4826·MAD" : "先验 σ0 = 1") + "；z = v/σ(v)（含多余观测分量 r_i）");
+        if (rb.fallback === "huber") add("IGG-III 在两组剔除集之间振荡（粗差摊到共同决定同一参数的观测上），已回退为 Huber 解。", "fail");
+        if ((rb.rank_protected || []).length) add("为保持法方程满秩，未剔除：" + rb.rank_protected.join(", "), "fail");
+        const c = rb.comparison;
+        if (c) {
+          add("Baarda 剔除：" + ((c.baarda_removed || []).join(", ") || "无") + "；稳健剔除：" + ((c.robust_rejected || []).join(", ") || "无") + "（" + (c.agree ? "一致" : "不一致") + "）" +
+              (c.robust_vs_ls ? "；稳健 − 最小二乘坐标最大差 " + fmt(c.robust_vs_ls.max_mm, 2) + " mm" : "") +
+              (c.robust_vs_baarda ? "，稳健 − Baarda 解 " + fmt(c.robust_vs_baarda.max_mm, 2) + " mm" : ""), c.agree ? "pass" : "fail");
+        }
+        const tbl = document.createElement("table"); tbl.className = "measured-table robust-iterations";
+        const thead = document.createElement("thead"), hr = document.createElement("tr");
+        ["迭代", "阶段", "max|z|", "最大权变化", "降权", "剔除", "权因子（< 1；0 = 剔除）"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.append(th); });
+        thead.append(hr); tbl.append(thead);
+        const tb = document.createElement("tbody");
+        (rb.iterations || []).forEach(h => {
+          const fac = h.factors || {}, nrej = h.n_rejected !== undefined ? h.n_rejected : Object.values(fac).filter(v => v <= 1e-9).length;
+          const tr = document.createElement("tr");
+          [h.iteration, h.phase || rb.method, fmt(h.max_abs_z, 2), fmt(h.max_weight_change, 4), h.n_downweighted !== undefined ? h.n_downweighted : Object.keys(fac).length - nrej, nrej,
+            Object.entries(fac).map(([k, v]) => k + "=" + fmt(v, 3)).join(", ") || "—"].forEach(text => { const td = document.createElement("td"); td.textContent = text; tr.append(td); });
+          tb.append(tr);
+        });
+        tbl.append(tb); det.append(tbl);
+        const bad = (rb.observations || []).filter(o => o.status !== "ok");
+        if (bad.length) {
+          const t2 = document.createElement("table"); t2.className = "measured-table robust-weights";
+          const h2 = document.createElement("thead"), r2 = document.createElement("tr");
+          ["观测", "状态", "最终权因子", "|z| 初始", "|z| 最终", "r_i"].forEach(h => { const th = document.createElement("th"); th.textContent = h; r2.append(th); });
+          h2.append(r2); t2.append(h2);
+          const b2 = document.createElement("tbody");
+          bad.forEach(o => {
+            const tr = document.createElement("tr"); tr.className = o.status === "rejected" ? "removed" : "flagged";
+            [o.id, o.status === "rejected" ? "剔除" : "降权", fmt(o.weight, 4), fmt(o.z_initial, 2), fmt(o.z_final, 2), fmt(o.redundancy, 3)]
+              .forEach(text => { const td = document.createElement("td"); td.textContent = text; tr.append(td); });
+            b2.append(tr);
+          });
+          t2.append(b2); det.append(t2);
+        }
+        host.append(det);
+      });
     }
     function confQuery() {
       return "&confidence=" + encodeURIComponent(document.getElementById("measured-confidence").value);
@@ -1615,6 +1678,7 @@
       row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
       row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
       row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
+      if (data.robust) row(dl, "稳健 " + data.robust.method, "淘汰 " + ((data.robust.rejected || []).join(", ") || "无") + "；降权 " + ((data.robust.downweighted || []).join(", ") || "无") + "（明细见下方）");
       (sn.history || []).filter(x => (x.tied_with || []).length).forEach(x =>
         row(dl, "无法区分", x.removed + " 与 " + x.tied_with.join(", ") + " 的 |w| 相同，剔除对象为任选", "fail"));
       row(dl, "CRS / ζ 模型", (data.crs || "—") + " / " + data.zeta_model);
@@ -1658,6 +1722,7 @@
         const labels = {planar: "平面网", leveling: "水准网（高程）", gnss3d: "GNSS 三维网", hybrid: "联合平差（平面 + 水准 + GNSS 三维）"};
         if (data.network_type === "hybrid") {
           renderHybrid(data, dl, body, labels);
+          renderRobust([["hybrid", data]], labels);
           finish(data, ["hybrid"], labels);
           return;
         }
@@ -1674,7 +1739,7 @@
           if (g0) row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
           if (g) row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
           row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
-          if (type === "planar" && d.robust) row(dl, "稳健 " + d.robust.method, "淘汰 " + (d.robust.outliers.join(", ") || "无"));
+          if (d.robust) row(dl, "稳健 " + d.robust.method, "淘汰 " + ((d.robust.rejected || d.robust.outliers || []).join(", ") || "无") + "；降权 " + ((d.robust.downweighted || d.robust.suspected || []).join(", ") || "无") + "（明细见下方）");
           if (type === "leveling") {
             const free = (d.points || []).filter(pt => !pt.fixed);
             row(dl, "最大 σH", fmt(Math.max(...free.map(pt => pt.sigma_H_mm || 0)), 1) + " mm（" + free.length + " 个待定点）");
@@ -1701,6 +1766,7 @@
             body.append(tr);
           });
         });
+        renderRobust(sections, labels);
         finish(data, types, labels);
       } catch (err) {
         status.className = "error"; status.textContent = "实测平差失败：" + err.message;

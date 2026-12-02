@@ -1447,7 +1447,12 @@ def _planar_measured_lines(result: Mapping[str, Any]) -> List[str]:
     )
     if result.get("robust"):
         rb = result["robust"]
-        lines.append(f"- 稳健估计 {rb['method']}：淘汰 {', '.join(rb['outliers']) or '无'}；σ̂0 = {_fmt(rb['sigma0_hat'], 3)}。")
+        par = (f"k0 = {rb['k0']:g}, k1 = {rb['k1']:g}" if rb.get("k0") is not None
+               else (f"c = {rb['c']:g}" if rb.get("c") is not None else ""))
+        cmp_ = rb.get("comparison") or {}
+        lines.append(f"- 稳健估计 {rb['method']}（{par}）：迭代 {rb.get('n_iterations', '—')} 次，淘汰 {', '.join(rb['outliers']) or '无'}；"
+                     f"降权 {', '.join(rb.get('downweighted') or rb.get('suspected') or []) or '无'}；σ̂0 = {_fmt(rb['sigma0_hat'], 3)}"
+                     + (f"；与 Baarda 剔除{'一致' if cmp_.get('agree') else '不一致'}" if cmp_ else "") + "。")
     if result["dof"] > 0 and (result["sigma0_hat"] or 0.0) < 1e-6:
         lines.append("")
         lines.append("> 注意：残差≈0，观测值与工程坐标完全一致，可能是由坐标反算的设计值而非外业实测值；以下统计无检验意义。")

@@ -881,3 +881,12 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .crs-custom-grid label { display: block; color: #a8b8ce; }
 .crs-reproject { display: block; margin: 8px 0; }
 #crs-status.error { color: #fca5a5; }
+
+/* robust estimation detail: iteration table scrolls inside the narrow panel; factors wrap */
+.measured-robust { margin: 6px 0 8px; }
+.measured-robust details.measured-robust-block { margin-bottom: 6px; }
+.measured-robust details.measured-robust-block > summary { cursor: pointer; font-weight: 600; color: #93c5fd; }
+.measured-robust .measured-hint.pass { color: #86efac; }
+.measured-robust .measured-hint.fail { color: #fca5a5; }
+.measured-robust table.robust-iterations { display: block; max-height: 240px; overflow: auto; }
+.measured-robust table.robust-iterations td:last-child { text-align: left; white-space: normal; min-width: 14em; word-break: break-word; }

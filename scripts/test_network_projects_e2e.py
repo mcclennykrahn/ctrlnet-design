@@ -157,6 +157,63 @@ def check_china_crs(page, base):
     return {'crs_checked': len(pick), 'points': 3 * len(pick), 'worst_vs_proj_m': worst}
 
 
+def check_robust(page, base, kind):
+    """Robust estimation (IGG-III / Huber) from the panel: the detail block lists parameters, one row per iteration
+    (weight factors of the down-weighted / rejected observations), the final weights and the comparison with Baarda;
+    custom k0 / k1 / c reach the server; 'none' hides the block again. Hybrid: IGG-III rejects exactly L34."""
+    def run(method, k0='', k1='', c=''):
+        page.select_option('#measured-robust', method)
+        page.fill('#measured-robust-k0', k0)
+        page.fill('#measured-robust-k1', k1)
+        page.fill('#measured-robust-c', c)
+        page.evaluate('window.ctrlnetMeasured = null')
+        page.click('#measured-run')
+        page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden', timeout=120000)
+        return page.evaluate('window.ctrlnetMeasured')
+
+    def blocks(data):
+        top = data.get('robust') and ('planar' in (data.get('network_types') or ['planar']) or not data.get('components'))
+        found = [(data.get('network_type'), data['robust'])] if top else []
+        found += [(c['network_type'], c['robust']) for c in data.get('components') or [] if c.get('robust')]
+        return found
+
+    rec = {}
+    data = run('igg3')
+    found = blocks(data)
+    assert found, 'no robust block in the result'
+    assert not page.evaluate('document.querySelector("#measured-robust-detail").hidden')
+    assert page.locator('#measured-robust-detail details.measured-robust-block').count() == len(found)
+    first = page.locator('#measured-robust-detail details.measured-robust-block').first
+    text = first.inner_text()
+    assert 'IGG-III（k0 1.50，k1 3.00）' in text and 'Baarda' in text, text[:300]
+    n_rows = first.locator('table.robust-iterations tbody tr').count()
+    assert n_rows == found[0][1]['n_iterations'], (n_rows, found[0][1]['n_iterations'])
+    rec['igg3'] = {t: {'rejected': b['rejected'], 'downweighted': b['downweighted'], 'iterations': b['n_iterations'],
+                       'converged': b['converged'], 'fallback': b.get('fallback')} for t, b in found}
+    if kind == 'hybrid':
+        b = data['robust']
+        assert b['rejected'] == ['L34'] and b['comparison']['agree'] and b['converged'], b['rejected']
+        assert 'L34' in text and '一致' in text and b['iterations'][-1]['factors']['L34'] == 0.0
+        assert page.locator('#measured-robust-detail table.robust-weights tbody tr').count() >= 1
+        assert '稳健 igg3' in page.inner_text('#measured-summary')
+        page.locator('#measured-robust-detail').screenshot(path=str(out / 'hybrid-robust-detail.png'))
+    if kind == 'leveling':  # +40 mm on AB: the loop is too small to separate AB / DA -> Huber fallback is flagged
+        lb = data['components'][0]['robust'] if data.get('components') else data['robust']
+        assert lb['rejected'] == ['AB'] or lb.get('fallback') == 'huber', lb
+    custom = run('igg3', k0='2', k1='4.5')
+    assert [(b['k0'], b['k1']) for _, b in blocks(custom)] == [(2.0, 4.5)] * len(blocks(custom))
+    assert 'IGG-III（k0 2.00，k1 4.50）' in page.inner_text('#measured-robust-detail')
+    hub = run('huber', c='1')
+    assert all(b['c'] == 1.0 and b['method'] == 'huber' for _, b in blocks(hub))
+    assert 'Huber（c 1.000）' in page.inner_text('#measured-robust-detail')
+    rec['huber'] = {t: {'rejected': b['rejected'], 'downweighted': b['downweighted']} for t, b in blocks(hub)}
+    bad = page.request.get(base + '/api/adjust/measured?scenario=base&robust=igg3&robust_k0=4&robust_k1=3')
+    assert bad.status == 422, bad.status
+    run('none')
+    assert page.evaluate('document.querySelector("#measured-robust-detail").hidden')
+    return rec
+
+
 def check_closures(page, base, kind):
     """Pre-adjustment closure panel: browser result == /api/closures JSON, one table row per loop / route /
     repeat, '超限' cells == n_failed, book misclosures (Ghilani 12.1: −12 / −6 / +10 mm, +40 mm in the loops
@@ -1053,6 +1110,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                                 'status': gstatus, 'dof': gd['dof'], 'sigma0_hat': gd['sigma0_hat'],
                                 'removed': gd['snooping']['removed']}
                 page.locator('#measured-panel').screenshot(path=str(out / 'hybrid-grid-measured-panel.png'))
+            rec['robust'] = check_robust(page, base, kind)
             rec['closures'] = check_closures(page, base, kind)
             rec['china_crs'] = check_china_crs(page, base)
             rec['project_crs'] = check_project_crs(page, base)

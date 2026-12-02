@@ -113,7 +113,7 @@ def test_missing_and_unsupported_values_are_reported(tmp_path: Path):
 def test_markdown_report_sections(tmp_path: Path):
     result = run_measured_adjustment(_simulated_project(tmp_path / "m.sqlite"), robust="huber")
     md = measured_report_markdown(result)
-    for heading in ("## 整体检验（χ²）", "## 粗差探测", "## 观测残差", "## 平差坐标", "## 稳健估计（huber）"):
+    for heading in ("## 整体检验（χ²）", "## 粗差探测", "## 观测残差", "## 平差坐标", "## 稳健估计（Huber"):
         assert heading in md
     assert "| d3 | distance |" in md and "removed" in md
 

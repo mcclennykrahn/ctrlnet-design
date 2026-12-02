@@ -116,6 +116,30 @@ def _unit(obs: Any) -> tuple:
     return ("mm", 1000.0) if isinstance(obs, Distance) else ("arcsec", RHO_ARCSEC)
 
 
+def robust_kwargs(params: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Validated robust tuning (k0, k1, c, scale) with the literature defaults for missing entries."""
+    from .robust_irls import HUBER_C, IGG3_K0, IGG3_K1, SCALES
+
+    params = dict(params or {})
+    unknown = sorted(set(params) - {"k0", "k1", "c", "scale"})
+    if unknown:
+        raise MeasuredDataError("未知稳健参数：" + ", ".join(unknown))
+    try:
+        out = {"k0": float(params.get("k0") if params.get("k0") is not None else IGG3_K0),
+               "k1": float(params.get("k1") if params.get("k1") is not None else IGG3_K1),
+               "c": float(params.get("c") if params.get("c") is not None else HUBER_C),
+               "scale": str(params.get("scale") or "prior")}
+    except (TypeError, ValueError) as exc:
+        raise MeasuredDataError("稳健参数 k0 / k1 / c 须为数值") from exc
+    if not (0.0 < out["k0"] < out["k1"]):
+        raise MeasuredDataError("IGG-III 要求 0 < k0 < k1（文献常用 k0 1.0–1.5，k1 2.5–8.0；默认 1.5 / 3.0）")
+    if out["c"] <= 0.0:
+        raise MeasuredDataError("Huber 常数 c 必须为正（默认 1.345）")
+    if out["scale"] not in SCALES:
+        raise MeasuredDataError("稳健尺度 scale 只能是 prior 或 mad")
+    return out
+
+
 def adjust_measured_payload(
     payload: Mapping[str, Any],
     *,
@@ -124,8 +148,12 @@ def adjust_measured_payload(
     global_alpha: float = 0.05,
     robust: Optional[str] = None,
     max_remove: Optional[int] = None,
+    robust_params: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Run LS + global test + data snooping (+ optional robust) on a snapshot payload; JSON result."""
+    """Run LS + global test + data snooping (+ optional robust) on a snapshot payload; JSON result.
+
+    ``robust_params``: optional ``k0``, ``k1`` (IGG-III), ``c`` (Huber), ``scale`` (``prior`` | ``mad``, levelling /
+    GNSS / combined only) overriding the defaults 1.5 / 3.0 / 1.345 / prior."""
     test = str(test).lower()
     if test not in ("w", "tau"):
         raise ValueError("test 只能是 'w' 或 'tau'")
@@ -137,7 +165,7 @@ def adjust_measured_payload(
     extra = [k for k in NON_PLANAR_KINDS if any(_observation_kind(r) == k for r in enabled_rows)]
     if extra:
         return _adjust_mixed_payload(payload, extra, test=test, alpha=alpha, global_alpha=global_alpha,
-                                     robust=robust, max_remove=max_remove)
+                                     robust=robust, max_remove=max_remove, robust_params=robust_params)
     dataset = build_measured_dataset(payload)
     datum = _datum_of(payload)
     approx = dict(dataset.true_coordinates)
@@ -243,12 +271,25 @@ def adjust_measured_payload(
         "points": points, "observations": observations, "ellipses": ell,
     }
     if robust and robust != "none":
-        rob = robust_estimate(dataset, method=robust, datum=datum, approximate=approx)
+        rp = robust_kwargs(robust_params)
+        rob = robust_estimate(dataset, method=robust, datum=datum, approximate=approx,
+                              k0=rp["k0"], k1=rp["k1"], c=rp["c"])
+        hist = [{"iteration": int(h["iteration"]), "scale": h["scale"], "max_weight_change": h["max_weight_change"],
+                 "max_abs_z": h.get("max_abs_z"), "factors": h.get("factors", {}),
+                 "n_downweighted": len(h.get("factors", {}))} for h in (rob.robust_history or [])]
         result["robust"] = {
-            "method": robust, "converged": bool(rob.converged), "sigma0_hat": float(rob.sigma0_hat),
+            "method": robust, "k0": rp["k0"] if robust == "igg3" else None, "k1": rp["k1"] if robust == "igg3" else None,
+            "c": rp["c"] if robust == "huber" else None, "scale_mode": "mad",
+            "converged": bool(rob.converged), "sigma0_hat": float(rob.sigma0_hat),
+            "n_iterations": len(hist), "iterations": hist,
             "outliers": list(rob.outlier_labels), "suspected": list(rob.suspected_labels),
+            "rejected": list(rob.outlier_labels), "downweighted": list(rob.suspected_labels),
             "weights": {label: float(w) for label, w in zip(rob.active_labels, rob.observation_weight_factors)},
             "points": [{"name": n, "E": float(v[0]), "N": float(v[1])} for n, v in rob.coordinates.items()],
+            "comparison": {"baarda_removed": list(snoop.removed_labels), "robust_rejected": list(rob.outlier_labels),
+                           "only_baarda": sorted(set(snoop.removed_labels) - set(rob.outlier_labels)),
+                           "only_robust": sorted(set(rob.outlier_labels) - set(snoop.removed_labels)),
+                           "agree": set(snoop.removed_labels) == set(rob.outlier_labels)},
         }
     return _finite_or_none(result)
 
@@ -278,7 +319,8 @@ def _component_inputs(payload: Mapping[str, Any], kind: str) -> tuple:
 
 
 def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, test: str, alpha: float,
-                          global_alpha: float, robust: Optional[str], max_remove: Optional[int]) -> Dict[str, Any]:
+                          global_alpha: float, robust: Optional[str], max_remove: Optional[int],
+                          robust_params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Scenario with levelling and/or 3-D GNSS observations: each network type adjusted separately.
 
     Planar observations (if any) keep the planar result at the top level; the levelling / GNSS
@@ -290,15 +332,20 @@ def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, t
     from .store import NON_PLANAR_KINDS, _observation_kind
 
     components: List[Dict[str, Any]] = []
+    rk: Dict[str, Any] = {}
+    if robust and robust != "none":
+        rp = robust_kwargs(robust_params)
+        rk = {"robust": robust, "robust_k0": rp["k0"], "robust_k1": rp["k1"], "robust_c": rp["c"],
+              "robust_scale": rp["scale"]}
     for kind in extra:
         points, rows = _component_inputs(payload, kind)
         try:
             if kind == "leveling":
                 comp = adjust_leveling_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
-                                                max_remove=max_remove)
+                                                max_remove=max_remove, **rk)
             else:
                 comp = adjust_gnss3d_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
-                                              max_remove=max_remove)
+                                              max_remove=max_remove, **rk)
         except MeasuredNetworkError as exc:
             raise MeasuredDataError(str(exc)) from exc
         components.append(comp)
@@ -308,7 +355,7 @@ def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, t
         for key in ("heights", "ecef"):
             planar_payload.pop(key, None)
         result = adjust_measured_payload(planar_payload, test=test, alpha=alpha, global_alpha=global_alpha,
-                                         robust=robust, max_remove=max_remove)
+                                         robust=robust, max_remove=max_remove, robust_params=robust_params)
         result["network_type"] = "planar"
         types = ["planar"] + list(extra)
     else:
@@ -316,8 +363,6 @@ def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, t
         types = list(extra)
     result["network_types"] = types
     result["components"] = components
-    if robust and robust != "none":
-        result.setdefault("notes", []).append("稳健估计仅用于平面观测；水准 / GNSS 三维为最小二乘 + 数据探测")
     return _finite_or_none(result)
 
 
@@ -342,6 +387,7 @@ def run_measured_adjustment(
     force: bool = False,
     model: str = "separate",
     zeta: str = "none",
+    robust_params: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Adjust a project scenario's measured values; cached by input hash like design results.
 
@@ -354,18 +400,24 @@ def run_measured_adjustment(
 
     if model not in ("separate", "hybrid"):
         raise MeasuredDataError("model 只能是 separate 或 hybrid")
+    if robust not in (None, "none", "huber", "igg3"):
+        raise MeasuredDataError("robust 只能是 none / huber / igg3")
     options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none"}
-    if model == "hybrid":  # separate keeps the historical option set, so its cache keys do not move
-        if robust not in (None, "none"):
-            raise MeasuredDataError("联合平差暂不提供稳健估计（robust 请选 none）")
+    rp: Dict[str, Any] = {}
+    if robust not in (None, "none"):  # keys of runs without robust estimation do not move
+        rp = robust_kwargs(robust_params)
+        options.update(robust_params=rp, robust_v=2)
+    if model == "hybrid":
         options.update(model="hybrid", zeta=zeta, ellipses=2)
         return get_or_compute_result(path, scenario_id, options=options, force=force,
                                      compute=lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
-                                                                                   alpha=alpha))
+                                                                                   alpha=alpha, robust=robust,
+                                                                                   robust_params=rp or None))
     options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
     return get_or_compute_result(
         path, scenario_id, options=options, force=force,
-        compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust),
+        compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust,
+                                                        robust_params=rp or None),
     )
 
 
@@ -391,14 +443,20 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
 
 
 def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", test: str = "w",
-                          alpha: float = DEFAULT_ALPHA) -> Dict[str, Any]:
+                          alpha: float = DEFAULT_ALPHA, robust: Optional[str] = None,
+                          robust_params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Combined adjustment of a snapshot payload (:func:`ctrlnet.hybrid.adjust_hybrid`)."""
     from .hybrid import HybridError, adjust_hybrid, hybrid_inputs_from_payload
 
     points, rows, crs = hybrid_inputs_from_payload(payload)
+    rk: Dict[str, Any] = {}
+    if robust not in (None, "none"):
+        rp = robust_kwargs(robust_params)
+        rk = {"robust": robust, "robust_k0": rp["k0"], "robust_k1": rp["k1"], "robust_c": rp["c"],
+              "robust_scale": rp["scale"]}
     try:
         result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha,
-                               geoid=_payload_geoid(payload, zeta))
+                               geoid=_payload_geoid(payload, zeta), **rk)
     except HybridError as exc:
         raise MeasuredDataError(str(exc)) from exc
     return _finite_or_none(result)
@@ -500,8 +558,10 @@ def _planar_report_markdown(result: Mapping[str, Any], title: str) -> str:
         lines.append(f"| {p['name']} | {'是' if p['fixed'] else ''} | {p['E']:.4f} | {p['N']:.4f} | {_fmt(p['dE_mm'])} | {_fmt(p['dN_mm'])} | "
                      f"{_fmt(p.get('sigma_E_mm'))} | {_fmt(p.get('sigma_N_mm'))} |")
     if result.get("robust"):
+        from .robust_irls import robust_markdown
         rb = result["robust"]
-        lines += ["", f"## 稳健估计（{rb['method']}）", "", f"淘汰：{', '.join(rb['outliers']) or '无'}；可疑：{', '.join(rb['suspected']) or '无'}；σ̂0 = {_fmt(rb['sigma0_hat'], 3)}"]
+        lines += [""] + robust_markdown(rb, "##")
+        lines += [f"淘汰：{', '.join(rb['outliers']) or '无'}；可疑：{', '.join(rb['suspected']) or '无'}；σ̂0 = {_fmt(rb['sigma0_hat'], 3)}"]
     if result["dof"] > 0 and result["sigma0_hat"] < 1e-6:
         lines += ["", "> 注意：残差≈0，观测值与工程坐标完全一致，可能是由坐标反算的设计值而非外业实测值。"]
     lines += ["", "ΔE/ΔN = 平差坐标 − 工程中存储的近似坐标；σ 为验后（乘 σ̂0）。"]

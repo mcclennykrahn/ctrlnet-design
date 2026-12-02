@@ -7,7 +7,7 @@ Markdown / HTML / DOCX / PDF 报告。
 - **网型**：平面（距离、角度、方向、方位角）、水准（高差）、GNSS 三维基线（ECEF，完整 3×3 协方差），
   可分别平差，也可在同一解中**联合平差**（格网 E/N + 大地高 h + 高程异常 ζ 模型）。
 - **检验**：χ² 整体检验，Baarda w / Pope τ 迭代数据探测，多余观测分量 r_i、MDB；
-  平面网可附加 Huber / IGG-III 稳健估计。
+  平面、水准、GNSS 三维和联合平差都可附加 IGG-III（杨元喜等价权）/ Huber 稳健估计，输出每次迭代的权因子、被降权 / 剔除的观测，并和 Baarda 探测结果对照。
 - **设计**：先验点位精度、误差椭圆、边长相对精度、可靠性；方案对比；贪心 / 分支定界 / MILP 观测优化；
   DEM 通视约束。
 - **数据**：通用 CSV / JSON / Leica GSI 导入；平差成果导出为 CSV、GeoJSON、DXF；工程包（zip）导入导出。
@@ -46,7 +46,7 @@ ctrlnet serve   --project demo.sqlite          # http://127.0.0.1:8765 （只绑
 
 ```bash
 ctrlnet import field.csv --project demo.sqlite            # 把外业观测导入已有工程（CSV / JSON / GSI）
-ctrlnet adjust --project plan.sqlite --measured --test tau --robust igg3   # 平面工程：τ 检验 + 稳健估计
+ctrlnet adjust --project plan.sqlite --measured --test tau --robust igg3   # τ 检验 + 稳健估计（k0/k1 可用 --robust-k0/--robust-k1 改）
 ctrlnet network data/reference/ghilani_section_17_8_gps.json --format md   # 独立文件的水准网 / GNSS 网
 ctrlnet adjust --project demo.sqlite                       # 先验精度设计（不需要观测值）
 ctrlnet package --help                                     # 工程包导出 / 检查 / 导入
@@ -67,6 +67,7 @@ ctrlnet package --help                                     # 工程包导出 / �
 | §17.8 投影到 UTM 16N 后用联合平差引擎重算 | 与 ECEF 引擎相差 ≤ 1.9e-9 m |
 | 联合平差合成网，300 次蒙特卡洛 | σ̂0² 均值 0.982（期望 1 ± 0.019），χ² 拒绝 14/300（期望约 15），P6 的 σH 实测 2.585 mm、先验 2.650 mm |
 | 平差前闭合差检核：水准环 / 路线、GNSS 同步环 / 异步环（按基线 `session` 或起止时间推断）、表 3 边数上限、表 2 平均边长、山区限差 | 手算算例：同步三边环限差 1.7321 / 3.0 mm（附录 F），含 AB 的两个三角形 W_X = 1.5 mm 合格、2.0 mm 超限；异步 6 边环 3√6σ = 36.742 mm（GB 50026 为 24.495 mm）；7 边环 B/C 级超限、D/E 级合格；C 级平均边长 17 km 在 2009（20 km）合格、2024（15 km）超限；山区 W = +28 mm 的环，三等平原 24 mm 超限、山区 30 mm 合格 |
+| 稳健估计 IGG-III（k0 1.5 / k1 3.0）与 Huber（c 1.345），标准化残差含多余观测分量 r_i；联合平差合成网 +30 mm 水准 L34、+60 mm GNSS G45-Z、+15″ 角度；Ghilani 例 12.1 水准与 §17.8 GNSS 加粗差 | IGG-III 三个联合算例都只剔除所加粗差，与 Baarda 一致；L34 解与无粗差解差 0.36 mm（含粗差最小二乘 6.1 mm）；Huber 降权不剔除（L34 权 < 0.6，距无粗差解 2.8 mm）；教材水准 DA +30 mm / AC +60 mm、GNSS FC / AE / BD 同样定位；三点共同决定一点的距离粗差（D46）无法区分时回退 Huber 并提示 |
 | 中国坐标系：CGCS2000 / Xian 1980 / Beijing 1954 的 192 个 6° / 3° 高斯-克吕格 EPSG（EPSG Dataset v12.029，proj.db 读出） | 对照 PROJ 9.8.1 的正反算（192 CRS × 3 点）最大差 2.8e-9 m / 3.2e-9 m；EPSG 对这些基准只有 6 条 Beijing 1954→WGS 84 区域参数，Xian 1980 ↔ CGCS2000 等没有公开参数，只提供公共点解算流程 |
 | 平差报告 DOCX（python-docx，不依赖 pandoc） | 回读含目录、第 1–13 节、闭合差、复现命令与 Markdown 相同的关键数值；LibreOffice 转 PDF 可打开，pdftotext 能读出这些章节 |
 | 地方独立坐标系（任意中央经线、加常数、投影高程面）与网页 CRS 选择器 | 对照 PROJ 9.8.1（同椭球纯投影，6 组 × 5 点，含椭球放大 a′=a(1+h0/R)）最大差约 7e-9 m；写入工程后按经纬度重算平面坐标 |
@@ -88,7 +89,7 @@ ctrlnet package --help                                     # 工程包导出 / �
 - 内部单位：长度 m，角度 rad；显示时距离和高差用 mm，角度用角秒。残差 = 观测值 − 平差值，
   验后中误差乘以 σ̂0。
 - 联合平差的平面观测必须先归算到格网；ζ 模型有 none / given / constant / plane，以及导入的
-  大地水准面/高程异常格网 grid / grid_offset（`ctrlnet geoid import`，GTX / ISG 2.0 / ESRI ASCII / GeoTIFF，双线性内插）；只做 Baarda w 检验，不做稳健估计。联合设计精度（先验 σ、r_i、MDB）：`ctrlnet adjust --model hybrid`（不加 --measured）或面板「联合设计精度」。
+  大地水准面/高程异常格网 grid / grid_offset（`ctrlnet geoid import`，GTX / ISG 2.0 / ESRI ASCII / GeoTIFF，双线性内插）；联合平差只做 Baarda w 检验（不做 τ），稳健估计为可选的 IGG-III / Huber。联合设计精度（先验 σ、r_i、MDB）：`ctrlnet adjust --model hybrid`（不加 --measured）或面板「联合设计精度」。
 - 闭合差检核：同步环 / 异步环优先用基线的 `session` 列；没有标签但有起止时间时，按时间重叠自动分时段（软件规则，不是规范算法）。没有 session 也没有成对时间时全部按异步环检核并在结果里写明。同步环限差 √3/5·σ、3/5·σ 来自 GB/T 18314-2009 附录 F，n 边同步环的一般式取自 GB 50026-2007 §3.2.11。表 3 边数上限 B/C/D/E = 6/6/8/10（2009 含附合路线，2024 条文只写异步环）。2009 表 2 平均边长 E = 3 km、C = 20 km 转引自教学材料，未打开官方 PDF 原页，允许自定义。水准山区限差只实现 GB/T 12898 表 9 的三 / 四等 ±15√L / ±25√L，没有按山区测站数取整（4√n、6√n）。
 - 中国坐标系：Xian 1980 ↔ CGCS2000、Beijing 1954 ↔ CGCS2000、CGCS2000 ↔ WGS 84 在 EPSG 里没有公布参数，ctrlnet 不提供也不编造，只给公共点解算流程；Beijing 1954 → WGS 84 只有 6 条区域参数（精度 1–15 m）；已弃用的 EPSG 21473–21483 与 New Beijing（4555）不作投影；不含垂直基准和 NADCON 类格网。自定义 TM 只改投影，椭球不同时不会自动做基准转换。
 - 水准测段串联时，粗差无法定位到具体是哪一段，报告会把这种情况列出来。

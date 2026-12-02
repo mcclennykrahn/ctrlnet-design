@@ -149,8 +149,10 @@ def test_store_web_and_cli(tmp_path, capsys):
     assert r["dof"] == 19 and max(abs(p["H"] - direct[p["name"]]["H"]) for p in r["points"]) < 1e-7
     design = get_or_compute_result(db, "base", options={"confidence": 0.95})
     assert "planar" in design["summary"]["component_errors"] and design["summary"]["max_sigma_H_mm"] > 0
-    with pytest.raises(MeasuredDataError, match="稳健"):
-        run_measured_adjustment(db, "base", model="hybrid", robust="igg3")
+    rob = run_measured_adjustment(db, "base", model="hybrid", zeta="plane", robust="igg3")
+    assert rob["robust"]["method"] == "igg3" and rob["robust"]["converged"] and "iterations" in rob["robust"]
+    with pytest.raises(MeasuredDataError, match="k0"):
+        run_measured_adjustment(db, "base", model="hybrid", zeta="plane", robust="igg3", robust_params={"k0": 3.0, "k1": 2.0})
     with TestClient(create_app(db, thesis_db=tmp_path / "t.sqlite")) as client:
         assert client.get("/api/project").status_code == 200
         body = client.get("/api/adjust/measured", params={"scenario": "base", "model": "hybrid", "zeta": "plane"}).json()

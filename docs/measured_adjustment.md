@@ -15,7 +15,9 @@ are reported as errors, as are missing or invalid values (all problems are liste
 Pipeline (engine `ctrlnet.robust`): Gauss-Newton least squares from the stored coordinates
 -> chi-square global test (alpha 0.05) -> iterative data snooping, Baarda w (default,
 alpha 0.001, |w| > 3.29) or Pope tau -> final re-adjustment; optional robust IRLS
-(IGG-III or Huber) reported alongside. Output: adjusted coordinates, shift from the input
+(IGG-III or Huber) reported alongside (planar, levelling, 3-D GNSS and the combined model; per-iteration
+weight factors, down-weighted / rejected observations and a comparison with the Baarda removal, see
+[Robust estimation](hybrid_adjustment.md#robust-estimation-igg-iii--huber)). Output: adjusted coordinates, shift from the input
 coordinates, a priori and a posteriori standard deviations, residuals (mm / arcsec),
 test statistics, redundancy numbers r_i, removed/flagged observations. Results are cached
 in the project database by input hash, like design results.
@@ -24,9 +26,11 @@ in the project database by input hash, like design results.
 ctrlnet adjust --project proj.sqlite --scenario base --measured            # JSON
 ctrlnet adjust --project proj.sqlite --measured --format md --out r.md      # Markdown report
 ctrlnet adjust --project proj.sqlite --measured --test tau --alpha 0.01 --robust igg3
+ctrlnet adjust --project proj.sqlite --measured --robust igg3 --robust-k0 1.5 --robust-k1 3.0   # thresholds (user-set values allowed)
+ctrlnet network data/reference/ghilani_section_17_8_gps.json --robust huber --robust-c 1.345 --format md
 ```
 
-Web: dashboard panel **实测平差 · 粗差探测**, API `GET /api/adjust/measured?scenario=&test=w|tau&robust=none|huber|igg3&alpha=&format=json|md`.
+Web: dashboard panel **实测平差 · 粗差探测**, API `GET /api/adjust/measured?scenario=&test=w|tau&robust=none|huber|igg3&robust_k0=&robust_k1=&robust_c=&robust_scale=prior|mad&alpha=&format=json|md`.
 
 ## Validation against a published example
 

@@ -369,11 +369,127 @@ def _solve(model: _Model, active: Sequence[int], max_iter: int):
     return x, A, v, Q, P, Qx, owner, comp, converged, it
 
 
+def _check_rank(N: np.ndarray) -> None:
+    """Rank test of the normal matrix after diagonal scaling (metre and radian unknowns differ by many orders)."""
+    d = np.diag(N)
+    if np.any(d <= 0.0) or np.linalg.matrix_rank(N / np.sqrt(np.outer(d, d)), tol=1e-11) < N.shape[0]:
+        raise HybridError("联合平差法方程秩亏：检查基准（平面固定点、fixed_h / fixed_3d）及 zeta 模型是否可估")
+
+
+def _solve_weighted(model: _Model, rows_idx: Sequence[int], gamma: np.ndarray, max_iter: int) -> Dict[str, Any]:
+    """Gauss-Newton with equivalent weights: observation ``k`` has covariance Q_k / gamma[k] (robust IRLS step).
+
+    Returns the converged x, the final linearisation (A, v = observed − adjusted, nominal covariance Q0 of the rows)
+    and the observation index of every row (−1: height-datum pseudo-observation)."""
+    from .robust_irls import equivalent_cov
+
+    x = model.x0.copy()
+    converged = False
+    for _it in range(1, max_iter + 1):
+        A, l, Q0, owner, comp = model.linearise(x, rows_idx)
+        own = np.asarray(owner, dtype=int)
+        g_rows = np.where(own >= 0, gamma[np.clip(own, 0, None)], 1.0)
+        P = np.linalg.inv(equivalent_cov(Q0, g_rows))
+        N = A.T @ P @ A
+        _check_rank(N)
+        dx = np.linalg.solve(N, A.T @ P @ l)
+        x = x + dx
+        lin = [abs(dx[i]) for i, nm in enumerate(model.names) if not nm.startswith("w_")]
+        if (max(lin) if lin else 0.0) < 1e-7:
+            converged = True
+            break
+    A, l, Q0, owner, comp = model.linearise(x, rows_idx)
+    own = np.asarray(owner, dtype=int)
+    g_rows = np.where(own >= 0, gamma[np.clip(own, 0, None)], 1.0)
+    P = np.linalg.inv(equivalent_cov(Q0, g_rows))
+    N = A.T @ P @ A
+    Qx = np.linalg.inv(N)
+    v = l - A @ np.linalg.solve(N, A.T @ P @ l)
+    return {"x": x, "A": A, "v": v, "Q0": Q0, "owner": own, "comp": comp, "Qx": Qx, "converged": converged}
+
+
+def _robust_block(model: _Model, rows: Sequence[Mapping[str, Any]], *, method: str, k0: float, k1: float, c: float,
+                  scale: str, max_iter: int, x_ls: np.ndarray, x_baarda: np.ndarray, removed: Sequence[int]) -> Dict[str, Any]:
+    """Huber / IGG-III iteratively reweighted solution of the combined system, compared with LS and Baarda."""
+    from .robust_irls import REJECT_BELOW, irls
+
+    idx = list(range(len(rows)))
+    labels = [str(r.get("id")) for r in rows]
+    res = irls(lambda g: _solve_weighted(model, idx, g, max_iter), len(rows), labels,
+               method=method, k0=k0, k1=k1, c=c, scale=scale)
+    sol = res["solution"]
+    x = sol["x"]
+    gamma = res["gamma"]
+    obs_out = []
+    for k, r in enumerate(rows):
+        obs_out.append({"id": labels[k], "kind": r["kind"], "weight": float(0.0 if gamma[k] <= REJECT_BELOW else gamma[k]),
+                        "status": res["status"][k], "z_initial": float(res["z_initial"][k]),
+                        "z_final": float(res["z_final"][k]), "redundancy": float(res["redundancy"][k])})
+
+    def coords(xv: np.ndarray) -> Dict[str, Dict[str, float]]:
+        out: Dict[str, Dict[str, float]] = {}
+        for name in model.pts:
+            item: Dict[str, float] = {}
+            if ("E", name) in model.index:
+                e, n = model.coord(xv, name)
+                item.update(E=float(e), N=float(n))
+            if ("h", name) in model.index:
+                try:
+                    h = model.height(xv, name)
+                    z, _dz = model.zeta(xv, name)
+                    item.update(h=float(h), H=float(h - z))
+                except HybridError:
+                    pass
+            if item:
+                out[name] = item
+        return out
+
+    c_rob, c_ls, c_bd = coords(x), coords(x_ls), coords(x_baarda)
+
+    def diff(a: Dict[str, Dict[str, float]], b: Dict[str, Dict[str, float]]) -> Dict[str, Any]:
+        worst, worst_name, per = 0.0, None, {}
+        for name, item in a.items():
+            o = b.get(name, {})
+            d = {key: (item[key] - o[key]) * 1000.0 for key in ("E", "N", "h") if key in item and key in o}
+            if d:
+                per[name] = d
+                m = max(abs(v) for v in d.values())
+                if m > worst:
+                    worst, worst_name = m, name
+        return {"max_mm": worst, "at": worst_name, "per_point_mm": per}
+
+    baarda_removed = [str(rows[k].get("id")) for k in removed]
+    rej = list(res["rejected"])
+    return {
+        "method": method, "k0": res["k0"], "k1": res["k1"], "c": res["c"], "scale_mode": scale,
+        "converged": bool(res["converged"] and sol["converged"]), "n_iterations": res["n_iterations"],
+        "warm_start": res["warm_start"], "fallback": res["fallback"], "rank_protected": res["rank_protected"],
+        "iterations": res["iterations"], "observations": obs_out,
+        "rejected": rej, "downweighted": list(res["downweighted"]),
+        "outliers": rej,  # same name as the planar robust block
+        "points": [dict(name=n, **v) for n, v in c_rob.items()],
+        "weights": {labels[k]: o["weight"] for k, o in enumerate(obs_out) if o["weight"] < 1.0},
+        "comparison": {
+            "baarda_removed": baarda_removed, "robust_rejected": rej,
+            "only_baarda": sorted(set(baarda_removed) - set(rej)), "only_robust": sorted(set(rej) - set(baarda_removed)),
+            "robust_downweighted_not_baarda": sorted(set(res["downweighted"]) - set(baarda_removed)),
+            "agree": set(baarda_removed) == set(rej),
+            "robust_vs_ls": diff(c_rob, c_ls), "robust_vs_baarda": diff(c_rob, c_bd),
+            "baarda_vs_ls": diff(c_bd, c_ls),
+        },
+    }
+
+
 def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
                   crs: Optional[str] = None, zeta: str = "none", test: str = "w", alpha: float = 0.001,
                   global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30,
-                  geoid: Any = None) -> Dict[str, Any]:
+                  geoid: Any = None, robust: Optional[str] = None, robust_k0: float = 1.5,
+                  robust_k1: float = 3.0, robust_c: float = 1.345, robust_scale: str = "prior") -> Dict[str, Any]:
     """Combined measured adjustment; see the module docstring for the model.
+
+    ``robust`` = ``igg3`` | ``huber`` additionally runs the equivalent-weight IRLS of :mod:`ctrlnet.robust_irls` on
+    all observations and reports it under ``result["robust"]`` (per-iteration factors, down-weighted / rejected
+    observations, coordinates, comparison with the least-squares and Baarda results); the LS + Baarda results stay.
 
     ``points``: name, E, N, fixed (planar), H (levelled height, for ``fixed_h``), fixed_h, fixed_3d, ecef
     [X, Y, Z], h (ellipsoidal, optional approximation), zeta_m (for ``zeta='given'``).
@@ -405,9 +521,12 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     first_stats: Dict[int, Any] = {}
     removal_stat: Dict[int, float] = {}
     g0 = None
+    x_ls = None
     limit = len(rows) if max_remove is None else int(max_remove)
     while True:
         x, A, v, Q, P, Qx, owner, comp, converged, iters = _solve(model, active, max_iter)
+        if x_ls is None:
+            x_ls = x.copy()
         n, u = A.shape
         dof = n - u
         vtpv = float(v @ P @ v)
@@ -456,6 +575,14 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
                      "stopped_by_limit": len(removed) >= limit and worst[0] > crit},
         "datum": "fixed",
     })
+    if robust not in (None, "none"):
+        from .robust_irls import RobustError
+        try:
+            result["robust"] = _robust_block(model, rows, method=robust, k0=robust_k0, k1=robust_k1, c=robust_c,
+                                             scale=robust_scale, max_iter=max_iter, x_ls=x_ls, x_baarda=x,
+                                             removed=removed)
+        except RobustError as exc:
+            raise HybridError(str(exc)) from exc
     return result
 
 
@@ -675,6 +802,10 @@ def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差
             st = f(o.get("statistic", o.get("statistic_at_removal")))
             rr = f(o.get("redundancy"), 3)
         lines.append(f"| {o['id']} {o['label']} | {o['kind']} | {res} | {st} | {rr} | {o['status']} |")
+    if result.get("robust"):
+        from .robust_irls import robust_markdown
+        lines.append("")
+        lines += robust_markdown(result["robust"], "##")
     return "\n".join(lines) + "\n"
 
 
