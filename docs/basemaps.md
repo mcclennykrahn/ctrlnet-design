@@ -221,9 +221,9 @@ ctrlnet tiles import-orthophoto survey16.tif survey.mbtiles \
   --attribution "Survey provider; permitted local use"
 ```
 
-Alpha always uses the full 0–65535 range (0 transparent, 65535 opaque), independent
-of display contrast. Uint16 alpha combined with nodata or an independent mask is
-rejected: merge those coverage definitions into alpha before import. Uint16 palette,
+Uint16 alpha always uses the full 0–65535 range (0 transparent, 65535 opaque),
+independent of display contrast; uint8 alpha uses 0–255. For either bit depth,
+alpha combined with nodata or an independent mask is rejected: merge those coverage definitions into alpha before import. Uint16 palette,
 signed/float samples and automatic contrast are unsupported.
 
 The importer does not support polar / dateline-crossing coverage. It does not infer rights from the file;

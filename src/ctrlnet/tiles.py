@@ -202,12 +202,12 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096, d
                 for index, color in src.colormap(1).items():
                     colors[index] = color[:3]
             has_alpha = src.colorinterp[-1] == ColorInterp.alpha
-            if uint16 and has_alpha and (src.nodata is not None or any(
+            if has_alpha and (src.nodata is not None or any(
                     MaskFlags.per_dataset in flags and MaskFlags.alpha not in flags
                     for flags in src.mask_flag_enums)):
                 # GDAL's existing-alpha warp can ignore an additional mask/nodata
                 # definition. Reject ambiguity instead of publishing opaque holes.
-                raise ValueError('uint16 alpha 不能同时带 nodata / 独立 mask；请先合并为 alpha')
+                raise ValueError('alpha 不能同时带 nodata / 独立 mask；请先合并为 alpha')
             # Reject pole/dateline-spanning footprints rather than silently clipping them.
             west, south, east, north = transform_bounds(src.crs, 'EPSG:4326', *src.bounds, densify_pts=41)
             if not (-180 <= west < east <= 180 and -85.05112878 <= south < north <= 85.05112878):

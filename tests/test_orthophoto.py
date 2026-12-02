@@ -219,22 +219,26 @@ def test_uint8_rejects_display_range(tmp_path):
     assert not out.exists()
 
 
+@pytest.mark.parametrize('dtype', ['uint8', 'uint16'])
 @pytest.mark.parametrize('count', [2, 4])
 @pytest.mark.parametrize('coverage', ['alpha', 'mask', 'nodata'])
-def test_uint16_alpha_independent_of_display_range(tmp_path, count, coverage):
-    """Opacity uses the full uint16 range, never the radiometric contrast range."""
+def test_alpha_independent_of_display_range(tmp_path, count, coverage, dtype):
+    """Reject ambiguous coverage for either depth; preserve plain alpha exactly."""
     from rasterio.enums import ColorInterp
-    src, out = tmp_path/'alpha16.tif', tmp_path/'alpha16.mbtiles'
+    src, out = tmp_path/'alpha.tif', tmp_path/'alpha.mbtiles'
+    sixteen = dtype == 'uint16'
+    limits = (1000, 5000) if sixteen else None
+    intensity = 3000 if sixteen else 128
     with rasterio.open(src, 'w', driver='GTiff', width=256, height=256,
-                       count=count, dtype='uint16', crs='EPSG:3857',
+                       count=count, dtype=dtype, crs='EPSG:3857',
                        nodata=0 if coverage == 'nodata' else None,
                        transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT,
                                              WEB_MERCATOR_LIMIT, 256, 256)) as dst:
         dst.colorinterp = ((ColorInterp.gray, ColorInterp.alpha) if count == 2 else
                            (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha))
-        data = np.full((count, 256, 256), 3000, dtype='uint16')
+        data = np.full((count, 256, 256), intensity, dtype=dtype)
         # Transparent, quarter, half and opaque coverage, all at the same intensity.
-        for i, opacity in enumerate([0, 16448, 32896, 65535]):
+        for i, opacity in enumerate(([0, 16448, 32896, 65535] if sixteen else [0, 64, 128, 255])):
             data[-1, :, i*64:(i+1)*64] = opacity
         if coverage == 'nodata':
             data[:-1, :64] = 0
@@ -247,14 +251,14 @@ def test_uint16_alpha_independent_of_display_range(tmp_path, count, coverage):
     if coverage != 'alpha':
         with pytest.raises(ValueError, match='合并为 alpha'):
             orthophoto_to_mbtiles(src, out, [0, 1], attribution='synthetic',
-                                  display_range=(1000, 5000))
+                                  display_range=limits)
         assert not out.exists()
         assert not list(tmp_path.glob('.orthophoto-*'))
         assert src.read_bytes() == before
         return
     assert main(['tiles', 'import-orthophoto', str(src), str(out), '--min-zoom', '0',
-                 '--max-zoom', '1', '--attribution', 'Synthetic uint16 alpha fixture',
-                 '--display-range', '1000', '5000']) == 0
+                 '--max-zoom', '1', '--attribution', 'Synthetic alpha fixture'] +
+                (['--display-range', '1000', '5000'] if sixteen else [])) == 0
     assert src.read_bytes() == before
     with MBTiles(out, readonly=True) as db:
         tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
