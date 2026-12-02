@@ -943,6 +943,8 @@
     const ra = document.getElementById("measured-reliab-alpha"), rp = document.getElementById("measured-reliab-power");
     if (ra && String(ra.value).trim() !== "") query += "&reliability_alpha=" + encodeURIComponent(String(ra.value).trim());
     if (rp && String(rp.value).trim() !== "") query += "&reliability_power=" + encodeURIComponent(String(rp.value).trim());
+    const js = document.getElementById("measured-joint-snooping");  // report's measured section: same snooping mode
+    if (js && js.value && model && model.value !== "hybrid") query += "&joint_snooping=" + encodeURIComponent(js.value);
     const conf = document.getElementById("measured-confidence");  // …at the same ellipse confidence level
     if (conf && conf.value !== "95") query += "&confidence=" + encodeURIComponent(conf.value);
     const grade = document.getElementById("closure-grade");  // the report's closure section uses the closure panel's grade / a / b
@@ -1966,6 +1968,17 @@
       importBtn.disabled = true; status.textContent = "正在导入 " + file.name + "…";
       try {
         const text = await file.text();
+        if (document.getElementById("measured-format").value === "session-covariance") {
+          const r2 = await fetch("/api/observations/session-covariance", {
+            method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
+            body: JSON.stringify({scenario: state.selectedScenario, text: text, format: /\.csv$/i.test(file.name) ? "csv" : "auto"}),
+          });
+          const d2 = await r2.json();
+          if (!r2.ok) throw new Error(d2.detail || ("HTTP " + r2.status));
+          status.textContent = "已导入 " + d2.n_sessions + " 个时段的协方差（" + d2.n_cross_blocks + " 个跨基线块，版本 " + d2.version + "）。" + d2.note + " 点击“运行实测平差”。";
+          window.ctrlnetMeasuredImport = d2;
+          return;
+        }
         const response = await fetch("/api/observations/import", {
           method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
           body: JSON.stringify({scenario: state.selectedScenario, text: text, filename: file.name,

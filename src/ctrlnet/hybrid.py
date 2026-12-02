@@ -69,6 +69,23 @@ def _angle_value(row: Mapping[str, Any]) -> Optional[float]:
     return None
 
 
+def _joint_groups(model: "_Model", owner: Sequence[int]) -> Dict[str, Any]:
+    """``joint_groups`` argument of ``reliability_of_system`` for the correlated GNSS baselines still in the system."""
+    if not model.cross:
+        return {}
+    from .gnss_corr import groups_from_blocks
+    live = sorted({int(k) for k in owner if k >= 0})
+    ids = {k: str(model.rows[k].get("id")) for k in live}
+    sess = {k: (str(model.rows[k].get("session")).strip() or None) if model.rows[k].get("session") else None for k in live}
+    gl = groups_from_blocks(model.cross, ids, sess, live)
+    return {"joint_groups": gl} if gl else {}
+
+
+def _cov3(c: Any) -> np.ndarray:
+    a = [float(v) for v in c]
+    return np.array([[a[0], a[1], a[2]], [a[1], a[3], a[4]], [a[2], a[4], a[5]]])
+
+
 class _Model:
     """Parameter bookkeeping and observation functions for one hybrid system."""
 
@@ -90,6 +107,20 @@ class _Model:
         if "gnss3d" in kinds and self.tm is None:
             raise HybridError(f"联合平差含 GNSS 三维基线时需要横轴墨卡托 CRS（UTM EPSG:326xx/327xx 或 CGCS2000 3° 带），"
                               f"当前 CRS = {crs!r}")
+        # cross-baseline covariance of 3-D GNSS baselines of one session (ctrlnet.gnss_corr); empty = independent baselines
+        self.cross: Dict[Tuple[int, int], np.ndarray] = {}
+        gidx = [k for k, r in enumerate(self.rows) if r["kind"] == "gnss3d"]
+        if any(self.rows[k].get("cross_cov") for k in gidx):
+            from .gnss_corr import CorrelationError, check_session_psd, cross_blocks_from_rows
+            gids = [str(self.rows[k].get("id")) for k in gidx]
+            try:
+                blocks = cross_blocks_from_rows([self.rows[k] for k in gidx], gids)
+                if blocks:
+                    covs = [_cov3(self.rows[k]["cov"]) for k in gidx]
+                    check_session_psd(covs, blocks, gids)
+            except CorrelationError as exc:
+                raise HybridError(str(exc)) from exc
+            self.cross = {(gidx[i], gidx[j]): m for (i, j), m in blocks.items()}
         missing = sorted({n for r in self.rows for n in self.endpoints(r) if n not in self.pts})
         if missing:
             raise HybridError("观测引用了不存在的点：" + ", ".join(missing))
@@ -346,13 +377,23 @@ class _Model:
         Q = np.zeros((size, size))
         i = 0
         gs = getattr(self, "group_scale", None) or {}
+        start: Dict[int, int] = {}
         for b in blocks:
             m = b.shape[0]
             fac = 1.0
             if gs and owner[i] >= 0:
                 fac = float(gs.get(KIND_GROUP.get(self.rows[owner[i]]["kind"]), 1.0))
+            if owner[i] >= 0:
+                start[owner[i]] = i
             Q[i:i + m, i:i + m] = b * fac
             i += m
+        for (ka, kb), blk in self.cross.items():
+            if ka in start and kb in start:
+                fa = float(gs.get(KIND_GROUP.get(self.rows[ka]["kind"]), 1.0)) if gs else 1.0
+                fb = float(gs.get(KIND_GROUP.get(self.rows[kb]["kind"]), 1.0)) if gs else 1.0
+                a, b_ = start[ka], start[kb]
+                Q[a:a + 3, b_:b_ + 3] = blk * sqrt(fa * fb)
+                Q[b_:b_ + 3, a:a + 3] = blk.T * sqrt(fa * fb)
         return A, np.array(l_rows), Q, owner, comp
 
     @staticmethod
@@ -699,7 +740,7 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
             kinds.append(str(r["kind"]))
     rel = reliability_of_system(A, Q, Qx, labels=labels, kinds=kinds, owner=owner,
                                 param_names=list(model.names), alpha=ra, power=rp,
-                                residuals=v, vtpv=vtpv, dof=int(dof))
+                                residuals=v, vtpv=vtpv, dof=int(dof), **_joint_groups(model, owner))
     merge_reliability(result["observations"], rel)
     result["ellipses"] = _hybrid_ellipses(model, rows, active, x, Qx * s0 ** 2, int(dof), dof > 0, result["points"])
     result.update({
@@ -1194,7 +1235,7 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
             r = rows[int(owner[i])]
             labels_d.append(str(r.get("id"))); kinds_d.append(str(r["kind"]))
     rel = reliability_of_system(A, Q, Qx, labels=labels_d, kinds=kinds_d, owner=owner,
-                                param_names=list(model.names), alpha=0.05, power=0.80)
+                                param_names=list(model.names), alpha=0.05, power=0.80, **_joint_groups(model, owner))
     merge_reliability(obs_out, rel)
     free_en = [p for p in pts_out if "sigma_E_mm" in p]
     free_h = [p for p in pts_out if "sigma_H_mm" in p and not p["fixed_h"]]

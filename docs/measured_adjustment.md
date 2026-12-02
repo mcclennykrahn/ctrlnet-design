@@ -258,6 +258,25 @@ The Markdown / HTML / DOCX / PDF report, the measured panel (columns r_i, MDB, �
 `/api/adjust/measured` all show the block. A levelling or GNSS-only project does too
 (`tests/test_reliability_product.py`).
 
+## Cross-baseline correlation (same-session GNSS baselines)
+
+Baselines of one session that share a receiver are correlated. By default they are treated as independent; when the
+full session covariance (`3n×3n`) is imported (`ctrlnet import … --session-covariance`, `/api/observations/session-covariance`,
+or `cross_cov` on the rows) the adjustment (separate, hybrid, robust, design), `r_i` / MDB / external reliability, a
+q = 3n session test and the closure-loop covariance check all use the full observation covariance. Formats, limits and the
+synthetic validation (σ̂0², coverage, false-alarm and detection rates, ignoring vs modelling the correlation) are in
+`docs/gnss_session_covariance.md`.
+
+## Reports: whole-baseline snooping and design cache
+
+`/api/report?joint_snooping=chi2|f` (CLI `--measured-joint-snooping chi2|f`, the dashboard's report links when the
+measured panel's select is set) runs the §12 adjustment with the whole-baseline iterative snooping of
+`--joint-snooping`; the reproduce command in §13 carries the flag. The report cache key only gains the option when set
+(default keys do not move); the hybrid model rejects it (HTTP 400). The cached design result carries a revision per
+scenario kind: GNSS scenarios (q-dimensional MDB in the design, session blocks) are revision 4, all other scenarios stay at
+revision 3, so a result cached by an older version is recomputed while the committed demo sample (no GNSS observation)
+stays fresh and is not rewritten.
+
 ## In the design report
 
 `python -m ctrlnet.report` / `ctrlnet report` (Markdown, HTML, DOCX via python-docx, optional PDF) and the dashboard

@@ -147,7 +147,7 @@ def test_design_report_section(tmp_path):
 
 
 def test_cached_design_without_revision_is_recomputed(tmp_path):
-    from ctrlnet.store import DESIGN_REVISION, connect
+    from ctrlnet.store import DESIGN_REVISION_GNSS as DESIGN_REVISION, connect
     db = tmp_path / "g.sqlite"
     build("gnss", db)
     res = get_or_compute_result(db, options={"confidence": 0.95})
@@ -161,3 +161,32 @@ def test_cached_design_without_revision_is_recomputed(tmp_path):
     assert again["design_revision"] == DESIGN_REVISION and again["components"]["gnss3d"]["ellipses"]["points"]
     assert get_or_compute_result(db, compute=lambda _p: {"value": 1}, force=True)["value"] == 1
     assert get_or_compute_result(db)["value"] == 1  # custom (non-design) results are not treated as stale
+
+
+def test_design_revision_is_per_scenario_kind(tmp_path):
+    """GNSS scenarios (q-dimensional MDB in the design) are revision 4; others keep 3, so a committed demo sample stays fresh."""
+    from ctrlnet.store import DESIGN_REVISION, DESIGN_REVISION_GNSS, connect, design_revision
+    assert DESIGN_REVISION_GNSS == DESIGN_REVISION + 1
+    g, p = tmp_path / "g.sqlite", tmp_path / "p.sqlite"
+    build("gnss", g)
+    build("leveling", p)
+    rg = get_or_compute_result(g, options={"confidence": 0.95})
+    rp = get_or_compute_result(p, options={"confidence": 0.95})
+    assert rg["design_revision"] == DESIGN_REVISION_GNSS and rp["design_revision"] == DESIGN_REVISION
+    assert rg["components"]["gnss3d"]["reliability"].get("joint_summary")
+    # a GNSS result cached at revision 3 (before the joint design block) is recomputed; a planar one at 3 is kept
+    old = json.loads(json.dumps(rg))
+    old["design_revision"] = DESIGN_REVISION
+    old["components"]["gnss3d"]["reliability"].pop("joint_summary", None)
+    old["marker"] = "stale"
+    with connect(g) as conn:
+        conn.execute("UPDATE results SET result_json=?", (json.dumps(old),))
+    again = get_or_compute_result(g, options={"confidence": 0.95})
+    assert again["design_revision"] == DESIGN_REVISION_GNSS and "marker" not in again
+    assert again["components"]["gnss3d"]["reliability"].get("joint_summary")
+    kept = json.loads(json.dumps(rp))
+    kept["marker"] = "kept"
+    with connect(p) as conn:
+        conn.execute("UPDATE results SET result_json=?", (json.dumps(kept),))
+    assert get_or_compute_result(p, options={"confidence": 0.95}).get("marker") == "kept"
+    assert design_revision({"scenario": {}, "observations": []}) == DESIGN_REVISION

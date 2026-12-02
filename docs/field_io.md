@@ -145,6 +145,13 @@ ctrlnet adjust --project proj.sqlite --measured --format dxf      --out network.
   `OBS_ANGLE`, `OBS_DIRECTION`, `OBS_AZIMUTH`, `OBS_REMOVED`; POINT + TEXT per station, LINE per
   observation leg. Non-ASCII names are written as `\U+XXXX`. Checked with ezdxf 1.x (audit: 0 errors).
 
+### Same-session baseline covariance
+
+`ctrlnet import sessions.json --project p.sqlite --scenario base --session-covariance` (or `POST /api/observations/session-covariance`,
+or the measured panel's import with format 「同一时段基线协方差」) attaches full session covariances (3n×3n JSON, or CSV
+`session,baseline_a,comp_a,baseline_b,comp_b,value`) to GNSS baselines already in the scenario. These are this software's
+own generic formats, not vendor formats; see `docs/gnss_session_covariance.md`. Without it baselines are independent.
+
 ### Projects with levelling / 3-D GNSS networks
 
 Each network type is adjusted separately (planar, levelling, 3-D GNSS) with its own χ² test and data

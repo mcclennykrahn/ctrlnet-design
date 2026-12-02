@@ -937,6 +937,7 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
         obs.append(row)
     if not obs:
         raise ClosureError("没有基线")
+    cov_info = _loop_covariance_inputs(baselines, obs)
     infer_meta = None
     if infer_session:
         obs, infer_meta = infer_sessions(obs)
@@ -967,6 +968,11 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
                           "limit_component_mm": lim_c, "limit_mm": lim_s, "ok": ok,
                           "ratio": max(float(np.max(np.abs(w))) / lim_c, ws / lim_s),
                           "ppm": ws / (sum(lp["lengths"]) / 1000.0) if lp["kind"] in ("loop", "sync_loop") else None})
+    if cov_info is not None:  # only when cross-baseline covariances were imported: other projects' output is unchanged
+        for lp, rec in zip(sync_loops + loops, out_loops):
+            chk = _loop_cov_check(lp, cov_info)
+            if chk is not None:
+                rec["cov_check"] = chk
     out_rep = []
     for rp in repeats:
         ds_mm = abs(rp["lengths"][1] - rp["lengths"][0]) * 1000.0
@@ -1025,6 +1031,85 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
     if ring is not None:
         res["ring_sides"] = ring
     return res
+
+
+COV_CHECK_ALPHA = 0.001
+
+
+def _loop_covariance_inputs(baselines: Sequence[Mapping[str, Any]], obs: Sequence[Mapping[str, Any]]):
+    """``(covs by id, cross blocks by id pair)`` when the baselines carry ``cross_cov``; else ``None``."""
+    if not any(r.get("cross_cov") for r in baselines if r.get("enabled") is not False):
+        return None
+    from .gnss_corr import CorrelationError, cross_blocks_from_rows
+    ids = [o["id"] for o in obs]
+    rows = []
+    covs: Dict[str, np.ndarray] = {}
+    k = 0
+    for i, r in enumerate(baselines):
+        if r.get("enabled") is False:
+            continue
+        ident = str(r.get("id") or r.get("label") or f"BL{i + 1}")
+        c = r.get("cov") if r.get("cov") is not None else r.get("covariance")
+        if c is not None:
+            a = np.asarray(c, dtype=float).reshape(-1)
+            covs[ident] = (np.array([[a[0], a[1], a[2]], [a[1], a[3], a[4]], [a[2], a[4], a[5]]]) if a.size == 6
+                           else a.reshape(3, 3))
+        rows.append({"id": ident, "cross_cov": r.get("cross_cov")})
+        k += 1
+    try:
+        blocks = cross_blocks_from_rows(rows, [str(r["id"]) for r in rows])
+    except CorrelationError as exc:
+        raise ClosureError(str(exc)) from exc
+    names = [str(r["id"]) for r in rows]
+    cross = {(names[i], names[j]): m for (i, j), m in blocks.items()}
+    return {"covs": covs, "cross": cross}
+
+
+def _loop_cov_check(lp: Mapping[str, Any], info: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Misclosure statistic wᵀ C_w⁺ w ~ χ²(rank) with C_w from the baseline covariances *including* the cross blocks.
+
+    ``stat_ignoring_correlation`` uses the same w and only the diagonal blocks (the independent-baseline assumption)."""
+    from scipy.stats import chi2
+
+    obs = lp["obs"]
+    covs, cross = info["covs"], info["cross"]
+    if any(i not in covs for i, _ in obs):
+        return None
+    w = np.asarray(lp["w"], dtype=float)
+    Cw = np.zeros((3, 3))
+    Ci = np.zeros((3, 3))
+    for a, (ia, sa) in enumerate(obs):
+        Cw += covs[ia]
+        Ci += covs[ia]
+        for ib, sb in obs[a + 1:]:
+            blk = cross.get((ia, ib))
+            if blk is not None:
+                Cw += sa * sb * (blk + blk.T)
+            else:
+                blk = cross.get((ib, ia))
+                if blk is not None:
+                    Cw += sa * sb * (blk + blk.T)
+    out: Dict[str, Any] = {"alpha": COV_CHECK_ALPHA, "correlated": any(
+        ((i, j) in cross or (j, i) in cross) for ai, (i, _) in enumerate(obs) for j, _ in obs[ai + 1:])}
+
+    def stat(C: np.ndarray):
+        C = 0.5 * (C + C.T)
+        ev, V = np.linalg.eigh(C)
+        keep = ev > 1e-9 * max(float(ev.max()), 1e-30)
+        if not keep.any():
+            return None, 0
+        z = V[:, keep].T @ w
+        return float(np.sum(z * z / ev[keep])), int(keep.sum())
+
+    st, df = stat(Cw)
+    if st is None:
+        return None
+    si, dfi = stat(Ci)
+    out.update(statistic=st, df=df, critical_value=float(chi2.isf(COV_CHECK_ALPHA, df)),
+               p_value=float(chi2.sf(st, df)), flagged=bool(chi2.sf(st, df) < COV_CHECK_ALPHA),
+               stat_ignoring_correlation=si, df_ignoring_correlation=dfi,
+               p_ignoring_correlation=None if si is None else float(chi2.sf(si, dfi)))
+    return out
 
 
 def _summary(res: Dict[str, Any]) -> Dict[str, Any]:
@@ -1308,9 +1393,19 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
                 lines.append(f"| {kind_name[lp['kind']] if sess.get('n_sessions') else ('环' if lp['kind'] == 'loop' else '附合')}"
                              f"{'（' + lp['session'] + '）' if lp.get('session') else ''} | {lp['route']} | {ncell} | {lp['wx_mm']:+.1f} | {lp['wy_mm']:+.1f} | "
                              f"{lp['wz_mm']:+.1f} | {lp['ws_mm']:.1f} | {lp['limit_component_mm']:.1f} / {lp['limit_mm']:.1f} | {_closure_verdict(lp)} |")
+            chk = [(lp, lp["cov_check"]) for lp in net["loops"] if lp.get("cov_check")]
             for rp in net["repeats"]:
                 lines.append(f"| 重复 | {rp['from']} – {rp['to']}（{' / '.join(rp['ids'])}） | 1 | | | | d_s {rp['ds_mm']:.1f} | "
                              f"{rp['limit_mm']:.1f} | {_ok(rp['ok'])} |")
+            if chk:
+                lines += ["", f"{heading}# 闭合差的协方差检验（含跨基线协方差）", "",
+                          "- 导入了同一时段基线的交叉协方差时，每个环 / 路线再按 w 的协方差 C_w（含交叉项）做 χ² 检验，"
+                          "统计量 wᵀC_w⁺w，自由度 = C_w 的秩。这是统计检验，不是规范限差；同步环里相关性使 C_w 远小于独立假设下的值。", "",
+                          "| 环 / 路线 | 统计量 | df | α=0.001 临界值 | 结论 | 忽略相关时的统计量 |", "|---|---:|---:|---:|---|---:|"]
+                for lp, c in chk:
+                    lines.append(f"| {lp['route']} | {c['statistic']:.2f} | {c['df']} | {c['critical_value']:.2f} | "
+                                 f"{'超限' if c['flagged'] else '通过'} | "
+                                 f"{('—' if c.get('stat_ignoring_correlation') is None else format(c['stat_ignoring_correlation'], '.2f'))} |")
         lines.append("")
     if res.get("pairing"):
         from .edm_pair import pairing_markdown

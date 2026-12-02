@@ -566,7 +566,9 @@ def _xyz(p: Mapping[str, Any]) -> Optional[np.ndarray]:
 
 
 def _solve_gnss_lsq(unknown: List[str], ctrl: Mapping[str, np.ndarray], base: List[Dict[str, Any]],
-                    active: List[int]) -> Dict[str, Any]:
+                    active: List[int], corr: Optional[Mapping[Tuple[int, int], np.ndarray]] = None) -> Dict[str, Any]:
+    """Linear LS of the active baselines.  ``corr`` = cross blocks ``{(i, j): Cov(Δ_i, Δ_j)}`` between baselines of one
+    session (:mod:`ctrlnet.gnss_corr`); ``None`` keeps the independent-baseline model (block-diagonal covariance)."""
     idx = {n: i for i, n in enumerate(unknown)}
     m, u = 3 * len(active), 3 * len(unknown)
     A, L, P = np.zeros((m, u)), np.zeros(m), np.zeros((m, m))
@@ -580,6 +582,11 @@ def _solve_gnss_lsq(unknown: List[str], ctrl: Mapping[str, np.ndarray], base: Li
             else:
                 L[rows] -= sign * ctrl[name]
         P[rows, rows] = np.linalg.inv(b["cov"])
+    Qy = None
+    if corr:
+        from .gnss_corr import assemble_covariance
+        Qy = assemble_covariance([b["cov"] for b in base], corr, active)
+        P = np.linalg.inv(Qy)
     N = A.T @ P @ A
     if u and np.linalg.matrix_rank(N) < u:
         raise MeasuredNetworkError("法方程秩亏：有未知点未通过有效基线与固定点连通")
@@ -588,7 +595,7 @@ def _solve_gnss_lsq(unknown: List[str], ctrl: Mapping[str, np.ndarray], base: Li
     v = L - A @ x  # observed - adjusted (ctrlnet convention)
     dof = m - u
     vtpv = float(v @ P @ v)
-    Qv = np.linalg.inv(P) - A @ Q @ A.T
+    Qv = (np.linalg.inv(P) if Qy is None else Qy) - A @ Q @ A.T
     PQvP = P @ Qv @ P
     red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
     denom = np.sqrt(np.clip(np.diag(PQvP), 0.0, None))
@@ -597,7 +604,7 @@ def _solve_gnss_lsq(unknown: List[str], ctrl: Mapping[str, np.ndarray], base: Li
     w = np.full(m, np.nan)
     w[testable] = Pv[testable] / denom[testable]
     return {"x": x, "Q": Q, "A": A, "P": P, "v": v, "w": w, "dof": dof, "vtpv": vtpv, "red": red, "active": list(active),
-            "Qv": Qv}
+            "Qv": Qv, "Qy": Qy}
 
 
 JOINT_SNOOPING_MODES = ("chi2", "f")
@@ -678,6 +685,7 @@ def adjust_gnss3d_measured(
         if coords[n] is None:
             problems.append(f"固定点 {n} 缺少坐标")
     base: List[Dict[str, Any]] = []
+    cross_rows: List[Dict[str, Any]] = []
     for k, row in enumerate(baselines):
         ident = str(row.get("id") or row.get("label") or f"BL{k + 1}")
         frm, to = str(row.get("from") or row.get("frm") or ""), str(row.get("to") or "")
@@ -693,7 +701,9 @@ def adjust_gnss3d_measured(
         except MeasuredNetworkError as exc:
             problems.append(str(exc))
             continue
-        base.append({"id": ident, "from": frm, "to": to, "delta": np.array(d, dtype=float), "cov": cov})
+        base.append({"id": ident, "from": frm, "to": to, "delta": np.array(d, dtype=float), "cov": cov,
+                     "session": str(row.get("session") or "").strip() or None})
+        cross_rows.append({"id": ident, "cross_cov": row.get("cross_cov")})
     ids = [b["id"] for b in base]
     dups = sorted({i for i in ids if ids.count(i) > 1})
     if dups:
@@ -703,13 +713,22 @@ def adjust_gnss3d_measured(
     if problems:
         raise MeasuredNetworkError("GNSS 实测平差输入不完整：\n" + "\n".join(problems))
 
+    corr = None
+    if any(r.get("cross_cov") for r in cross_rows):
+        from .gnss_corr import CorrelationError, check_session_psd, cross_blocks_from_rows
+        try:
+            corr = cross_blocks_from_rows(cross_rows, [b["id"] for b in base]) or None
+            if corr:
+                check_session_psd([b["cov"] for b in base], corr, [b["id"] for b in base])
+        except CorrelationError as exc:
+            raise MeasuredNetworkError(str(exc)) from exc
     ctrl = {n: coords[n] for n in fixed}
     unknown = [n for n in names if n not in ctrl]
     approx = _propagate(names, ctrl, {n: c for n, c in coords.items() if c is not None},
                         [(b["from"], b["to"], b["delta"]) for b in base])
     critical_w = _w_critical(alpha)
     active = list(range(len(base)))
-    sol0 = _solve_gnss_lsq(unknown, ctrl, base, active)
+    sol0 = _solve_gnss_lsq(unknown, ctrl, base, active, corr)
     if max_remove is None:
         max_remove = max(1, sol0["dof"] // 3)
     sol, rounds, removed = sol0, [], []
@@ -746,7 +765,7 @@ def adjust_gnss3d_measured(
             break
         rest = [k for k in sol["active"] if k != bl]
         try:
-            nxt = _solve_gnss_lsq(unknown, ctrl, base, rest)
+            nxt = _solve_gnss_lsq(unknown, ctrl, base, rest, corr)
         except MeasuredNetworkError:
             rnd["stopped_by_limit"] = True  # removing it would disconnect a point
             break
@@ -853,6 +872,9 @@ def adjust_gnss3d_measured(
                     Am[rows, 3 * idx[nm]:3 * idx[nm] + 3] += sign * np.eye(3)
                 else:
                     Lm[rows] -= sign * ctrl[nm]
+        if corr:
+            from .gnss_corr import assemble_covariance
+            Q0 = assemble_covariance([b["cov"] for b in base], corr, list(range(len(base))))
         robust_block = _robust_linear_block(
             Am, Lm, Q0, np.repeat(np.arange(len(base)), 3), [b["id"] for b in base], ["gnss3d"] * len(base), unknown,
             ["X", "Y", "Z"], np.asarray(sol["x"], dtype=float), [base[k]["id"] for k in removed],
@@ -867,10 +889,21 @@ def adjust_gnss3d_measured(
         labels.extend([base[k]["id"]] * 3)
         kinds.extend(["gnss3d"] * 3)
     names = [f"{c}_{n}" for n in unknown for c in "XYZ"]
-    Qobs = np.linalg.inv(sol["P"]) if sol["P"].size else sol["P"]
+    Qobs = sol["Qy"] if sol.get("Qy") is not None else (np.linalg.inv(sol["P"]) if sol["P"].size else sol["P"])
+    groups_kw: Dict[str, Any] = {}
+    corr_info = None
+    if corr:
+        from .gnss_corr import groups_from_blocks
+        gl = groups_from_blocks(corr, {k: b["id"] for k, b in enumerate(base)},
+                                {k: b.get("session") for k, b in enumerate(base)}, sol["active"])
+        groups_kw = {"joint_groups": gl}
+        corr_info = {"n_groups": len(gl), "n_cross_blocks": len(corr),
+                     "groups": [{"id": k, "baselines": v} for k, v in gl.items()],
+                     "note": "含跨基线协方差：同一时段的基线按全协方差（3n×3n）平差；r_i、MDB、外部可靠性、整条基线检验"
+                             "均用完整的观测协方差；时段整体检验见 reliability.group_joint。"}
     rel = reliability_of_system(sol["A"], Qobs, sol["Q"], labels=labels, kinds=kinds, param_names=names,
                                 alpha=ra, power=rp, residuals=sol["v"],
-                                vtpv=float(sol["vtpv"]), dof=int(sol["dof"]))
+                                vtpv=float(sol["vtpv"]), dof=int(sol["dof"]), **groups_kw)
     merge_reliability(obs_out, rel)
     out = _finite_or_none({
         "mode": "measured", "network_type": "gnss3d", "engine": "ctrlnet.measured_networks linear LS (full baseline covariance)",
@@ -886,6 +919,8 @@ def adjust_gnss3d_measured(
                      "stopped_by_limit": bool(rounds[-1]["stopped_by_limit"]), "history": rounds},
         "points": pts_out, "observations": obs_out, "ellipses": ellipses, "reliability": rel,
     })
+    if corr_info is not None:
+        out["correlation"] = _finite_or_none(corr_info)
     if robust_block is not None:
         out["robust"] = _finite_or_none(robust_block)
     return out
@@ -1035,7 +1070,8 @@ def scalar_statistic(o: Mapping[str, Any]) -> Optional[float]:
 # ---------------------------------------------------------------------------
 
 def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim: int,
-                   inner: Optional[np.ndarray] = None) -> Dict[str, Any]:
+                   inner: Optional[np.ndarray] = None,
+                   cross: Optional[Mapping[Tuple[int, int], np.ndarray]] = None) -> Dict[str, Any]:
     """Linear design: rows carry from/to/cov (dim x dim). Returns Qxx blocks, r_i, MDB (planar λ0 convention).
 
     ``inner`` is the inner-constraint matrix G (u×d) for a free / quasi-stable levelling net (dim=1).
@@ -1052,6 +1088,11 @@ def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim
             if name in idx:
                 A[sl, dim * idx[name]:dim * idx[name] + dim] += sign * np.eye(dim)
         P[sl, sl] = np.linalg.inv(row["cov"])
+    Qy = None
+    if cross:  # cross-baseline covariance of one session (3-D GNSS only)
+        from .gnss_corr import assemble_covariance
+        Qy = assemble_covariance([r["cov"] for r in rows], cross, list(range(len(rows))))
+        P = np.linalg.inv(Qy)
     N = A.T @ P @ A
     if inner is not None:
         from .robust import RankDeficientError, _solve_normal
@@ -1066,7 +1107,7 @@ def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim
         Q = np.linalg.inv(N) if u else np.zeros((0, 0))
         rank = u
         dof = m - u
-    Qv = np.linalg.inv(P) - A @ Q @ A.T
+    Qv = (np.linalg.inv(P) if Qy is None else Qy) - A @ Q @ A.T
     red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
     pqp = np.clip(np.diag(P @ Qv @ P), 0.0, None)
     delta0 = sqrt(LAMBDA0_DEFAULT)
@@ -1074,7 +1115,7 @@ def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim
     ok = (red > REDUNDANCY_EPS) & (pqp > 0.0)
     mdb[ok] = delta0 / np.sqrt(pqp[ok])
     return {"unknown": unknown, "Q": Q, "A": A, "P": P, "red": red, "mdb": mdb, "dof": int(dof),
-            "lambda0": LAMBDA0_DEFAULT, "rank": int(rank)}
+            "lambda0": LAMBDA0_DEFAULT, "rank": int(rank), "Qy": Qy, "cross": dict(cross) if cross else None}
 
 
 
@@ -1091,9 +1132,16 @@ def _attach_design_reliability(d: Mapping[str, Any], rows: Sequence[Mapping[str,
         names: List[Any] = list(d["unknown"])
     else:
         names = [f"{c}_{n}" for n in d["unknown"] for c in "XYZ"]
-    Q = np.linalg.inv(d["P"]) if d["P"].size else d["P"]
+    Q = d["Qy"] if d.get("Qy") is not None else (np.linalg.inv(d["P"]) if d["P"].size else d["P"])
+    kw: Dict[str, Any] = {}
+    if d.get("Qy") is not None and d.get("cross"):
+        from .gnss_corr import groups_from_blocks
+        gl = groups_from_blocks(d["cross"], {k: str(r["id"]) for k, r in enumerate(rows)},
+                                {k: r.get("session") for k, r in enumerate(rows)}, list(range(len(rows))))
+        if gl:
+            kw["joint_groups"] = gl
     return reliability_of_system(d["A"], Q, d["Q"], labels=labels, kinds=kinds, param_names=names,
-                                 alpha=0.05, power=0.80)
+                                 alpha=0.05, power=0.80, **kw)
 
 
 WEIGHTED_HEIGHT_UNSUPPORTED = "加权高程点（sigma_h_mm）已支持：不指定 datum 时自动按加权基准平差；也可显式 datum=weighted"
@@ -1230,8 +1278,19 @@ def design_gnss3d(ecef: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping
     rows = []
     for o in baselines:
         rows.append({"id": str(o.get("id")), "from": str(o["from"]), "to": str(o["to"]),
-                     "cov": _covariance(o, str(o.get("id")))})
-    d = _design_common(names, fixed, rows, 3)
+                     "cov": _covariance(o, str(o.get("id"))),
+                     "session": str(o.get("session") or "").strip() or None})
+    cross = None
+    if any(o.get("cross_cov") for o in baselines):
+        from .gnss_corr import CorrelationError, check_session_psd, cross_blocks_from_rows
+        try:
+            cross = cross_blocks_from_rows([dict(o, id=r["id"]) for o, r in zip(baselines, rows)],
+                                           [r["id"] for r in rows]) or None
+            if cross:
+                check_session_psd([r["cov"] for r in rows], cross, [r["id"] for r in rows])
+        except CorrelationError as exc:
+            raise MeasuredNetworkError(str(exc)) from exc
+    d = _design_common(names, fixed, rows, 3, cross=cross)
     coords = {str(p["id"]): _xyz({"X": p.get("X"), "Y": p.get("Y"), "Z": p.get("Z"), "lat": p.get("lat"),
                                   "lon": p.get("lon"), "h": p.get("h")}) for p in ecef}
     ref = next((c for c in coords.values() if c is not None), None)

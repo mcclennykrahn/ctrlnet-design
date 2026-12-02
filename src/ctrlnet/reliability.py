@@ -496,8 +496,13 @@ def reliability_of_system(
     joint: bool = True,
     vtpv: Optional[float] = None,
     dof: Optional[int] = None,
+    joint_groups: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Dict[str, Any]:
     """r_i, internal reliability (MDB) and external reliability from A, Q, Qx (σ0 = 1).
+
+    ``joint_groups`` (``{name: [baseline labels]}``, GNSS only): sets of correlated baselines of one session. Each gets
+    one q-dimensional test over all its rows (``q`` = 3 × number of baselines) in ``result["group_joint"]``; needs the
+    full (cross-baseline) covariance in ``Q`` to mean anything.
 
     ``labels[i]`` names the observation that row i belongs to. Rows with ``owner[i] < 0``
     (datum pseudo-observations) are skipped. A multi-row observation (a 3-D GNSS baseline)
@@ -619,6 +624,21 @@ def reliability_of_system(
             item["joint"] = joint_group_test(P, Qv, idx, alpha=alpha, power=power, residuals=res_vec,
                                              scale=scale, unit=unit, lambda0_equal=lam, vtpv=vtpv, dof=dof)
         rows_out.append(item)
+    group_out: List[Dict[str, Any]] = []
+    if joint_groups and joint:
+        from .joint_test import joint_group_test
+
+        res_vec = None if residuals is None else np.asarray(residuals, dtype=float).reshape(-1)
+        for gname, labs in joint_groups.items():
+            labs = [str(x) for x in labs if str(x) in groups]
+            if len(labs) < 2:
+                continue
+            idx = [i for lab in labs for i in groups[lab]]
+            kind0 = kind_row[idx[0]]
+            jt = joint_group_test(P, Qv, idx, alpha=alpha, power=power, residuals=res_vec,
+                                  scale=_mdb_scale(kind0), unit=_mdb_unit(kind0), lambda0_equal=lam, vtpv=vtpv, dof=dof)
+            jt.update(id=str(gname), baselines=labs)
+            group_out.append(jt)
     mdb_vals = [r["mdb"] for r in rows_out if r["mdb"] is not None]
     ext_vals = [r["external_max_norm_mm"] for r in rows_out if r["external_max_norm_mm"] is not None]
     r_vals = [r["r_i"] for r in rows_out if r["r_i"] is not None]
@@ -637,6 +657,8 @@ def reliability_of_system(
             "reference": JOINT_REFERENCE,
         }
     extra_joint = {"joint_summary": joint_summary} if joint_summary else {}
+    if group_out:
+        extra_joint["group_joint"] = group_out
     return {
         **extra_joint,
         "alpha": alpha, "power": power, "delta0": d0, "lambda0": lam,
@@ -764,6 +786,20 @@ def _joint_markdown(block: Mapping[str, Any], heading: str, f: Any) -> List[str]
             row += (" — | — | — |" if not ft else
                     f" {f(ft['statistic'], 3)} | {f(ft['critical_value'], 3)} | {'超限' if ft['flagged'] else '通过'} |")
         lines.append(row)
+    groups = block.get("group_joint") or []
+    if groups:
+        lines += ["", f"{heading}# 同一时段相关基线的联合检验（q = 3×基线数）", "",
+                  "- 含跨基线协方差（`cross_cov`）：同一时段共用接收机的基线按全协方差平差；下表对整个时段的全部基线分量做一个 q 维检验。"
+                  "T_q 与 F 的定义同上；MDB 为该时段内最强 / 最弱方向的整体偏差范数。", "",
+                  "| 时段 | 基线 | q | χ²临界值 | λ0 | T_q | 判定 | MDB 最强方向 | MDB 最弱方向 |",
+                  "|---|---|---:|---:|---:|---:|---|---:|---:|"]
+        for g in groups:
+            unit = g.get("unit") or ""
+            verdict = "—" if g.get("statistic") is None else ("超限" if g.get("flagged") else "通过")
+            weak = "∞" if g.get("mdb_max") is None else f"{f(g['mdb_max'], 2)} {unit}"
+            lines.append(f"| {g['id']} | {', '.join(g['baselines'])} | {g.get('q_eff')} | {f(g.get('critical_value'), 3)} | "
+                         f"{f(g.get('lambda0'), 3)} | {f(g.get('statistic'), 3)} | {verdict} | "
+                         f"{f(g.get('mdb_min'), 2)} {unit} | {weak} |")
     return lines
 
 

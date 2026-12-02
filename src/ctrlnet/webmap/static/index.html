@@ -221,7 +221,7 @@
         <summary>导入外业观测（CSV / JSON / Leica GSI）</summary>
         <div class="measured-controls">
           <input id="measured-file" type="file" accept=".csv,.txt,.tsv,.json,.gsi" aria-label="观测文件">
-          <label>格式 <select id="measured-format"><option value="auto">按扩展名</option><option value="csv">CSV</option><option value="json">JSON</option><option value="gsi">Leica GSI</option></select></label>
+          <label>格式 <select id="measured-format"><option value="auto">按扩展名</option><option value="csv">CSV</option><option value="json">JSON</option><option value="gsi">Leica GSI</option><option value="session-covariance">同一时段基线协方差（JSON / CSV，附加到已有 GNSS 基线）</option></select></label>
           <label>方式 <select id="measured-mode"><option value="merge">合并（按 id / 端点写入观测值）</option><option value="replace">替换方案全部观测</option></select></label>
           <label class="reduce-toggle"><input id="measured-reduce" type="checkbox"> 归算至投影面</label>
           <span id="measured-reduce-opts" class="reduce-opts" hidden>
@@ -231,7 +231,7 @@
           </span>
           <button id="measured-import-run" class="btn" type="button">导入</button>
         </div>
-        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…，可选 session（观测时段，同步/异步环判定）、start、end（观测起止时间；没有 session 时按时间重叠自动分时段）。外业斜距可加 zenith,hi,ht 列（distance_type=slope），勾选“归算至投影面”后按 斜距→椭球面→线尺度比、方向加 t−T 改正（需工程 CRS 为横轴墨卡托：UTM、CGCS2000 / 西安 80 / 北京 54 分带，或自定义 TM）。详见 docs/field_io.md、docs/grid_reduction.md。</p>
+        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…，可选 session（观测时段，同步/异步环判定）、start、end（观测起止时间；没有 session 时按时间重叠自动分时段）。外业斜距可加 zenith,hi,ht 列（distance_type=slope），勾选“归算至投影面”后按 斜距→椭球面→线尺度比、方向加 t−T 改正（需工程 CRS 为横轴墨卡托：UTM、CGCS2000 / 西安 80 / 北京 54 分带，或自定义 TM）。同一时段多条基线的全协方差（3n×3n）：先导入基线，再选“同一时段基线协方差”导入 JSON/CSV（格式见 docs/gnss_session_covariance.md）；没有导入时基线按互相独立处理。详见 docs/field_io.md、docs/grid_reduction.md。</p>
       </details>
       <details class="measured-import" id="helmert-block">
         <summary>坐标基准转换（七参数 / 三参数）</summary>

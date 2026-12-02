@@ -610,6 +610,32 @@ def import_observations(path: Path | str, scenario_id: Optional[str], text: str,
     return summary
 
 
+def import_session_covariance(path: Path | str, scenario_id: Optional[str], text: str, fmt: str = "auto") -> Dict[str, Any]:
+    """Attach full session covariances (cross-baseline correlation) to the GNSS baselines of a scenario.
+
+    Formats: see :mod:`ctrlnet.gnss_corr` (JSON ``sessions`` with a 3n×3n matrix, or one-entry-per-line CSV).  The baselines
+    must already be in the scenario (import them first); their own 3×3 blocks must agree with the file.  Writes a new
+    scenario version; without this call nothing changes (independent baselines).
+    """
+    from .gnss_corr import CorrelationError, attach_session_covariance, parse_session_covariance
+    from .store import get_scenario, update_observations
+
+    try:
+        sessions = parse_session_covariance(text, fmt)
+    except CorrelationError as exc:
+        raise FieldImportError(str(exc)) from exc
+    sid = _scenario_id(path, scenario_id)
+    scenario = get_scenario(path, sid)
+    try:
+        rows, info = attach_session_covariance(scenario.get("observations") or [], sessions)
+    except CorrelationError as exc:
+        raise FieldImportError(str(exc)) from exc
+    updated = update_observations(path, sid, rows, expected_version=scenario.get("version"))
+    info.update({"scenario": sid, "version": updated.get("version"),
+                 "note": "同一时段的基线之后按全协方差平差；未导入时仍按独立基线。"})
+    return info
+
+
 def _has_raw(observations: Sequence[Mapping[str, Any]]) -> bool:
     from .reduction import has_raw_terrain
     return has_raw_terrain(observations)

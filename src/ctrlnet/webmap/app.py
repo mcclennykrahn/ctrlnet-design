@@ -514,6 +514,8 @@ def create_app(
         min_session_hours: Optional[float] = Query(None, ge=0, le=1000, description="时段长度下限（小时，默认 2009 表 5）"),
         reliability_alpha: Optional[float] = Query(None, description="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）"),
         reliability_power: Optional[float] = Query(None, description="实测可靠性检验功效（默认 0.80，Baarda 1968）"),
+        joint_snooping: str = Query("none", pattern="^(none|chi2|f)$",
+                                    description="实测节的 GNSS 三维基线用整条基线联合探测（仅分网平差，默认关）"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
@@ -530,7 +532,8 @@ def create_app(
                                                                          "min_session_hours": min_session_hours},
                                                             leveling_datum, quasi_stable, vce,
                                                             _vce_params(vce_reference, vce_min_redundancy),
-                                                            reliability_alpha, reliability_power)
+                                                            reliability_alpha, reliability_power,
+                                                            None if joint_snooping == "none" else joint_snooping)
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -1056,6 +1059,30 @@ def create_app(
         except VersionConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:  # e.g. scenario not in draft state
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        store.reload()
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/observations/session-covariance", summary="导入同一时段 GNSS 基线的全协方差（跨基线相关）到方案")
+    def import_session_cov(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..fieldio import FieldImportError, import_session_covariance
+        from ..store import VersionConflictError
+        sid = _scenario_or_404(payload.get("scenario"))
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(status_code=422, detail="缺少协方差文件内容 text")
+        if len(text) > 5_000_000:
+            raise HTTPException(status_code=413, detail="文件过大（上限 5 MB）")
+        fmt = str(payload.get("format") or "auto").lower()
+        if fmt not in ("auto", "json", "csv"):
+            raise HTTPException(status_code=422, detail=f"未知格式 {fmt!r}（json / csv）")
+        try:
+            summary = import_session_covariance(store.project_path, sid, text, fmt)
+        except FieldImportError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except VersionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         store.reload()
         return JSONResponse(summary, headers={"Cache-Control": "no-store"})

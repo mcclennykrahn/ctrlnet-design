@@ -220,12 +220,24 @@ def import_main(argv=None):
     parser.add_argument("--a-mm", type=float, help="GSI 距离先验 a（mm）")
     parser.add_argument("--b-ppm", type=float, help="GSI 距离先验 b（ppm）")
     parser.add_argument("--sigma", type=float, help="GSI 方向先验 σ（″）")
+    parser.add_argument("--session-covariance", action="store_true",
+                        help="FILE 是同一时段基线的全协方差（JSON sessions 或 CSV 逐项），写入方案里已有的 GNSS 基线；见 docs/gnss_session_covariance.md")
     _add_reduction_args(parser)
     args = parser.parse_args(argv)
     if not args.project.is_file():
         parser.error(f"工程文件不存在：{args.project}")
     if not args.file.is_file():
         parser.error(f"观测文件不存在：{args.file}")
+    if args.session_covariance:
+        from .fieldio import FieldImportError, import_session_covariance
+        try:
+            summary = import_session_covariance(args.project, args.scenario, args.file.read_text(encoding="utf-8-sig"),
+                                                "auto" if args.format == "auto" else args.format)
+        except (FieldImportError, KeyError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
     from .fieldio import FieldImportError, guess_format, import_observations
     fmt = guess_format(args.file.name) if args.format == "auto" else args.format
     options = {"a_mm": args.a_mm, "b_ppm": args.b_ppm, "sigma_arcsec": args.sigma} if fmt == "gsi" else {}

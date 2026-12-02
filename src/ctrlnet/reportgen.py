@@ -389,6 +389,11 @@ def _reliability_arg(measured: Optional[Mapping[str, Any]]) -> str:
         out += f" --measured-reliability-alpha {float(a):g}"
     if p is not None and abs(float(p) - BAARDA_POWER) > 1e-15:
         out += f" --measured-reliability-power {float(p):g}"
+    for comp in [measured or {}] + list((measured or {}).get("components") or []):
+        js = (comp.get("snooping") or {}).get("joint_snooping")
+        if js:
+            out += f" --measured-joint-snooping {js}"
+            break
     return out
 
 
@@ -410,7 +415,8 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                          leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None,
                          vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None,
                          reliability_alpha: Optional[float] = None,
-                         reliability_power: Optional[float] = None
+                         reliability_power: Optional[float] = None,
+                         joint_snooping: Optional[str] = None
                          ) -> Tuple[Optional[Dict[str, Any]], str]:
     """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
     if mode == "off":
@@ -426,9 +432,10 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                                        leveling_datum=leveling_datum, quasi_stable=quasi_stable,
                                        vce=vce, vce_params=vce_params,
                                        reliability_alpha=reliability_alpha,
-                                       reliability_power=reliability_power), ""
+                                       reliability_power=reliability_power,
+                                       joint_snooping=joint_snooping), ""
     except MeasuredDataError as exc:
-        if mode == "on":
+        if mode == "on" or joint_snooping:  # an explicitly requested option must not vanish into the "no values" note
             raise
         first = str(exc).splitlines()
         detail = first[1] if len(first) > 1 else first[0]
@@ -618,6 +625,7 @@ def _collect(
     vce_params: Optional[Mapping[str, Any]] = None,
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
+    joint_snooping: Optional[str] = None,
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -724,7 +732,7 @@ def _collect(
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta,
                                                           leveling_datum, quasi_stable, vce, vce_params,
-                                                          reliability_alpha, reliability_power)
+                                                          reliability_alpha, reliability_power, joint_snooping)
     if measured_result is not None:  # ellipses at the report's confidence level, tolerance checked at that level
         from .ellipses import apply_result_ellipse_options
         measured_result = apply_result_ellipse_options(measured_result, confidence, measured_tolerance)
@@ -1824,6 +1832,7 @@ def build_report(
     vce_params: Optional[Mapping[str, Any]] = None,
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
+    joint_snooping: Optional[str] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -1851,6 +1860,7 @@ def build_report(
         vce_params=vce_params,
         reliability_alpha=reliability_alpha,
         reliability_power=reliability_power,
+        joint_snooping=joint_snooping,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1882,6 +1892,7 @@ def write_report(
     vce_params: Optional[Mapping[str, Any]] = None,
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
+    joint_snooping: Optional[str] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -1902,6 +1913,7 @@ def write_report(
         vce_params=vce_params,
         reliability_alpha=reliability_alpha,
         reliability_power=reliability_power,
+        joint_snooping=joint_snooping,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1947,6 +1959,7 @@ def render_html_report(
     vce_params: Optional[Mapping[str, Any]] = None,
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
+    joint_snooping: Optional[str] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -1966,6 +1979,7 @@ def render_html_report(
             vce_params=vce_params,
             reliability_alpha=reliability_alpha,
             reliability_power=reliability_power,
+            joint_snooping=joint_snooping,
         )
         return str(data["html"])
 
@@ -2004,6 +2018,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）")
     parser.add_argument("--measured-reliability-power", type=float, default=None, metavar="P",
                         help="实测可靠性检验功效（默认 0.80，Baarda 1968）；设计阶段不受影响")
+    parser.add_argument("--measured-joint-snooping", choices=("chi2", "f"), default=None,
+                        help="实测节的 GNSS 三维基线用整条基线联合探测（默认关＝分量 w；仅分网平差）")
     parser.add_argument("--vce", choices=("none", "helmert", "forstner"), default="none",
                         help="联合平差的方差分量估计（需 --measured-model hybrid）")
     parser.add_argument("--vce-reference", choices=("distance", "angle", "leveling", "gnss3d"), default=None,
@@ -2077,6 +2093,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                           ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None,
             reliability_alpha=args.measured_reliability_alpha,
             reliability_power=args.measured_reliability_power,
+            joint_snooping=args.measured_joint_snooping,
         )
     except Exception as exc:
         print(f"[error] 报告生成失败：{exc}")

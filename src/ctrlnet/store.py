@@ -48,6 +48,19 @@ ENGINE_VERSION = __version__
 # Scenario-metadata key holding a full editor topology (historic value kept for saved-data compatibility).
 EDITOR_STATE_KEY = "thesis_state"
 DESIGN_REVISION = 3  # design results carry a-priori error ellipses (older cached entries are recomputed)
+DESIGN_REVISION_GNSS = 4  # ... and, for scenarios with 3-D GNSS baselines, the whole-baseline q-dimensional MDB (``joint``)
+
+
+def design_revision(payload: Mapping[str, Any]) -> int:
+    """Revision of the design-result format for this snapshot payload.
+
+    Only scenarios with an enabled ``gnss3d`` observation moved to the next revision (their results gained
+    ``joint``); every other scenario, and so the committed demo sample, keeps revision :data:`DESIGN_REVISION`.
+    """
+    for row in payload.get("observations") or []:
+        if row.get("enabled", True) and _observation_kind(row) == "gnss3d":
+            return DESIGN_REVISION_GNSS
+    return DESIGN_REVISION
 
 _SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -335,6 +348,9 @@ def _observation_model_data(row: Mapping[str, Any]) -> Dict[str, Any]:
         values = [pick(k, k.lower()) for k in ("dX", "dY", "dZ")]
         if all(v is not None for v in values):
             data.update({"dX": float(values[0]), "dY": float(values[1]), "dZ": float(values[2])})
+        if row.get("cross_cov"):  # covariance with other baselines of the same session (ctrlnet.gnss_corr)
+            from .gnss_corr import normalize_cross_cov
+            data["cross_cov"] = normalize_cross_cov(row["cross_cov"], str(row.get("id", "?")))
     elif kind == "constraint":
         data.update(
             {
@@ -1492,7 +1508,7 @@ def get_snapshot(path: Path | str, snapshot_id: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 def _result_from_snapshot(payload: Mapping[str, Any]) -> Dict[str, Any]:
     result = _design_result_from_snapshot(payload)
-    result["design_revision"] = DESIGN_REVISION
+    result["design_revision"] = design_revision(payload)
     return result
 
 
@@ -1812,7 +1828,7 @@ def get_or_compute_result(
             if row is not None and compute is None:  # a design result cached before DESIGN_REVISION
                 cached = json.loads(row["result_json"])
                 stale = (isinstance(cached, dict) and "summary" in cached and "points" in cached
-                         and cached.get("design_revision") != DESIGN_REVISION)
+                         and cached.get("design_revision") != design_revision(snap["payload"]))
             if row is None or force or stale:
                 if compute is None:
                     result = _result_from_snapshot(snap["payload"])

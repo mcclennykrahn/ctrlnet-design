@@ -571,6 +571,7 @@ class ProjectStore:
         leveling_datum: Optional[str] = None, quasi_stable: Optional[str] = None,
         vce: Optional[str] = None, vce_params: Optional[dict] = None,
         reliability_alpha: Optional[float] = None, reliability_power: Optional[float] = None,
+        joint_snooping: Optional[str] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -601,7 +602,16 @@ class ProjectStore:
             raise ValueError("方差分量估计只用于联合平差：请同时选择联合平差模型（measured_model=hybrid）")
         from ..reliability import reliability_cache_fields
         rel_key = tuple(sorted(reliability_cache_fields(reliability_alpha, reliability_power).items()))
+        js = (joint_snooping or "").strip().lower() or None
+        if js in ("none", "off"):
+            js = None
+        if js is not None and js not in ("chi2", "f"):
+            raise ValueError("joint_snooping 只能是 chi2 / f 或不设（关）")
+        if js is not None and measured_model == "hybrid":
+            raise ValueError("整条基线联合探测只用于分网平差：请选择 measured_model=separate")
         key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key, rel_key)
+        if js is not None:  # default keys do not move
+            key += (("joint_snooping", js),)
         with self._lock:
             if key in self._report_cache:
                 return self._report_cache[key]
@@ -648,6 +658,7 @@ class ProjectStore:
                     vce_params=vce_params,
                     reliability_alpha=reliability_alpha,
                     reliability_power=reliability_power,
+                    joint_snooping=js,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):
