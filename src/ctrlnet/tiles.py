@@ -144,8 +144,8 @@ def render_native_overlay(path, bounds, crs, size=512):
     return buf.getvalue()
 
 
-def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096):
-    """Warp a local uint8 RGB/RGBA, grayscale or palette GeoTIFF into bounded, transparent PNG tiles.
+def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096, display_range=None):
+    """Warp a local RGB/RGBA, grayscale or palette GeoTIFF into bounded, transparent PNG tiles.
 
     No remote sources or overwrite. Publish only a complete cache; retain nodata and
     alpha through GDAL's warped VRT rather than allocating the full warped raster.
@@ -171,6 +171,10 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096):
         raise ValueError('至少指定一个 zoom')
     for z in zooms:
         xyz_to_tms(z, 0)
+    if display_range is not None:
+        if (len(display_range) != 2 or not all(math.isfinite(v) for v in display_range)
+                or not 0 <= display_range[0] < display_range[1] <= 65535):
+            raise ValueError('display_range 需要 0 <= low < high <= 65535')
     temporary = None
     try:
         with rasterio.open(source) as src:
@@ -181,8 +185,17 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096):
             rgb = (src.count in (3, 4) and src.colorinterp[:3] == expected
                    and (src.count == 3 or src.colorinterp[3] == ColorInterp.alpha))
             palette = src.colorinterp == (ColorInterp.palette,)
-            if not (gray or rgb or palette) or any(dtype != 'uint8' for dtype in src.dtypes):
-                raise ValueError('仅支持 uint8 RGB / RGBA、灰度 / 灰度+alpha 或调色板正射影像')
+            uint16 = all(dtype == 'uint16' for dtype in src.dtypes)
+            if uint16:
+                if not (src.colorinterp == (ColorInterp.gray,) or
+                        (src.count == 3 and src.colorinterp == expected)):
+                    raise ValueError('uint16 仅支持无 alpha 的灰度 / RGB 正射影像')
+                if display_range is None:
+                    raise ValueError('uint16 需要显式 display_range / --display-range LOW HIGH')
+            elif not (gray or rgb or palette) or any(dtype != 'uint8' for dtype in src.dtypes):
+                raise ValueError('仅支持 uint8 或显式缩放的 uint16 正射影像')
+            elif display_range is not None:
+                raise ValueError('display_range 仅用于 uint16 影像')
             colors = None
             if palette:
                 # GeoTIFF colour tables provide RGB; nodata/masks supply coverage.
@@ -208,7 +221,9 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096):
             os.close(fd)
             with MBTiles(temporary) as db:
                 db.set_metadata({'name': path.stem, 'attribution': attribution.strip(),
-                                 'description': 'Local orthophoto GeoTIFF import',
+                                 'description': ('Local orthophoto GeoTIFF import' +
+                                     (f'; uint16 display range {display_range[0]} {display_range[1]}'
+                                      if uint16 else '')),
                                  'bounds': ','.join(map(str, (west, south, east, north))),
                                  'minzoom': min(zooms), 'maxzoom': max(zooms)})
                 for z, x, y in jobs:
@@ -222,6 +237,13 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096):
                             width=256, height=256, add_alpha=not has_alpha,
                             resampling=Resampling.nearest if palette else Resampling.bilinear) as tile_vrt:
                         pixels = tile_vrt.read()
+                    if uint16:
+                        low, high = display_range
+                        # Scale radiometry only; GDAL coverage alpha spans uint16.
+                        color = np.rint(np.clip((pixels[:-1].astype('float64')-low)
+                                                * (255.0/(high-low)), 0, 255)).astype('uint8')
+                        alpha = np.rint(pixels[-1:].astype('float64')/257).astype('uint8')
+                        pixels = np.concatenate((color, alpha), axis=0)
                     if palette:
                         # Do not interpolate category indices into unrelated colours.
                         pixels = np.concatenate((np.moveaxis(colors[pixels[0]], -1, 0),

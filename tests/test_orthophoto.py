@@ -169,3 +169,51 @@ def test_palette_colors_and_coverage(tmp_path, coverage):
         assert world[192, 64, 3] == 0
         np.testing.assert_array_equal(world[64, 224], [23, 179, 91, 255])
         assert set(map(tuple, world[world[:, :, 3] > 0, :3])) <= {(0, 0, 0), (23, 179, 91)}
+
+
+@pytest.mark.parametrize('count', [1, 3])
+@pytest.mark.parametrize('coverage', ['plain', 'nodata', 'mask'])
+def test_uint16_explicit_display_range(tmp_path, count, coverage):
+    src, out = tmp_path/'sixteen.tif', tmp_path/'sixteen.mbtiles'
+    with rasterio.open(src, 'w', driver='GTiff', width=256, height=256,
+                       count=count, dtype='uint16', crs='EPSG:3857',
+                       nodata=0 if coverage == 'nodata' else None,
+                       transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT, WEB_MERCATOR_LIMIT, 256, 256)) as dst:
+        if count == 3:
+            dst.colorinterp = (rasterio.enums.ColorInterp.red, rasterio.enums.ColorInterp.green, rasterio.enums.ColorInterp.blue)
+        data = np.full((count, 256, 256), 3000, dtype='uint16')
+        data[:, :, :64] = 0
+        data[:, :, 192:] = 65535
+        dst.write(data)
+        if coverage == 'mask':
+            mask = np.full((256, 256), 255, dtype='uint8')
+            mask[:, :64] = 0
+            dst.write_mask(mask)
+    assert main(['tiles', 'import-orthophoto', str(src), str(out), '--min-zoom', '1',
+                 '--max-zoom', '1', '--attribution', 'Synthetic uint16 fixture',
+                 '--display-range', '1000', '5000']) == 0
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        np.testing.assert_array_equal(tile[128, 128], [128, 128, 128, 255])
+        np.testing.assert_array_equal(tile[128, 224], [255, 255, 255, 255])
+        assert tile[128, 32, 3] == (255 if coverage == 'plain' else 0)
+        assert tile[128, 32, 0] == 0
+        assert 'uint16 display range 1000.0 5000.0' in db.metadata['description']
+
+
+@pytest.mark.parametrize('limits', [None, (1, 1), (5, 1), (-1, 1), (0, 65536), (0, float('nan')), (0, float('inf'))])
+def test_uint16_rejects_missing_invalid_range(tmp_path, limits):
+    src, out = tmp_path/'sixteen.tif', tmp_path/'sixteen.mbtiles'
+    raster(src, dtype='uint16')
+    with pytest.raises(ValueError):
+        orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=limits)
+    assert not out.exists()
+    assert not list(tmp_path.glob('.orthophoto-*'))
+
+
+def test_uint8_rejects_display_range(tmp_path):
+    src, out = tmp_path/'eight.tif', tmp_path/'eight.mbtiles'
+    raster(src)
+    with pytest.raises(ValueError, match='uint16'):
+        orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=(0, 255))
+    assert not out.exists()

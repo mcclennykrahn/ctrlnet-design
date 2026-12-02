@@ -279,11 +279,13 @@ def new_main(argv=None):
 def tiles_main(argv=None):
     if argv and argv[0] == "import-orthophoto":
         parser = argparse.ArgumentParser(prog="ctrlnet tiles import-orthophoto")
-        parser.add_argument("source", type=Path, help="本地 uint8 RGB/RGBA、灰度（可含 alpha）或调色板 GeoTIFF")
+        parser.add_argument("source", type=Path, help="本地 uint8 GeoTIFF 或显式缩放的 uint16 灰度/RGB GeoTIFF")
         parser.add_argument("output", type=Path, help="新 MBTiles 文件（不覆盖）")
         parser.add_argument("--min-zoom", type=int, required=True)
         parser.add_argument("--max-zoom", type=int, required=True)
         parser.add_argument("--max-tiles", type=int, default=4096)
+        parser.add_argument("--display-range", nargs=2, type=float, metavar=("LOW", "HIGH"),
+                            help="uint16 显示范围，线性缩放至 0–255；范围外截断，原文件不变")
         parser.add_argument("--attribution", required=True, help="来源与许可说明；仅导入获准缓存的影像")
         args = parser.parse_args(argv[1:])
         from .tiles import orthophoto_to_mbtiles
@@ -292,7 +294,7 @@ def tiles_main(argv=None):
                 raise ValueError("需要 0 <= min-zoom <= max-zoom <= 30")
             count = orthophoto_to_mbtiles(args.source, args.output,
                 range(args.min_zoom, args.max_zoom+1), attribution=args.attribution,
-                max_tiles=args.max_tiles)
+                max_tiles=args.max_tiles, display_range=args.display_range)
         except (ValueError, OSError) as exc:
             print(str(exc), file=sys.stderr)
             return 2
