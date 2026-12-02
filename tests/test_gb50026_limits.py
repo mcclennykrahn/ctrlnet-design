@@ -69,7 +69,7 @@ def test_verified_table_values():
 
 def test_compare_software_limits_statuses():
     counts = summary_counts()
-    assert counts == {"verified": 17, "inconsistent": 3, "rounded": 2, "not_in_software": 2, "total": 24}
+    assert counts == {"verified": 18, "inconsistent": 3, "rounded": 2, "not_in_software": 2, "total": 25}
     rows = compare_software_limits()
     by = {(r["topic"], r["grade"], r["field"]): r for r in rows}
     assert by[("M_W 适用条件", "—", "mw_applicable")]["status"] == "inconsistent"

@@ -35,7 +35,8 @@ from __future__ import annotations
 from math import sqrt
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from .gb50026_limits import DISTANCE_OBS_2020, TRIG_FOR_DISTANCE_FACTOR, TRIG_HEIGHT_2020, TRIG_VERTICAL_2020
+from .gb50026_limits import (DISTANCE_OBS_2020, GNSS_HEIGHT_2020, TRIG_FOR_DISTANCE_FACTOR, TRIG_HEIGHT_2020,
+                             TRIG_VERTICAL_2020)
 
 EPS = 1e-9
 RANGING_GRADES = {"3": "三等", "三": "三等", "三等": "三等", "4": "四等", "四": "四等", "四等": "四等",
@@ -168,7 +169,8 @@ def ranging_check(spec: Mapping[str, Any]) -> Dict[str, Any]:
         hints.append(f"只给了平均值，往测测回数无法核对（表 3.3.16 要求 {need_f} 测回，一测回 = 盘左盘右各测 1 次）")
     failed = [k for k, v in checks.items() if v["ok"] is False]
     judged = [k for k, v in checks.items() if v["ok"] is not None]
-    return {"name": name, "grade": row["grade"], "instrument": row["used_instrument"], "instrument_note": row["note"],
+    return {"name": name, "pair": spec.get("pair"), "source": spec.get("source"),
+            "grade": row["grade"], "instrument": row["used_instrument"], "instrument_note": row["note"],
             "forward_m": m_f, "back_m": m_b, "n_forward_sets": len(fwd), "n_back_sets": len(back),
             "required_sets": {"forward": need_f, "back": need_b}, "checks": checks, "hints": hints,
             "ok": None if not judged else not failed, "failed": failed}
@@ -245,7 +247,7 @@ def trig_side_check(side: Mapping[str, Any], row: Mapping[str, Any], *, for_dist
     hints.append(f"表 4.3.3 边长测量：{vr['edm_instrument']}，{vr['edm_times']}")
     failed = [k for k, v in checks.items() if v["ok"] is False]
     judged = [k for k, v in checks.items() if v["ok"] is not None]
-    return {"name": name, "from": frm, "to": to, "d_km": d_km, "dh_forward_m": h_f, "dh_back_m": h_b,
+    return {"name": name, "from": frm, "to": to, "source": side.get("source"), "d_km": d_km, "dh_forward_m": h_f, "dh_back_m": h_b,
             "dh_mean_m": mean_dh, "checks": checks, "hints": hints, "ok": None if not judged else not failed,
             "failed": failed}
 
@@ -310,6 +312,41 @@ def trig_height_closure(spec: Mapping[str, Any]) -> Dict[str, Any]:
             "n_checked": sum(1 for s in sides if s["ok"] is not None) + sum(1 for lp in loops if lp["ok"] is not None)}
 
 
+# ==== 卫星定位高程检验（§4.4.5） ====================================================================
+def gnss_height_check(spec: Mapping[str, Any]) -> Dict[str, Any]:
+    """卫星定位高程成果检验（GB 50026-2020 §4.4.5）：检查路线高差较差 Δh ≤ 30√D mm；检测点数不少于全部高程点的 5%
+    且不少于 3 个。
+
+    ``spec``：``checks`` 数组，每项 ``from``、``to``（检测点点名）、``dh_gnss_m``（卫星定位高程之差，to − from）、
+    ``dh_ref_m``（水准或三角高程测得的同一高差）、``d_km``（检查路线长度）；可选 ``n_height_points``
+    （全部高程点数）。检测点数按 checks 里出现的不同点名计。
+    """
+    if not isinstance(spec, Mapping) or not isinstance(spec.get("checks"), (list, tuple)) or not spec["checks"]:
+        raise _error()("gnss_height 需要 checks 数组")
+    k = GNSS_HEIGHT_2020["k"]
+    items, names = [], set()
+    for i, c in enumerate(spec["checks"], 1):
+        frm, to = str(c.get("from") or ""), str(c.get("to") or "")
+        if not frm or not to or frm == to:
+            raise _error()(f"gnss_height 第 {i} 项需要不同的 from / to")
+        d_km = _num(c.get("d_km"), f"{frm}–{to} 的检查路线长度 d_km", positive=True)
+        diff = (_num(c.get("dh_gnss_m"), f"{frm}–{to} 的 dh_gnss_m") - _num(c.get("dh_ref_m"), f"{frm}–{to} 的 dh_ref_m")) * 1000.0
+        lim = k * sqrt(d_km)
+        names.update((frm, to))
+        items.append({"from": frm, "to": to, "d_km": d_km, "diff_mm": diff, "limit_mm": lim, "ok": abs(diff) <= lim + EPS})
+    total = _opt(spec, "n_height_points", "全部高程点数 n_height_points", positive=True)
+    need = GNSS_HEIGHT_2020["min_points"]
+    if total:
+        import math
+        need = max(GNSS_HEIGHT_2020["min_points"], math.ceil(total * GNSS_HEIGHT_2020["min_fraction"] - 1e-9))
+    count = {"value": len(names), "required": need, "n_height_points": total,
+             "ok": len(names) >= need,
+             "note": "检测点数 = checks 里出现的不同点名；" + ("按全部高程点数 5% 与 3 个取大者" if total else "没有给全部高程点数，只按不少于 3 个点判定")}
+    n_failed = sum(1 for it in items if not it["ok"]) + (0 if count["ok"] else 1)
+    return {"network": "gnss_height", "checks": items, "count": count, "n_checks": len(items),
+            "n_checked": len(items) + 1, "n_failed": n_failed}
+
+
 # ==== 输出、存取 ===================================================================================
 def edm_networks(specs: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """``{"ranging": [...], "trig_height": {...}}`` → 网络结果列表（缺哪个就不出哪个）。"""
@@ -320,6 +357,8 @@ def edm_networks(specs: Mapping[str, Any]) -> List[Dict[str, Any]]:
         nets.append(ranging_closures(specs["ranging"]))
     if specs.get("trig_height"):
         nets.append(trig_height_closure(specs["trig_height"]))
+    if specs.get("gnss_height"):
+        nets.append(gnss_height_check(specs["gnss_height"]))
     if not nets:
         raise _error()("没有测距 / 三角高程定义（工程元数据 edm_checks 为空）")
     return nets
@@ -355,6 +394,16 @@ def edm_markdown(net: Mapping[str, Any], heading: str = "###") -> List[str]:
             if note:
                 lines.append(f"- {s['name']}：{note}")
         lines += ["", "往返较差 D 取往返平均长度（km）；测回数只作提示，不计入不合格。一测回是全站仪盘左、盘右各测 1 次（表 3.3.16 注 1）。", ""]
+        return lines
+    if net["network"] == "gnss_height":
+        c = net["count"]
+        lines = [f"{heading} 卫星定位高程检验（GB 50026-2020 §4.4.5）", "",
+                 f"{net['n_checks']} 条检查路线；检测点数 {c['value']}（要求不少于 {c['required']}，{_ok(c['ok'])}）；"
+                 + ("没有超限" if net["n_failed"] == 0 else f"{net['n_failed']} 项超限") + "。", "",
+                 "| 检查路线 | D (km) | Δh = dh_GNSS − dh_参考 (mm) | 限差 30√D (mm) | 结论 |", "|---|---|---|---|---|"]
+        for it in net["checks"]:
+            lines.append(f"| {it['from']}–{it['to']} | {it['d_km']:.3f} | {it['diff_mm']:+.1f} | {it['limit_mm']:.1f} | {_ok(it['ok'])} |")
+        lines += ["", c["note"] + "。", ""]
         return lines
     lim = net["limits"]
     lines = [f"{heading} 电磁波测距三角高程（GB 50026-2020 表 4.3.2、4.3.3，{net['grade']}）", "",
@@ -412,6 +461,23 @@ def validate_specs(specs: Any) -> Dict[str, Any]:
             if not isinstance(s, dict) or not s.get("from") or not s.get("to"):
                 raise _error()(f"trig_height.sides 第 {i} 项需要 from / to")
         out["trig_height"] = dict(th)
+    gh = specs.get("gnss_height")
+    if gh not in (None, {}, ""):
+        if not isinstance(gh, dict) or not isinstance(gh.get("checks"), list) or not gh["checks"]:
+            raise _error()("gnss_height 需要 checks 数组")
+        out["gnss_height"] = dict(gh)
+    auto = specs.get("auto")
+    if auto not in (None, {}, ""):
+        if not isinstance(auto, dict):
+            raise _error()("auto 须为对象（traverse_grade、ranging、trig）")
+        if auto.get("traverse_grade"):
+            from .traverse import grade_row
+            grade_row(auto["traverse_grade"])
+        if auto.get("ranging"):
+            ranging_row(auto["ranging"].get("grade"), auto["ranging"].get("instrument_mm"))
+        if auto.get("trig") and auto["trig"].get("grade"):
+            trig_row(auto["trig"]["grade"])
+        out["auto"] = dict(auto)
     return out
 
 

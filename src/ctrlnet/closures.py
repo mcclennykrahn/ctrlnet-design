@@ -1127,6 +1127,8 @@ def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Di
         res["traverse_check"] = True
     if o.get("edm_check") in (True, 1, "1", "true", "True", "yes"):
         res["edm_check"] = True
+    if o.get("auto_pair") in (True, 1, "1", "true", "True", "yes"):
+        res["auto_pair"] = True
     return res
 
 
@@ -1142,7 +1144,8 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
                           traverse_check: bool = False,
                           traverse_specs: Optional[Sequence[Mapping[str, Any]]] = None,
                           edm_check: bool = False,
-                          edm_specs: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                          edm_specs: Optional[Mapping[str, Any]] = None,
+                          pairing: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Closure checks of a project snapshot payload (levelling rows + heights, GNSS 3-D rows + ecef)."""
     from .store import _observation_kind
     rows = [r for r in payload.get("observations") or [] if r.get("enabled", True)]
@@ -1163,12 +1166,14 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
                                              min_indep_per_point=min_indep_per_point, min_indep_ratio=min_indep_ratio,
                                              min_sessions=min_sessions, min_session_hours=min_session_hours,
                                              reoccupy_frac=reoccupy_frac, ring_sides=ring_sides))
-    if traverse_check:
+    if traverse_check and (traverse_specs or pairing is None):  # 自动配对没找到导线时不报错，说明在 pairing 里
         from .traverse import traverses_from_payload
         out["networks"].append(traverses_from_payload(payload, traverse_specs or []))
-    if edm_check:
+    if edm_check and ({k: v for k, v in (edm_specs or {}).items() if k != "auto"} or pairing is None):
         from .edm import edm_networks
         out["networks"].extend(edm_networks(edm_specs or {}))
+    if pairing is not None:
+        out["pairing"] = dict(pairing)
     out["n_failed"] = sum(n["n_failed"] for n in out["networks"])
     return out
 
@@ -1181,13 +1186,17 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
     lines = [f"{heading} 闭合差检核（平差前）", ""]
     nets = res.get("networks") if "networks" in res else [res]
     if not nets:
+        if res.get("pairing"):
+            from .edm_pair import pairing_markdown
+            lines += ["当前方案没有水准或 GNSS 三维观测，也没有可检核的导线 / 测距 / 三角高程。", ""] + pairing_markdown(res["pairing"], heading + "#")
+            return "\n".join(lines)
         return "\n".join(lines + ["当前方案没有水准或 GNSS 三维观测，无闭合差可检核。", ""])
     for net in nets:
         if net["network"] == "traverse":
             from .traverse import traverse_markdown
             lines += traverse_markdown(net, heading + "#")
             continue
-        if net["network"] in ("ranging", "trig_height"):
+        if net["network"] in ("ranging", "trig_height", "gnss_height"):
             from .edm import edm_markdown
             lines += edm_markdown(net, heading + "#")
             continue
@@ -1303,6 +1312,9 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
                 lines.append(f"| 重复 | {rp['from']} – {rp['to']}（{' / '.join(rp['ids'])}） | 1 | | | | d_s {rp['ds_mm']:.1f} | "
                              f"{rp['limit_mm']:.1f} | {_ok(rp['ok'])} |")
         lines.append("")
+    if res.get("pairing"):
+        from .edm_pair import pairing_markdown
+        lines += pairing_markdown(res["pairing"], heading + "#")
     return "\n".join(lines)
 
 

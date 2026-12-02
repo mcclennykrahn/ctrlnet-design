@@ -937,6 +937,8 @@
     if (trv && trv.checked) query += "&traverse_check=true";
     const edmEl0 = document.getElementById("closure-edm");
     if (edmEl0 && edmEl0.checked) query += "&edm_check=true";
+    const apEl0 = document.getElementById("closure-auto-pair");
+    if (apEl0 && apEl0.checked) query += "&auto_pair=true";
     const ga = document.getElementById("closure-gnss-a"), gb = document.getElementById("closure-gnss-b");
     if (ga && gb && (Number(ga.value) !== 10 || Number(gb.value) !== 5) && ga.value !== "" && gb.value !== "")
       query += "&gnss_a=" + encodeURIComponent(ga.value) + "&gnss_b=" + encodeURIComponent(gb.value);
@@ -2217,6 +2219,8 @@
       if (trvEl && trvEl.checked) q += "&traverse_check=true";
       const edmEl = document.getElementById("closure-edm");
       if (edmEl && edmEl.checked) q += "&edm_check=true";
+      const apEl = document.getElementById("closure-auto-pair");
+      if (apEl && apEl.checked) q += "&auto_pair=true";
       const maxn = (document.getElementById("closure-max-n").value || "").trim();
       if (maxn) q += "&max_async_n=" + encodeURIComponent(maxn);
       [["closure-min-indep","min_indep_per_point"],["closure-min-ratio","min_indep_ratio"],
@@ -2263,7 +2267,7 @@
     const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
     const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
     ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-leveling-standard", "closure-gnss-rule",
-     "closure-ring-sides", "closure-traverse", "closure-edm",
+     "closure-ring-sides", "closure-traverse", "closure-edm", "closure-auto-pair",
      "closure-gnss-grade", "closure-edition", "closure-max-n",
      "closure-min-indep", "closure-min-ratio", "closure-min-sessions", "closure-min-hours"].forEach(id => {
       const el = document.getElementById(id);
@@ -2276,7 +2280,20 @@
         const response = await fetch(query(), {headers: {Accept: "application/json"}});
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
-        if (!data.networks.length) { status.textContent = "当前方案没有水准或 GNSS 三维观测，无闭合差可检核。"; window.ctrlnetClosures = data; return; }
+        const pairingLines = () => {
+          const pr = data.pairing, pl = [];
+          if (!pr) return pl;
+          const nm = {traverse: "导线", ranging: "测距往返", trig: "三角高程"};
+          ["traverse", "ranging", "trig"].forEach(k => {
+            const rp = pr[k]; if (!rp) return;
+            const items = rp.routes || rp.pairs || rp.sides || [];
+            pl.push("自动配对·" + nm[k] + "：配上 " + items.length + " 项，无法配对 " + (rp.unpaired || []).length + " 项" + ((rp.overridden || []).length ? "，让位于手填 " + rp.overridden.length + " 项" : "") + (rp.note ? "（" + rp.note + "）" : "") + "。");
+            (rp.unpaired || []).slice(0, 20).forEach(u => pl.push("  无法配对 " + ((u.pair || u.points || [u.station]) + "").replace(/,/g, "–") + "：" + u.reason));
+          });
+          if (pr.rules && pr.rules.length) pl.push("配对规则共 " + pr.rules.length + " 条，见 JSON / 报告「自动配对说明」。");
+          return pl;
+        };
+        if (!data.networks.length) { status.textContent = data.pairing ? pairingLines().join("\n") : "当前方案没有水准或 GNSS 三维观测，无闭合差可检核。"; window.ctrlnetClosures = data; return; }
         const lines = [];
         data.networks.forEach(net => {
           if (net.network === "traverse") {
@@ -2303,6 +2320,21 @@
               lines.push(it.name + "：平均边长 " + fmt(adv.value_km, 3) + " km，表 " + adv.table_km + " km（提醒" + (adv.ok ? "：合格" : "：偏大") + "；" + adv.note + "）");
             });
             tableT.append(tb); wrapT.append(tableT); out.append(wrapT);
+            return;
+          }
+          if (net.network === "gnss_height") {
+            lines.push("卫星定位高程检验（GB 50026-2020 §4.4.5，Δh ≤ 30√D mm）：" + net.n_checks + " 条检测边；" + (net.n_failed ? net.n_failed + " 项超限" : "没有超限") + "。");
+            const tg = document.createElement("table"); tg.className = "measured-table"; tg.dataset.network = "gnss_height";
+            const hg = document.createElement("tr"); ["检测边", "D km", "Δh 差 mm（限）", "结论"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hg.append(th); });
+            const hdg = document.createElement("thead"); hdg.append(hg); tg.append(hdg);
+            const bg = document.createElement("tbody");
+            net.checks.forEach(c => {
+              const tr = document.createElement("tr");
+              cell(tr, c.from + "–" + c.to); cell(tr, fmt(c.d_km, 3)); cell(tr, (c.diff_mm >= 0 ? "+" : "") + fmt(c.diff_mm, 1) + "（" + fmt(c.limit_mm, 1) + "）");
+              cell(tr, c.ok ? "合格" : "超限", c.ok ? "" : "fail"); bg.append(tr);
+            });
+            tg.append(bg); const wrapG = document.createElement("div"); wrapG.className = "measured-table-wrap"; wrapG.append(tg); out.append(wrapG);
+            const ct = net.count; lines.push("检测点数 " + ct.value + "，要求不少于 " + ct.required + "：" + (ct.ok ? "合格" : "不足") + "。" + ct.note);
             return;
           }
           if (net.network === "ranging" || net.network === "trig_height") {
@@ -2421,6 +2453,7 @@
           });
           table.append(body); wrap.append(table); out.append(wrap);
         });
+        pairingLines().forEach(l => lines.push(l));
         status.textContent = lines.join("\n");
         md.href = query("md"); md.hidden = false;
         window.ctrlnetClosures = data;

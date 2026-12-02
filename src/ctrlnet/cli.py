@@ -386,6 +386,9 @@ def closures_main(argv=None):
                         help="按 GB 50026-2020 表 3.3.16、4.3.2、4.3.3 检核测距与电磁波测距三角高程（产品模式；--project 时读工程元数据 edm_checks）")
     parser.add_argument("--edm-specs", type=Path, metavar="JSON",
                         help="测距 / 三角高程定义 JSON（含 ranging 数组和 / 或 trig_height 对象）；可与网文件或工程同用，也可单独使用，隐含 --edm-check")
+    parser.add_argument("--auto-pair", action="store_true",
+                        help="--project 时，从工程已有观测自动配对导线 / 测距往返 / 三角高程对向观测取数（设置取自工程元数据 edm_checks.auto；手填定义优先），"
+                             "配对规则和无法配对的观测写在结果的 pairing 里")
     parser.add_argument("--gnss-grade", default="", help="GNSS 级别 B/C/D/E（表 3 边数上限与表 2 平均边长），留空只统计不判定")
     parser.add_argument("--edition", choices=("2009", "2024"), default="2024",
                         help="GB/T 18314 版本（表 2 平均边长 C/E 级不同；表 3 边数上限相同）。默认 2024")
@@ -402,6 +405,12 @@ def closures_main(argv=None):
     args = parser.parse_args(argv)
     from .closures import ClosureError, closures_from_payload, closures_markdown, gnss_closures, leveling_closures
     from .measured_networks import MeasuredNetworkError, load_network_input
+
+    def _closure_inputs(a, ts, es):
+        from .edm_pair import closure_inputs
+        return closure_inputs(a.project, a.scenario, traverse_check=a.traverse_check, edm_check=a.edm_check,
+                              auto_pair=a.auto_pair, manual_traverses=ts if a.traverse_check else None,
+                              manual_edm=es)
     try:
         tspecs = None
         if args.traverses:
@@ -420,6 +429,8 @@ def closures_main(argv=None):
         elif args.edm_check and args.project:
             from .edm import project_specs as _edm_project_specs
             especs = _edm_project_specs(args.project)
+        if args.auto_pair and not args.project:
+            parser.error("--auto-pair 需要 --project")
         if (args.traverses or args.edm_specs) and not args.project and not args.file:
             from .edm import edm_networks
             nets = []
@@ -441,7 +452,8 @@ def closures_main(argv=None):
                                            min_indep_per_point=args.min_indep_per_point, min_indep_ratio=args.min_indep_ratio,
                                            min_sessions=args.min_sessions, min_session_hours=args.min_session_hours,
                                            ring_sides=args.gnss_ring_sides, traverse_check=args.traverse_check,
-                                           traverse_specs=tspecs, edm_check=args.edm_check, edm_specs=especs)
+                                           edm_check=args.edm_check,
+                                           **_closure_inputs(args, tspecs, especs))
         elif args.file:
             data = load_network_input(args.file, args.observations, args.type)
             kind = str(data.get("type") or data.get("network_type") or "").lower()

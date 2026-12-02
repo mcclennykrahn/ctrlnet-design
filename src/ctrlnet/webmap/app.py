@@ -503,6 +503,7 @@ def create_app(
                                 description="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒"),
         traverse_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.1 检核工程元数据 traverses 里的导线（产品模式）"),
         edm_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.16、4.3.2、4.3.3 检核工程元数据 edm_checks 里的测距 / 三角高程（产品模式）"),
+        auto_pair: bool = Query(False, description="从方案已有观测自动配对导线 / 测距往返 / 三角高程对向观测取数（手填定义优先；配对规则见结果 pairing）"),
         gnss_grade: Optional[str] = Query(None, max_length=8, description="GNSS 级别 B/C/D/E，表 3 边数上限与表 2 平均边长"),
         edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
         max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
@@ -520,7 +521,7 @@ def create_app(
                                                             confidence, {"grade": closure_grade, "a_mm": gnss_a,
                                                                          "b_ppm": gnss_b, "gnss_rule": gnss_rule,
                                                                          "terrain": terrain, "leveling_standard": leveling_standard,
-                                                                         "ring_sides": ring_sides, "traverse_check": traverse_check, "edm_check": edm_check, "gnss_grade": gnss_grade,
+                                                                         "ring_sides": ring_sides, "traverse_check": traverse_check, "edm_check": edm_check, "auto_pair": auto_pair, "gnss_grade": gnss_grade,
                                                                          "edition": edition, "max_async_n": max_async_n,
                                                                          "mean_length_km": mean_length_km,
                                                                          "min_indep_per_point": min_indep_per_point,
@@ -679,6 +680,7 @@ def create_app(
                                 description="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒"),
         traverse_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.1 检核工程元数据 traverses 里的导线（产品模式）"),
         edm_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.16、4.3.2、4.3.3 检核工程元数据 edm_checks 里的测距 / 三角高程（产品模式）"),
+        auto_pair: bool = Query(False, description="从方案已有观测自动配对导线 / 测距往返 / 三角高程对向观测取数（手填定义优先；配对规则见结果 pairing）"),
         gnss_grade: Optional[str] = Query(None, max_length=8, description="GNSS 级别 B/C/D/E，表 3 边数上限与表 2 平均边长"),
         edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
         max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
@@ -695,13 +697,11 @@ def create_app(
         from ..store import snapshot
         sid = _scenario_or_404(scenario)
         try:
-            from ..traverse import project_specs
-            from ..edm import project_specs as _edm_project_specs
+            from ..edm_pair import closure_inputs
             result = closures_from_payload(snapshot(store.project_path, sid)["payload"], grade=grade,
-                                           ring_sides=ring_sides, traverse_check=traverse_check,
-                                           traverse_specs=project_specs(store.project_path) if traverse_check else None,
-                                           edm_check=edm_check,
-                                           edm_specs=_edm_project_specs(store.project_path) if edm_check else None,
+                                           ring_sides=ring_sides, traverse_check=traverse_check, edm_check=edm_check,
+                                           **closure_inputs(store.project_path, sid, traverse_check=traverse_check,
+                                                            edm_check=edm_check, auto_pair=auto_pair),
                                            a_mm=gnss_a, b_ppm=gnss_b,
                                            gnss_rule=gnss_rule, terrain=terrain,
                                            leveling_standard=leveling_standard,
