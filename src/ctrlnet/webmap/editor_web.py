@@ -245,6 +245,10 @@ def create_editor_router(
             except EditorError as exc:
                 raise _fail(exc) from exc
 
+    if neutral_options:  # 论文模式的路由与页面保持原样
+        from .basemap_sources import EditorBackend, create_sources_router
+        router.include_router(create_sources_router(EditorBackend(service), prefix=prefix + "/basemap"))
+
     @router.put(prefix + "/basemap")
     def save_basemap(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         try:

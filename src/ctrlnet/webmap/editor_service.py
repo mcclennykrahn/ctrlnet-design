@@ -1011,6 +1011,19 @@ class EditorService:
             self._persist_draft()
             return dict(merged)
 
+    # --- 自定义影像来源（草稿内；与 basemap_preference 一样不属于可撤销编辑，且不含密钥） ---
+    def tile_sources(self):
+        with self._lock:
+            return copy.deepcopy(self.state.get("tile_sources") or [])
+
+    def set_tile_sources(self, sources):
+        with self._lock:
+            if sources:
+                self.state["tile_sources"] = copy.deepcopy(sources)
+            else:
+                self.state.pop("tile_sources", None)
+            self._persist_draft()
+
     def restore_history(self, direction):
         with self._lock:
             source, target = (self._undo, self._redo) if direction == "undo" else (self._redo, self._undo)
@@ -1020,11 +1033,16 @@ class EditorService:
             try:
                 target.append(copy.deepcopy(self.state))
                 keep = self.state.get("basemap_preference")
+                keep_sources = self.state.get("tile_sources")
                 self.state = source.pop()
                 if keep is not None:
                     self.state["basemap_preference"] = keep
                 else:
                     self.state.pop("basemap_preference", None)
+                if keep_sources:
+                    self.state["tile_sources"] = keep_sources
+                else:
+                    self.state.pop("tile_sources", None)
                 result = self.public_state(self.state)
                 self._persist_draft()
                 return result
@@ -1182,6 +1200,17 @@ class EditorService:
                     candidate["basemap_preference"] = normalize_basemap_preference(raw["basemap_preference"])
                 except ValueError:
                     pass  # an invalid display preference must not block importing the network
+            if isinstance(raw.get("tile_sources"), list):
+                from .. import tilesource as _ts
+                kept = []
+                for item in raw["tile_sources"][:_ts.MAX_SOURCES]:
+                    try:  # invalid / unsafe sources are dropped, never block importing the network; a literal key in a URL is not kept
+                        clean, _secret = _ts.normalize_source(item)
+                        kept.append(clean)
+                    except _ts.TileSourceError:
+                        continue
+                if kept:
+                    candidate["tile_sources"] = kept
             for key in ("points", "lines", "angles"):
                 rows = raw.get(key)
                 if not isinstance(rows, list) or len(rows) > 2000:

@@ -44,8 +44,117 @@ note with a link to the terms is shown under the selector.
   must not be bulk-downloaded or cached offline.
 - OpenStreetMap: © OpenStreetMap contributors (ODbL); the public tile server may only be
   used interactively under the OSMF tile usage policy, no bulk scraping.
-The CTRLNET server never fetches, proxies or caches remote tiles; requests go directly from
-the browser to the provider and only after the user picks an online source.
+For these two built-in services the CTRLNET server never fetches, proxies or caches tiles;
+requests go directly from the browser to the provider and only after the user picks them.
+(Project sources, below, are the opposite: they go through the local server on purpose.)
+A report basemap with `satellite` / `road` fetches at most 12 tiles for one figure, never
+caches or exports them, and prints the attribution on the figure and in the text.
+
+## Inventory of what existed before project sources
+
+| Source | Where | Server fetches? | Cache / export | Attribution |
+| --- | --- | --- | --- | --- |
+| Esri World Imagery | `basemaps.BUILTIN_SOURCES` → browser | no | none (terms forbid) | shown + licence note |
+| OSM standard | same | no | none (OSMF policy) | shown + licence note |
+| `CTRLNET_BASEMAP_SOURCES` XYZ | env JSON file, browser-direct | no | none | mandatory, escaped |
+| Offline DEM / DEM EPSG:3857 | project DEM, server renders | local only | warp cache | project DEM text |
+| Local MBTiles | `*.mbtiles` beside the project, `/tiles/…` | local only | the file itself | from metadata |
+| Orthophoto import | `ctrlnet tiles import-orthophoto` | local file only | writes MBTiles | `--attribution` |
+
+Gaps that motivated project sources: no WMTS; no way to keep a source inside the project;
+keys could only sit in a tile URL visible to the browser; no failure reasons (a bare "tile
+error"); no basemap in reports; no way to make a small licensed offline copy.
+
+## Project imagery sources: user XYZ and WMTS
+
+A project can carry up to 20 imagery sources of its own (`projects.metadata.tile_sources` in
+the SQLite project; `tile_sources` in the editor draft, named projects and exported JSON).
+They appear in the basemap selector under *项目影像来源*, work on the dashboard, the neutral
+editor (`/editor`), in reports and from the CLI. Thesis mode (`/thesis`) is unchanged.
+
+Tiles of a project source are fetched by the **local server** (`/api/project/basemap/tile/{id}/{z}/{x}/{y}`,
+editor: `/api/editor/basemap/tile/…`) and always delivered as 256 px Web-Mercator tiles. That keeps
+the key out of the browser and lets the server do what a Leaflet template cannot.
+
+**Types.**
+* `xyz`: a template with `{z}` `{x}` `{y}` (or `{-y}` for TMS; `{s}` + `subdomains`), 256 or 512 px
+  (512 px tiles are cut into 256 px quarters), `zoom_offset`, optional `tiling: geographic`
+  for a 2:1 longitude/latitude pyramid (CGCS2000 / WGS84, the Tianditu *c* style).
+* `wmts`: made from a GetCapabilities document: **KVP and RESTful** (`ResourceURL`) GetTile,
+  layer, style, format, TileMatrixSet and the dimension defaults are taken from the document.
+
+**Coordinate systems.**
+* EPSG:3857 pyramids (the Tianditu *w* style, Google/OSM/ESRI schemes): used directly.
+* Geographic pyramids EPSG:4326, CRS:84 and **EPSG:4490 (CGCS2000)** (the Tianditu *c* style):
+  the server resamples (bilinear) up to 16 source tiles into each 256 px Mercator tile. CGCS2000 and
+  WGS84 are treated as identical (they differ by centimetres, far below a pixel); 4326 lat/lon axis
+  order is detected from the matrix corner.
+* **Not supported, said so in the UI/CLI:** projected matrix sets (Gauss-Krüger, UTM, any other
+  EPSG): they cannot be laid over a Web-Mercator map without reprojecting every tile.
+  They are listed with the reason and cannot be chosen. Tested against local mock servers that follow the
+  Tianditu *c*/*w* matrix-set layout; the real Tianditu service was **not** contacted (it needs a personal
+  key and its terms apply).
+
+**Keys.** A source stores only the *name* of the key parameter and optionally an environment variable name
+(`key: {param, env}`), never a value. The value comes from that environment variable or from the server's
+memory (`PUT …/sources/{id}/key`, or the key field of the panel; lost at restart). A key pasted inside a
+URL is detected, replaced by `{key}` and kept in memory only. Error messages, logs, probe results, reports,
+exports, MBTiles metadata, the project file and the editor JSON are redacted/free of it. The CLI reads the key
+from the environment only (never from an argument).
+
+**Failures are attributed** (`X-Ctrlnet-Failure` header, `probe`, the dashboard status line):
+`invalid_config`, `key_missing`, `blocked`, `dns`, `connect`, `timeout`, `tls`, `auth`, `not_found`,
+`rate_limited`, `server_error`, `http_error`, `bad_content` (e.g. an OGC ExceptionReport or a login page
+returned with status 200), `too_large`, `out_of_range`, `unsupported`, `not_allowed`. Per-source timeout 1–60 s
+(default 10), redirects ≤ 3, tile ≤ 6 MB, capabilities ≤ 8 MB, XML with DOCTYPE/ENTITY refused.
+
+**Network safety.** Loopback/private addresses are refused unless the source sets `allow_private_network`
+(for your own tile server); link-local/metadata, multicast and reserved addresses are always refused, and
+redirects are checked hop by hop. `198.18.0.0/15` (benchmarking range used by transparent-proxy / "fake-IP" DNS)
+is treated as public. Hosts are resolved before connecting, so DNS rebinding between the check and the
+connection is not excluded; do not expose this API beyond localhost.
+
+**Attribution** is mandatory (`attribution`), shown in the map corner (escaped plain text), printed on the
+report figure and in the report text, and written to exported MBTiles metadata.
+
+**Cache and offline copies follow the source's terms.** Both are off by default and only enabled by the
+source's own `allow_cache` / `allow_offline_export` flags, which you set after reading its terms.
+* `allow_cache`: SQLite tile cache (TTL `max_age_s`, 256 MB cap) under `~/.cache/ctrlnet/tiles`
+  (`CTRLNET_TILE_CACHE`); a 60 s in-memory copy always exists so the four quarters of a 512 px tile or a
+  resampled tile share one request. `DELETE …/cache` or `ctrlnet basemap cache … clear` empties it.
+* Offline MBTiles: `ctrlnet basemap export-mbtiles` / the dashboard panel / `POST …/export` write a
+  256 px MBTiles of the current view and chosen zooms **after** the source allows it. Hard limits: 10 000
+  tiles (default 500), 0.15 s between tiles, abort on auth/key/rate-limit/5 consecutive failures, file
+  removed on failure. Never allowed for the built-in Esri/OSM services. Metadata carries the attribution and
+  terms URL, not the upstream URL or any key. This is a small licensed copy, not a way to mirror a service.
+
+**CLI.**
+
+```sh
+ctrlnet basemap caps --url 'https://host/wmts' --key-param tk --key-env TDT_KEY        # layers, styles, matrix sets, verdicts
+ctrlnet basemap add-wmts --project p.sqlite --url 'https://host/wmts' --layer img --id tdt-img \
+    --label '天地图影像' --attribution '© 天地图' --key-param tk --key-env TDT_KEY
+ctrlnet basemap add-xyz --project p.sqlite --id ortho --label '正射' --attribution '© 提供方' \
+    --url 'https://tiles.example/{z}/{x}/{y}.png' --max-zoom 19
+ctrlnet basemap list|probe|remove --project p.sqlite [ID]
+ctrlnet basemap export-mbtiles --project p.sqlite ID --bounds W S E N --zooms 15,16 --out area.mbtiles
+ctrlnet report --project p.sqlite --basemap ID        # also: GET /api/report?basemap=ID
+```
+
+**API** (dashboard prefix `/api/project/basemap`, editor `/api/editor/basemap`): `GET|POST /sources`,
+`DELETE /sources/{id}`, `PUT /sources/{id}/key`, `POST /wmts/capabilities`, `POST /wmts/source`,
+`GET /tile/{id}/{z}/{x}/{y}`, `POST /sources/{id}/probe`, `POST /sources/{id}/export` (dashboard only),
+`GET|DELETE /cache`. `GET /api/basemaps` is unchanged.
+
+**Report basemap.** `ctrlnet report --basemap ID` (or `?basemap=ID`) adds `design_basemap.png`: the project points
+on at most 12 tiles at the highest zoom that fits, with the attribution on the figure and a *底图来源与署名*
+paragraph in §11; §13's reproduction command includes `--basemap ID`. A source without `allow_report`, a
+missing key or failing tiles produce a note in the report instead of aborting it. Reports with a basemap are not
+cached by the dashboard. Points need a TM CRS or lon/lat to be placed.
+
+**Known limits.** Projected matrix sets and WMS are unsupported; WMTS time/elevation dimensions use the
+document defaults; no tile-level rate limiting beyond export pacing; a key held in memory is lost at restart;
+the browser tile layer needs the server running (no direct mode for project sources).
 
 ## Extra XYZ sources (`CTRLNET_BASEMAP_SOURCES`)
 

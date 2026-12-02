@@ -325,6 +325,71 @@ def _figure_network(
         plt.close(fig)
 
 
+def _plain_attribution(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", str(text))).strip()
+
+
+def _basemap_figure(project: Mapping[str, Any], ident: str, path: Path, cache: Any = None) -> Dict[str, Any]:
+    """Imagery figure of the project's points on the chosen basemap (a few tiles only; never aborts the report).
+
+    Returns the note that goes into the report; the key of a keyed source is never part of it.
+    """
+    from . import tilesource as ts
+    from .geoidgrid import project_point_latlon
+    note: Dict[str, Any] = {"id": ident, "ok": False}
+    try:
+        src = ts.resolve_source(project, ident)
+        note.update({"label": src["label"], "attribution": _plain_attribution(src["attribution"]),
+                     "terms_url": src.get("terms_url", ""), "builtin": bool(src.get("builtin"))})
+        if not src.get("allow_report", True):
+            raise ts.TileSourceError("not_allowed", "该来源未允许用于报告底图（allow_report=false）")
+        pts = project_point_latlon(project)
+        if not pts:
+            raise ts.TileSourceError("invalid_config", "工程没有可换算为经纬度的点（需要横轴墨卡托 CRS 或点的经纬度），无法放置底图")
+        lats, lons = [p[1] for p in pts], [p[2] for p in pts]
+        pad_lat, pad_lon = max((max(lats) - min(lats)) * 0.2, 0.0015), max((max(lons) - min(lons)) * 0.2, 0.0015)
+        bounds = [min(lons) - pad_lon, min(lats) - pad_lat, max(lons) + pad_lon, max(lats) + pad_lat]
+        mosaic = ts.mosaic_for_bounds(src, bounds, max_tiles=12, cache=cache if src.get("allow_cache") else None)
+        left, right, bottom, top = mosaic["extent_m"]
+        fig, ax = plt.subplots(figsize=(8.2, 6.8))
+        try:
+            ax.imshow(np.asarray(mosaic["image"]), extent=(left, right, bottom, top), origin="upper", interpolation="bilinear")
+            xs, ys = [], []
+            for name, lat, lon in pts:
+                x, y = ts.lonlat_to_mercator(lon, lat)
+                xs.append(x)
+                ys.append(y)
+                ax.annotate(name, (x, y), xytext=(4, 4), textcoords="offset points", fontsize=7, color="white",
+                            bbox={"boxstyle": "round,pad=0.15", "fc": "black", "alpha": 0.55, "lw": 0})
+            ax.scatter(xs, ys, s=22, c="#facc15", edgecolors="black", linewidths=0.6, zorder=3)
+            x0, y0 = ts.lonlat_to_mercator(bounds[0], bounds[1])
+            x1, y1 = ts.lonlat_to_mercator(bounds[2], bounds[3])
+            ax.set_xlim(max(left, x0), min(right, x1))  # the points with their margin; the mosaic is cut at tile edges
+            ax.set_ylim(max(bottom, y0), min(top, y1))
+            ax.set_aspect("equal")
+            ax.set_xlabel("Web Mercator X / m (EPSG:3857)")
+            ax.set_ylabel("Web Mercator Y / m")
+            ascii_ok = all(ord(c) < 128 or c in "©·–—" for c in note["attribution"]) or _CJK_FONT is not None
+            ax.text(0.995, 0.005, ("© " if not note["attribution"].startswith("©") else "") + note["attribution"][:150] if ascii_ok
+                    else "imagery attribution: see report text", transform=ax.transAxes, ha="right", va="bottom", fontsize=6.5,
+                    color="black", bbox={"boxstyle": "square,pad=0.2", "fc": "white", "alpha": 0.75, "lw": 0}, zorder=5)
+            ax.set_title(f"Basemap: {src['id']} — zoom {mosaic['zoom']}, {mosaic['loaded']}/{mosaic['tiles']} tiles", fontsize=10)
+            fig.tight_layout()
+            fig.savefig(path, dpi=170, bbox_inches="tight", facecolor="white")
+        finally:
+            plt.close(fig)
+        note.update({"ok": True, "zoom": mosaic["zoom"], "tiles": mosaic["tiles"], "loaded": mosaic["loaded"],
+                     "failures": mosaic["failures"]})
+    except ts.TileSourceError as exc:
+        note["error"] = f"{exc.label}：{exc.message}" if exc.message != exc.label else exc.label
+        note["code"] = exc.code
+    except Exception as exc:  # noqa: BLE001 - a basemap problem must never stop the report
+        from . import tilesource as _ts
+        note["error"] = _ts.redact(f"底图生成失败：{exc}")[:200]
+        note["code"] = "internal"
+    return note
+
+
 def _figure_reliability(result: Mapping[str, Any], path: Path) -> None:
     rows = list(result.get("observations") or [])
     if not rows:
@@ -653,6 +718,7 @@ def _collect(
     joint_snooping: Optional[str] = None,
     repeats: Optional[Mapping[str, Any]] = None,
     max_remove: Optional[int] = None,
+    basemap: Optional[str] = None,
 ) -> Dict[str, Any]:
     if max_remove is not None and (isinstance(max_remove, bool) or not isinstance(max_remove, int) or max_remove < 0):
         raise ValueError("max_remove 必须是非负整数或 None")
@@ -718,6 +784,13 @@ def _collect(
         _figure_network(project_path, selected_id, selected, options, network_path)
         from .ellipses import conf_pct
         figures.append((f"网图与 {conf_pct(confidence)}% 误差椭圆", network_path))
+
+    basemap_note = None
+    if basemap:
+        basemap_path = assets_dir / "design_basemap.png"
+        basemap_note = _basemap_figure(project, str(basemap), basemap_path)
+        if basemap_note.get("ok"):
+            figures.append((f"影像底图（{basemap_note['label']}）", basemap_path))
 
     reliability_path = assets_dir / "design_reliability.png"
     try:
@@ -972,6 +1045,7 @@ def _collect(
         "errors": errors,
         "comparison_rows": comparison_rows,
         "figures": figures,
+        "basemap": basemap_note,
         "measured": measured_result,
         "measured_note": measured_note,
         "ellipse_figure": ellipse_figure,
@@ -997,7 +1071,8 @@ def _collect(
         "repro_options": {"title": title, "measured_model": measured_model, "measured_zeta": measured_zeta,
                           "measured": measured, "measured_test": measured_test, "max_remove": max_remove,
                           "leveling_datum": leveling_datum,
-                          "quasi_stable": [str(x) for x in quasi_stable or []]},
+                          "quasi_stable": [str(x) for x in quasi_stable or []],
+                          "basemap": str(basemap) if basemap else None},
     }
 
 
@@ -1404,6 +1479,7 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         lines.append("")
         lines.append(f"*图：{caption}*")
         lines.append("")
+    lines.extend(_basemap_markdown(data.get("basemap")))
 
     # 12. 实测平差
     lines.extend(_measured_markdown(data))
@@ -1484,6 +1560,23 @@ def _component_design_lines(components: Mapping[str, Any]) -> List[str]:
     return lines
 
 
+def _basemap_markdown(note: Optional[Mapping[str, Any]]) -> List[str]:
+    """§11 text for the report basemap: the source's attribution (required by its terms) or why it is missing."""
+    if not note:
+        return []
+    if not note.get("ok"):
+        return [f"> 底图 `{note.get('id')}` 未能加入本报告：{note.get('error', '未知原因')}。其余内容不受影响。", ""]
+    lines = [f"**底图来源与署名**：{note.get('label')}；署名：{note.get('attribution')}"
+             + (f"；条款：<{note['terms_url']}>" if note.get("terms_url") else "") + "。",
+             f"底图为 Web 墨卡托 (EPSG:3857) 第 {note.get('zoom')} 级共 {note.get('tiles')} 块瓦片"
+             f"（成功 {note.get('loaded')} 块），仅用于本报告图件，没有批量下载或另存离线副本。"]
+    if note.get("failures"):
+        lines.append("部分瓦片失败（" + "、".join(f"{k}×{v}" for k, v in sorted(note["failures"].items())) + "），底图上对应位置为空白。")
+    if note.get("builtin"):
+        lines.append("该来源是公共在线服务，其使用条款由使用者自行确认。")
+    return [" ".join(lines[:1]), "", *lines[1:], ""]
+
+
 def _repro_basic_args(data: Mapping[str, Any]) -> str:
     """CLI options that change what the report contains but leave no trace in the result itself."""
     import shlex
@@ -1501,6 +1594,8 @@ def _repro_basic_args(data: Mapping[str, Any]) -> str:
         out += f" --leveling-datum {shlex.quote(str(o['leveling_datum']))}"
     if o.get("quasi_stable"):
         out += f" --quasi-stable {shlex.quote(','.join(o['quasi_stable']))}"
+    if o.get("basemap"):
+        out += f" --basemap {shlex.quote(str(o['basemap']))}"
     return out
 
 
@@ -1986,6 +2081,7 @@ def build_report(
     joint_snooping: Optional[str] = None,
     repeats: Optional[Mapping[str, Any]] = None,
     max_remove: Optional[int] = None,
+    basemap: Optional[str] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -2015,6 +2111,7 @@ def build_report(
         reliability_power=reliability_power, max_remove=max_remove,
         joint_snooping=joint_snooping,
         repeats=repeats,
+        basemap=basemap,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -2049,6 +2146,7 @@ def write_report(
     joint_snooping: Optional[str] = None,
     repeats: Optional[Mapping[str, Any]] = None,
     max_remove: Optional[int] = None,
+    basemap: Optional[str] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -2071,6 +2169,7 @@ def write_report(
         reliability_power=reliability_power, max_remove=max_remove,
         joint_snooping=joint_snooping,
         repeats=repeats,
+        basemap=basemap,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -2119,6 +2218,7 @@ def render_html_report(
     joint_snooping: Optional[str] = None,
     repeats: Optional[Mapping[str, Any]] = None,
     max_remove: Optional[int] = None,
+    basemap: Optional[str] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -2140,6 +2240,7 @@ def render_html_report(
             reliability_power=reliability_power, max_remove=max_remove,
             joint_snooping=joint_snooping,
             repeats=repeats,
+            basemap=basemap,
         )
         return str(data["html"])
 
@@ -2186,6 +2287,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="实测可靠性检验功效（默认 0.80，Baarda 1968）；设计阶段不受影响")
     parser.add_argument("--measured-joint-snooping", choices=("chi2", "f"), default=None,
                         help="实测节的 GNSS 三维基线用整条基线联合探测（默认关＝分量 w；仅分网平差）")
+    parser.add_argument("--basemap", default=None, metavar="ID",
+                        help="报告加一张影像底图（工程里的 XYZ/WMTS 来源 id，或内置 satellite/road；只取少量瓦片，必带版权署名；密钥只经环境变量 / 来源里的 key.env，不写入报告）")
     parser.add_argument("--measured-repeats", choices=("individual", "mean"), default=None,
                         help="实测节处理往返 / 对向 / 重复观测：individual 逐条入平差、mean 取均值后入平差（默认不处理）；细节用 --measured-repeats-config")
     parser.add_argument("--measured-repeats-config", default=None, metavar="JSON|FILE",
@@ -2271,6 +2374,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             reliability_power=args.measured_reliability_power, max_remove=args.measured_max_remove,
             joint_snooping=args.measured_joint_snooping,
             repeats=_repeats_from_args(args.measured_repeats, args.measured_repeats_config),
+            basemap=args.basemap,
         )
     except Exception as exc:
         print(f"[error] 报告生成失败：{exc}")

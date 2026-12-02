@@ -261,7 +261,38 @@
         meta[source.id] = source;
         onlineGroup.append(new Option(source.label, source.id));
       }
+      // Neutral editor only: the draft's own XYZ / WMTS sources (served through the local server; thesis mode is untouched).
+      const projectGroup = document.createElement("optgroup"); projectGroup.label = "项目影像来源（经本机服务中转）";
+      let projectIds = [];
+      function syncProjectSources(entries) {
+        const wasActive = projectIds.includes(active);
+        projectIds.forEach((sid) => { if (bases[sid] && state.map.hasLayer(bases[sid])) state.map.removeLayer(bases[sid]); delete bases[sid]; delete meta[sid]; });
+        projectGroup.textContent = ""; projectIds = [];
+        for (const source of entries || []) {
+          bases[source.id] = L.tileLayer(source.url, { minNativeZoom: source.minNativeZoom, maxNativeZoom: source.maxNativeZoom, maxZoom: 20, attribution: source.attribution });
+          meta[source.id] = source; projectIds.push(source.id);
+          projectGroup.append(new Option(source.label, source.id));
+        }
+        projectGroup.hidden = !projectIds.length;
+        if (wasActive) activate(bases[active] ? active : "offline");
+      }
       select.append(offlineGroup, onlineGroup);
+      if (CFG.neutral) {
+        select.append(projectGroup);
+        let initial = { sources: [] };
+        try { initial = await api(API + "/basemap/sources"); } catch (err) { /* sources are optional */ }
+        syncProjectSources(initial.sources);
+        const host = $("tile-sources-panel");
+        if (window.CtrlnetTileSources && host) {
+          state.tileSources = window.CtrlnetTileSources.mount(host, {
+            base: API + "/basemap", initial, exportable: false, onChange: syncProjectSources,
+          });
+        }
+        // a loaded / imported / new project brings its own sources
+        state.syncTileSources = async () => {
+          try { const data = await api(API + "/basemap/sources"); syncProjectSources(data.sources); if (state.tileSources) state.tileSources.setSources(data.sources); } catch (err) { /* keep current */ }
+        };
+      }
       select.addEventListener("change", () => activate(select.value, { user: true }));
       overlayBox.addEventListener("change", () => { persist({ demOverlay: overlayBox.checked }); syncOverlay(); });
       overlayOpacity.addEventListener("input", () => { persist({ demOpacity: Number(overlayOpacity.value) }); syncOverlay(); });
@@ -699,11 +730,17 @@
   function applyState(payload, options) {
     const opts = options || {};
     const previousPref = state.data && state.data.basemap_preference;
+    const previousSources = JSON.stringify((state.data && state.data.tile_sources) || []);
     state.data = payload;
-    if (state.applyBasemapPreference && payload.basemap_preference &&
-        JSON.stringify(payload.basemap_preference) !== JSON.stringify(previousPref)) {
-      state.applyBasemapPreference(payload.basemap_preference);
-    }
+    const applyPreference = () => {
+      if (state.applyBasemapPreference && payload.basemap_preference &&
+          JSON.stringify(payload.basemap_preference) !== JSON.stringify(previousPref)) {
+        state.applyBasemapPreference(payload.basemap_preference);
+      }
+    };
+    // a loaded / imported / new project may carry other imagery sources: refresh them before applying its basemap choice
+    if (state.syncTileSources && previousSources !== JSON.stringify(payload.tile_sources || [])) state.syncTileSources().then(applyPreference);
+    else applyPreference();
     const projection = payload.projection;
     if (projection) {
       $("projection-cm").value = projection.central_meridian;

@@ -232,6 +232,9 @@ def create_app(
         from .basemaps import basemap_catalog
         return basemap_catalog()
 
+    from .basemap_sources import ProjectBackend, create_sources_router
+    app.include_router(create_sources_router(ProjectBackend(store, _tile_root), prefix="/api/project/basemap"))
+
     @app.get("/api/tiles")
     def tile_resources():
         resources = []
@@ -531,6 +534,8 @@ def create_app(
                                     description="实测节的 GNSS 三维基线用整条基线联合探测（仅分网平差，默认关）"),
         repeats: Optional[str] = Query(None, max_length=4000,
                                        description="实测节的往返 / 对向 / 重复观测处理：individual | mean 或 JSON 设置（默认不处理）"),
+        basemap: Optional[str] = Query(None, max_length=40, pattern="^[A-Za-z0-9][A-Za-z0-9_-]*$",
+                                       description="报告影像底图：工程里的 XYZ/WMTS 来源 id，或内置 satellite / road（少量瓦片，带版权署名，不缓存、不含密钥）"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
@@ -549,7 +554,7 @@ def create_app(
                                                             _vce_params(vce_reference, vce_min_redundancy),
                                                             reliability_alpha, reliability_power,
                                                             None if joint_snooping == "none" else joint_snooping,
-                                                            _repeats_query(repeats), max_remove=max_remove)
+                                                            _repeats_query(repeats), max_remove=max_remove, basemap=basemap)
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:

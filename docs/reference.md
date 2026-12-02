@@ -20,7 +20,7 @@
 - 外业观测导入（通用 CSV / JSON / Leica GSI 子集）与平差成果导出（点位/观测 CSV、GeoJSON、DXF R12），CLI `ctrlnet import`、`ctrlnet adjust --measured --format geojson|dxf|csv|obs-csv` 与仪表盘面板，见 [`docs/field_io.md`](field_io.md)；
 - 报告 / 导出专业完备性审计（12 个工程 × MD/HTML/DOCX/PDF，结构 lint、复现命令回放），见 [`docs/report_audit.md`](report_audit.md)；
 - 设计报告（MD/HTML/DOCX）新增 §12 实测平差与粗差探测（统计、平差坐标、残差表与检验统计量图；`--measured auto|on|off`），见 [`docs/measured_adjustment.md`](measured_adjustment.md)；
-- 网页地图底图：离线 DEM（默认）/ 实景影像（Esri World Imagery）/ OSM 道路 / 本地 MBTiles，可叠加半透明 DEM 晕渲、底图选择保存在工程文件中（SQLite 工程元数据 / 编辑器工程与 JSON）、瓦片失败自动回退，见 [`docs/basemaps.md`](basemaps.md)；
+- 网页地图底图：离线 DEM（默认）/ 实景影像（Esri World Imagery）/ OSM 道路 / 本地 MBTiles，可叠加半透明 DEM 晕渲、底图选择保存在工程文件中（SQLite 工程元数据 / 编辑器工程与 JSON）、瓦片失败自动回退，见 [`docs/basemaps.md`](basemaps.md)；工程自定义影像来源（XYZ / WMTS GetCapabilities，EPSG:3857 与 CGCS2000 地理金字塔，服务端中转取图、密钥不落盘、版权署名、可选缓存与小范围离线 MBTiles、报告底图 `--basemap`）：`ctrlnet basemap`，同一文档；
 - 可靠性：多余观测分量 `r_i`、MDB、外部可靠性、w 检验；
 - 模拟观测与实测平差：按先验 σ 生成距离/方向/角度/GNSS 2D/水准观测，可注入
   k·σ 粗差；平面网高斯-牛顿迭代、水准网线性迭代；

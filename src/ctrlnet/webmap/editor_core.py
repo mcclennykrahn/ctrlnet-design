@@ -431,6 +431,8 @@ def _public_state(state: Dict[str, Any], *, local_note: str = LOCAL_NOTE) -> Dic
         "offline": True,
         "server_bind": "127.0.0.1",
     }
+    if state.get("tile_sources"):  # 项目自定义影像来源（不含密钥）；没有时不出现该字段，保持论文模式输出不变
+        payload["tile_sources"] = copy.deepcopy(state["tile_sources"])
     return payload
 
 

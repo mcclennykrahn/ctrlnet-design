@@ -1102,7 +1102,8 @@
     const opacity = document.getElementById("dem-overlay-opacity");
     const quick = Array.from(document.querySelectorAll("#basemap-quick [data-basemap]"));
     const scope = B.scopeFor("project", state.project);
-    const [config, tiles] = await Promise.all([getJSON("/api/basemaps"), getJSON("/api/tiles")]);
+    const [config, tiles, projectSourceList] = await Promise.all([getJSON("/api/basemaps"), getJSON("/api/tiles"),
+      getJSON("/api/project/basemap/sources").catch(() => ({sources: []}))]);
     const sources = {"warped-dem":{label:"离线 DEM 晕渲 · EPSG:3857（重投影）", short_label:"DEM", kind:"dem"}};
     select.textContent = "";
     const offlineGroup = document.createElement("optgroup"); offlineGroup.label = "离线（无需网络）";
@@ -1120,8 +1121,31 @@
       offlineGroup.append(new Option(sources[id].label + " · " + m.bounds + " · z" + m.minzoom + "–" + m.maxzoom, id));
     });
     config.sources.forEach(source => {sources[source.id] = source; onlineGroup.append(new Option(source.label, source.id));});
-    select.append(offlineGroup, onlineGroup);
+    // Project sources (user XYZ / WMTS): fetched through the server, so the upstream URL and key never reach the page.
+    const projectGroup = document.createElement("optgroup"); projectGroup.label = "项目影像来源（经本机服务中转）";
+    let projectIds = [];
+    function syncProjectSources(entries) {
+      const wasActive = projectIds.includes(activeBasemap) || (activeBasemap && !sources[activeBasemap] && activeBasemap !== "offline");
+      projectIds.forEach(sid => { delete sources[sid]; });
+      projectGroup.textContent = ""; projectIds = [];
+      (entries || []).forEach(source => { sources[source.id] = source; projectIds.push(source.id); projectGroup.append(new Option(source.label, source.id)); });
+      projectGroup.hidden = !projectIds.length;
+      if (wasActive && typeof activate === "function" && select.options.length) activate(sources[activeBasemap] ? activeBasemap : "offline");
+    }
+    select.append(offlineGroup, onlineGroup, projectGroup);
+    syncProjectSources(projectSourceList.sources);
     quick.forEach(button => { if (button.dataset.basemap !== "offline" && !sources[button.dataset.basemap]) button.hidden = true; });
+    const tsHost = document.getElementById("tile-sources-panel");
+    if (window.CtrlnetTileSources && tsHost) {
+      window.ctrlnetTileSources = window.CtrlnetTileSources.mount(tsHost, {
+        base: "/api/project/basemap", initial: projectSourceList, exportable: true, onChange: syncProjectSources,
+        getBounds: () => {
+          if (!xyzMap) return null;
+          const b = xyzMap.getBounds();
+          return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+        },
+      });
+    }
 
     const pref = B.mergePreference(B.loadPreference(scope), state.project.basemap_preference);
     const persist = B.makePersister(scope, "/api/project/basemap", (ok, message) => {
@@ -1193,8 +1217,18 @@
       xyzMap.invalidateSize();
       let note = crs + " → EPSG:3857（WGS84 显示）；DEM/扫描图 warp（最大1536像素，服务缓存）可作半透明叠加；等高线重投影；XYZ 两点剖面可用。";
       status.textContent = (options.failure ? options.failure + "；" : "") + "正在加载 " + source.label + "… " + note;
-      function failed(reason) {
+      async function failed(reason) {
         if (generation !== xyzGeneration) return;
+        if (source.proxied && source.probe_url) {  // ask the server why (timeout / key / 404 / licence …) instead of a bare "tile error"
+          try {
+            const c = xyzMap.getCenter();
+            const resp = await fetch(source.probe_url, {method: "POST", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({lon: c.lng, lat: c.lat, z: Math.max(source.minNativeZoom, Math.min(source.maxNativeZoom, Math.round(xyzMap.getZoom())))})});
+            const probe = await resp.json();
+            if (probe && probe.ok === false && probe.failure) reason = probe.failure.message;
+          } catch (err) { /* keep the generic reason */ }
+          if (generation !== xyzGeneration) return;
+        }
         const message = source.label + " 瓦片未加载（" + reason + "）";
         // Online imagery falls back to a covering local MBTiles first, then to the offline DEM.
         const next = source.kind === "mbtiles" ? "offline" : B.pickOfflineFallback(tiles.resources, xyzMap.getBounds());
@@ -1229,7 +1263,7 @@
           },
           onPartial: stats => {
             if (generation !== xyzGeneration) return;
-            status.textContent = prefix + source.label + (stats.timedOut ? " · 加载超时，已加载 " + stats.loaded + " 个瓦片，其他请求尚未完成" : " · 部分瓦片失败（" + stats.errors + "/" + stats.total + "），其余已加载") + " · " + note;
+            status.textContent = prefix + source.label + (stats.timedOut ? " · 加载超时，已加载 " + stats.loaded + " 个瓦片，其他请求尚未完成" : " · 部分瓦片失败（" + stats.errors + "/" + stats.total + "），其余已加载") + (source.proxied ? " · 在“影像来源”面板点“探测”查看失败原因" : "") + " · " + note;
             window.ctrlnetBasemap = {id: id, state: "partial", loaded: stats.loaded, errors: stats.errors, timedOut: !!stats.timedOut, failure: options.failure || null};
           },
           onFail: reason => failed(reason),

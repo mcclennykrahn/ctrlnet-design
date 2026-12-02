@@ -6,6 +6,7 @@
   <title>CTRLNET · 本地离线网页地图</title>
   <link rel="stylesheet" href="/static/leaflet/leaflet.css">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/tilesources.css">
 </head>
 <body>
   <div id="terrain-status" role="status" aria-live="polite"></div>
@@ -54,6 +55,7 @@
       </div>
       <div id="dashboard-basemap-status" role="status">工程 EPSG:32650 · DEM / CRS.Simple</div>
       <div id="dashboard-basemap-licence" class="basemap-licence" hidden></div>
+      <div id="tile-sources-panel"></div>
       <details class="crs-block project-manager" id="project-manager" data-mode="library">
         <summary>工程库 · 多工程管理</summary>
         <div class="pm-tools">
@@ -401,6 +403,7 @@
 
   <script src="/static/leaflet/leaflet.js"></script>
   <script src="/static/basemaps.js"></script>
+  <script src="/static/tilesources.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/engineering.js"></script>
   <script src="/static/projects_panel.js"></script>

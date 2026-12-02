@@ -597,8 +597,16 @@ class ProjectStore:
         joint_snooping: Optional[str] = None,
         repeats: Optional[dict] = None,
         max_remove: Optional[int] = None,
+        basemap: Optional[str] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
+        basemap = (basemap or "").strip() or None
+        if basemap is not None:
+            from ..tilesource import resolve_source, TileSourceError
+            try:
+                resolve_source(self.project, basemap)  # unknown id -> ValueError -> HTTP 400 (the tile fetch itself never fails the report)
+            except TileSourceError as exc:
+                raise ValueError(str(exc)) from exc
         fmt = str(fmt or "html").lower().lstrip(".")
         if fmt in ("htm", "html"):
             fmt = "html"
@@ -644,7 +652,7 @@ class ProjectStore:
         if rep is not None:
             key += (("repeats", settings_key(rep)),)
         with self._lock:
-            if key in self._report_cache:
+            if basemap is None and key in self._report_cache:  # reports with an online basemap are never cached (tiles / failures change)
                 return self._report_cache[key]
 
         from ..reportgen import default_report_title, render_html_report, write_report
@@ -665,7 +673,8 @@ class ProjectStore:
                                       measured_tolerance=tolerance, confidence=conf, closure_options=copts,
                                       leveling_datum=ld, quasi_stable=qs.split(",") if qs else None,
                                       vce=vce, vce_params=vce_params,
-                                      reliability_alpha=reliability_alpha, max_remove=max_remove, reliability_power=reliability_power)
+                                      reliability_alpha=reliability_alpha, max_remove=max_remove, reliability_power=reliability_power,
+                                      basemap=basemap)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -691,6 +700,7 @@ class ProjectStore:
                     max_remove=max_remove, reliability_power=reliability_power,
                     joint_snooping=js,
                     repeats=rep,
+                    basemap=basemap,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):
@@ -715,8 +725,9 @@ class ProjectStore:
                     )
                     filename = f"design_report_{sid}.docx"
         result = (content, media, filename)
-        with self._lock:
-            self._report_cache[key] = result
+        if basemap is None:
+            with self._lock:
+                self._report_cache[key] = result
         return result
 
     # ---- 配准演示 -------------------------------------------------

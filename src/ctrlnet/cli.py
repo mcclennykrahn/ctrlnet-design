@@ -863,7 +863,7 @@ def projects_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "repeats": "往返/对向/重复观测：配对识别、较差统计、超限标记", "plan": "外业观测计划 / 极坐标放样表", "crs": "坐标系（中国 EPSG / 已有横轴墨卡托 / 自定义 TM）参数、投影正反算、写入工程、转换参数有无", "report": "生成设计报告", "package": "导出、检查与导入工程包", "projects": "工程库：多工程列表/新建/复制/重命名/归档/恢复/删除/最近打开", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "repeats": "往返/对向/重复观测：配对识别、较差统计、超限标记", "plan": "外业观测计划 / 极坐标放样表", "crs": "坐标系（中国 EPSG / 已有横轴墨卡托 / 自定义 TM）参数、投影正反算、写入工程、转换参数有无", "report": "生成设计报告", "package": "导出、检查与导入工程包", "projects": "工程库：多工程列表/新建/复制/重命名/归档/恢复/删除/最近打开", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片", "basemap": "项目影像底图来源：用户 XYZ 模板 / WMTS（GetCapabilities）、探测、缓存、离线 MBTiles 导出"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -890,6 +890,9 @@ def main(argv=None):
         return reduce_main(argv[1:])
     if args.command == "tiles":
         return tiles_main(argv[1:])
+    if args.command == "basemap":
+        from .basemap_cli import main as run
+        return run(argv[1:])
     if args.command == "network":
         return network_main(argv[1:])
     if args.command == "closures":

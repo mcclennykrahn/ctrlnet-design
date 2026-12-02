@@ -1,0 +1,25 @@
+/* project imagery sources panel (dashboard and editor); colours inherit from the page */
+.ts-panel { margin: 8px 0; font-size: 12px; line-height: 1.5; }
+.ts-panel summary, .ts-form summary { cursor: pointer; font-weight: 600; }
+.ts-note { margin: 4px 0; opacity: .8; }
+.ts-list { list-style: none; margin: 4px 0; padding: 0; }
+.ts-row { border-top: 1px solid rgba(128,128,128,.35); padding: 4px 0; overflow-wrap: anywhere; }
+.ts-id { opacity: .65; }
+.ts-meta, .ts-attr, .ts-caps-info { opacity: .85; }
+.ts-empty { opacity: .7; }
+.ts-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 3px; }
+.ts-panel button { font: inherit; padding: 1px 8px; border: 1px solid currentColor; background: transparent; color: inherit; border-radius: 4px; cursor: pointer; }
+.ts-panel button:disabled { opacity: .5; cursor: progress; }
+.ts-danger { color: #dc2626; }
+.ts-form { margin: 6px 0; }
+.ts-form-body { display: grid; gap: 4px; padding: 4px 0 4px 8px; }
+.ts-field { display: grid; gap: 1px; }
+.ts-field input, .ts-field select { font: inherit; max-width: 100%; box-sizing: border-box; }
+.ts-wide { width: 100%; }
+.ts-num { width: 6.5em; }
+.ts-key { width: 11em; }
+.ts-line { display: flex; flex-wrap: wrap; gap: 8px; }
+.ts-flags { display: grid; gap: 1px; }
+.ts-status { margin-top: 4px; min-height: 1.5em; }
+.ts-bad { color: #dc2626; }
+.ts-caps[hidden] { display: none; }

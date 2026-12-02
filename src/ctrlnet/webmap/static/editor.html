@@ -6,6 +6,7 @@
   <title>控制网编辑器 · 设计与精度估算</title>
   <link rel="stylesheet" href="/static/leaflet/leaflet.css" />
   <link rel="stylesheet" href="/static/thesis.css" />
+  <link rel="stylesheet" href="/static/tilesources.css" />
 </head>
 <body data-stage="full">
   <main class="thesis-layout">
@@ -25,6 +26,8 @@
           </span>
         </div>
       </div>
+
+      <div id="tile-sources-panel" class="tile-sources-host"></div>
 
       <p class="offline-note">默认离线可用；仅选择网络底图时由浏览器请求公开 XYZ。地图经纬度按 WGS84 显示，不使用 BD-09 或百度私有 token。</p>
     </section>
@@ -314,6 +317,7 @@
 
   <script src="/static/leaflet/leaflet.js"></script>
   <script src="/static/basemaps.js"></script>
+  <script src="/static/tilesources.js"></script>
   <script>window.CTRLNET_EDITOR = {api: "/api/editor", neutral: true, scope: "editor:neutral", newName: "未命名工程", exportName: "editor-project.json"};</script>
   <script src="/static/thesis.js"></script>
   <script src="/static/engineering.js"></script>
