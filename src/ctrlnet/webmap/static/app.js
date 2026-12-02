@@ -907,6 +907,10 @@
       const zeta = document.getElementById("measured-zeta");
       query += "&measured_model=hybrid&measured_zeta=" + encodeURIComponent(zeta ? zeta.value : "none");
     }
+    const ldat = document.getElementById("measured-leveling-datum");
+    if (ldat && ldat.value && ldat.value !== "auto") query += "&leveling_datum=" + encodeURIComponent(ldat.value);
+    const qst = document.getElementById("measured-quasi-stable");
+    if (qst && qst.value.trim()) query += "&quasi_stable=" + encodeURIComponent(qst.value.trim());
     const tol = document.getElementById("measured-tolerance");  // the report's ellipse section checks the same tolerance
     if (tol && tol.value.trim()) query += "&tolerance=" + encodeURIComponent(tol.value.trim());
     const conf = document.getElementById("measured-confidence");  // …at the same ellipse confidence level
@@ -924,6 +928,11 @@
     if (edition && edition.value && edition.value !== "2024") query += "&edition=" + encodeURIComponent(edition.value);
     const maxn = document.getElementById("closure-max-n");
     if (maxn && maxn.value.trim()) query += "&max_async_n=" + encodeURIComponent(maxn.value.trim());
+    [["closure-min-indep","min_indep_per_point"],["closure-min-ratio","min_indep_ratio"],
+     ["closure-min-sessions","min_sessions"],["closure-min-hours","min_session_hours"]].forEach(([id, k]) => {
+      const el = document.getElementById(id); const v = el && el.value.trim();
+      if (v) query += "&" + k + "=" + encodeURIComponent(v);
+    });
     document.getElementById("report-html").href = "/api/report" + query + "&format=html";
     document.getElementById("report-md").href = "/api/report" + query + "&format=md";
     document.getElementById("report-docx").href = "/api/report" + query + "&format=docx";
@@ -1396,7 +1405,7 @@
     setupGeoid();
     setupGridshift();
     const run = document.getElementById("measured-run");
-    ["measured-model", "measured-zeta", "measured-tolerance", "measured-confidence"].forEach(id => {
+    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", updateReportLinks);
     });
@@ -1426,6 +1435,10 @@
         "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) + robustParams() +
         "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
         "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
+        (function(){ const d=document.getElementById("measured-leveling-datum");
+          const q=document.getElementById("measured-quasi-stable");
+          let s=""; if (d && d.value && d.value!=="auto") s+="&leveling_datum="+encodeURIComponent(d.value);
+          if (q && q.value.trim()) s+="&quasi_stable="+encodeURIComponent(q.value.trim()); return s; })() +
         (document.getElementById("measured-tolerance").value.trim()
           ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") +
         confQuery() + (extra || "");
@@ -1618,6 +1631,10 @@
       return "/api/design/ellipses?scenario=" + encodeURIComponent(state.selectedScenario) +
         "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
         "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
+        (function(){ const d=document.getElementById("measured-leveling-datum");
+          const q=document.getElementById("measured-quasi-stable");
+          let s=""; if (d && d.value && d.value!=="auto") s+="&leveling_datum="+encodeURIComponent(d.value);
+          if (q && q.value.trim()) s+="&quasi_stable="+encodeURIComponent(q.value.trim()); return s; })() +
         (tol ? "&tolerance=" + encodeURIComponent(tol) : "") + confQuery() + (extra || "");
     }
     const designRun = document.getElementById("design-ellipse-run");
@@ -2084,13 +2101,19 @@
       if (ggrade) q += "&gnss_grade=" + encodeURIComponent(ggrade);
       const maxn = (document.getElementById("closure-max-n").value || "").trim();
       if (maxn) q += "&max_async_n=" + encodeURIComponent(maxn);
+      [["closure-min-indep","min_indep_per_point"],["closure-min-ratio","min_indep_ratio"],
+       ["closure-min-sessions","min_sessions"],["closure-min-hours","min_session_hours"]].forEach(([id, k]) => {
+        const v = (document.getElementById(id).value || "").trim();
+        if (v) q += "&" + k + "=" + encodeURIComponent(v);
+      });
       return q + (fmt ? "&format=" + fmt : "");
     };
     const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
     const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
     const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
     ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-gnss-rule",
-     "closure-gnss-grade", "closure-edition", "closure-max-n"].forEach(id => {
+     "closure-gnss-grade", "closure-edition", "closure-max-n",
+     "closure-min-indep", "closure-min-ratio", "closure-min-sessions", "closure-min-hours"].forEach(id => {
       const el = document.getElementById(id);
       el.addEventListener("change", updateReportLinks); el.addEventListener("input", updateReportLinks);
     });
@@ -2124,6 +2147,18 @@
             (sh.notes || []).forEach(n => lines.push(n));
           }
           if (!lev && net.table3 && net.table3.n_max) lines.push("边数上限：" + net.table3.n_max + " 条（" + net.table3.source + "，适用于" + net.table3.applies_to + "）。");
+          if (!lev && net.layout) {
+            const ly = net.layout;
+            let s = "布网：独立基线 " + ly.n_independent + " 条（观测 " + ly.n_baselines + "），必要 n−1 = " + ly.n_necessary + "，多余 " + ly.n_redundant;
+            if (ly.ratio != null) s += "，J独/J必 = " + fmt(ly.ratio, 2) + (ly.ratio_limit != null ? "（不宜 < " + ly.ratio_limit + "，" + (ly.ratio_ok ? "合格" : "提醒") + "）" : "");
+            if (ly.labelled) s += "；各点平均时段 " + fmt(ly.mean_sessions, 2) + "（二次设站 " + ly.n_reoccupied + "/" + ly.n_points + "）";
+            if (ly.sessions_ok === false) s += "；时段数不足（提醒）";
+            if (ly.session_hours_ok === false) s += "；时段长度不足（提醒）";
+            if (ly.min_indep_per_point != null) s += "；每点独立基线 ≥ " + ly.min_indep_per_point + "：" + ly.n_below_degree + " 点不足";
+            if (ly.n_spur) s += "；" + ly.n_spur + " 个点只有 0 或 1 条独立基线";
+            lines.push(s + "。");
+            (ly.notes || []).forEach(n => lines.push(n));
+          }
           if (lev && net.terrain_note) lines.push(net.terrain_note);
           if (lev && net.mw_mm !== null) lines.push("每千米全中误差 M_W = " + fmt(net.mw_mm, 2) + " mm（" + net.mw_loops + " 个环" + (net.mw_applicable ? "" : "，环数 ≤ 20 仅供参考") + "）");
           const wrap = document.createElement("div"); wrap.className = "measured-table-wrap";

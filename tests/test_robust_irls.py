@@ -236,12 +236,16 @@ def test_levelling_blunder_in_a_tiny_loop_is_reported_honestly():
     assert rb["fallback"] == "huber" or rb["rejected"] == ["AB"]
 
 
-def test_levelling_non_fixed_datum_is_refused():
-    from ctrlnet.measured_networks import MeasuredNetworkError
+def test_levelling_weighted_and_free_support_robust():
+    """Weighted / free datums keep the inner constraint and σ_H rows at unit weight during IRLS."""
     pts, obs = _lev_inputs()
-    pts[0].update(fixed=False, sigma_H=0.002)  # weighted datum
-    with pytest.raises(MeasuredNetworkError, match="固定基准"):
-        adjust_leveling_measured(pts, obs, datum="weighted", robust="igg3")
+    pts[0].update(fixed=False, sigma_H=0.002)
+    r = adjust_leveling_measured(pts, obs, datum="weighted", robust="igg3")
+    assert r["datum"] == "weighted" and r["robust"]["converged"]
+    assert all(o["id"][0] != "H" for o in r["robust"]["observations"])  # constraint rows are not reweighted
+    free_pts = [{"name": p["name"], "H": p.get("H"), "fixed": False} for p in _lev_inputs()[0]]
+    r2 = adjust_leveling_measured(free_pts, obs, datum="free", robust="igg3")
+    assert r2["datum"] == "free" and r2["robust"]["converged"] and r2["dof"] == 3
 
 
 def _gnss_inputs(blunder=None):

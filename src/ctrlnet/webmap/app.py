@@ -454,6 +454,8 @@ def create_app(
         format: str = Query("html", description="html、md、docx 或 pdf（pdf 需要 Chrome/Chromium）"),
         measured_model: str = Query("separate", pattern="^(separate|hybrid)$", description="实测平差节的模型"),
         measured_zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差高程异常模型"),
+        leveling_datum: Optional[str] = Query(None, max_length=40, description="水准基准：auto / fixed / weighted / free / quasi"),
+        quasi_stable: Optional[str] = Query(None, max_length=200, description="拟稳点名，逗号分隔，如 A,B"),
         tolerance: Optional[str] = Query(None, max_length=40, description="误差椭圆节的相对精度限差，如 20mm+50ppm"),
         confidence: Optional[str] = Query(None, max_length=8, description="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95"),
         closure_grade: str = Query("3", max_length=12, description="闭合差检核节的水准等级 2 / 3 / 4 或系数 k"),
@@ -465,6 +467,10 @@ def create_app(
         edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
         max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
         mean_length_km: Optional[float] = Query(None, gt=0, le=1e6, description="自定义平均边长上限 km，覆盖表 2"),
+        min_indep_per_point: Optional[int] = Query(None, ge=1, le=20, description="每点独立基线下限（默认只列出；非 GB/T 18314 条文）"),
+        min_indep_ratio: Optional[float] = Query(None, ge=0, le=20, description="独立基线/必要基线倍数，默认 1.5（GB 50026，不宜）；0 不检核"),
+        min_sessions: Optional[float] = Query(None, ge=0, le=100, description="每点观测时段数下限（默认 2009 表 5；2024 表 5 未核对）"),
+        min_session_hours: Optional[float] = Query(None, ge=0, le=1000, description="时段长度下限（小时，默认 2009 表 5）"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
@@ -473,7 +479,12 @@ def create_app(
                                                                          "b_ppm": gnss_b, "gnss_rule": gnss_rule,
                                                                          "terrain": terrain, "gnss_grade": gnss_grade,
                                                                          "edition": edition, "max_async_n": max_async_n,
-                                                                         "mean_length_km": mean_length_km})
+                                                                         "mean_length_km": mean_length_km,
+                                                                         "min_indep_per_point": min_indep_per_point,
+                                                                         "min_indep_ratio": min_indep_ratio,
+                                                                         "min_sessions": min_sessions,
+                                                                         "min_session_hours": min_session_hours},
+                                                            leveling_datum, quasi_stable)
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -560,6 +571,8 @@ def create_app(
         model: str = Query("separate", pattern="^(separate|hybrid)$",
                            description="separate（各网型分别平差）| hybrid（平面+水准+GNSS 三维联合）"),
         zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差的高程异常模型"),
+        leveling_datum: Optional[str] = Query(None, max_length=40, description="水准基准：auto / fixed / weighted / free / quasi"),
+        quasi_stable: Optional[str] = Query(None, max_length=200, description="拟稳点名，逗号分隔"),
         tolerance: Optional[str] = Query(None, max_length=40,
                                          description="相对误差椭圆限差，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D）"),
         confidence: Optional[str] = Query(None, max_length=8, description="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95；验后按 F(α; k, dof)"),
@@ -576,8 +589,10 @@ def create_app(
         try:
             rp = {k: v for k, v in (("k0", robust_k0), ("k1", robust_k1), ("c", robust_c),
                                     ("scale", robust_scale)) if v is not None}
+            qs = [x.strip() for x in (quasi_stable or "").split(",") if x.strip()] or None
             result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust,
-                                             model=model, zeta=zeta, robust_params=rp or None)
+                                             model=model, zeta=zeta, robust_params=rp or None,
+                                             leveling_datum=leveling_datum, quasi_stable=qs)
         except MeasuredDataError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:
@@ -610,6 +625,11 @@ def create_app(
         max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
         mean_length_km: Optional[float] = Query(None, gt=0, le=1e6, description="自定义平均边长上限 km，覆盖表 2"),
         infer_session: bool = Query(True, description="有观测起止时间且无 session 时，按时间重叠推断时段"),
+        min_indep_per_point: Optional[int] = Query(None, ge=1, le=20, description="每点独立基线下限（默认只列出；非 GB/T 18314 条文）"),
+        min_indep_ratio: Optional[float] = Query(None, ge=0, le=20, description="独立基线/必要基线倍数，默认 1.5（GB 50026，不宜）；0 不检核"),
+        min_sessions: Optional[float] = Query(None, ge=0, le=100, description="每点观测时段数下限（默认 2009 表 5；2024 表 5 未核对）"),
+        min_session_hours: Optional[float] = Query(None, ge=0, le=1000, description="时段长度下限（小时，默认 2009 表 5）"),
+
         format: str = Query("json", pattern="^(json|md)$"),
     ) -> Response:
         from ..closures import ClosureError, closures_from_payload, closures_markdown
@@ -621,7 +641,9 @@ def create_app(
                                            gnss_rule=gnss_rule, terrain=terrain,
                                            gnss_grade=gnss_grade, edition=edition,
                                            max_async_n=max_async_n, mean_length_km=mean_length_km,
-                                           infer_session=infer_session)
+                                           infer_session=infer_session,
+                                           min_indep_per_point=min_indep_per_point, min_indep_ratio=min_indep_ratio,
+                                           min_sessions=min_sessions, min_session_hours=min_session_hours)
         except ClosureError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if format == "md":

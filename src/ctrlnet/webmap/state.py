@@ -568,6 +568,7 @@ class ProjectStore:
         self, scenario_id: Optional[str] = None, fmt: str = "html",
         measured_model: str = "separate", measured_zeta: str = "none", tolerance: Optional[str] = None,
         confidence: Optional[str] = None, closures: Optional[dict] = None,
+        leveling_datum: Optional[str] = None, quasi_stable: Optional[str] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -589,7 +590,9 @@ class ProjectStore:
         conf = parse_confidence(confidence)  # ValueError → HTTP 400; canonical float in the cache key
         from ..closures import normalize_closure_options
         copts = normalize_closure_options(closures)  # ClosureError (ValueError) → HTTP 400
-        key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())))
+        ld = (leveling_datum or "").strip() or None
+        qs = (quasi_stable or "").strip() or None
+        key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs)
         with self._lock:
             if key in self._report_cache:
                 return self._report_cache[key]
@@ -609,7 +612,8 @@ class ProjectStore:
         if fmt == "html":
             text = render_html_report(self.project_path, scenario=sid, title=title,
                                       measured_model=measured_model, measured_zeta=measured_zeta,
-                                      measured_tolerance=tolerance, confidence=conf, closure_options=copts)
+                                      measured_tolerance=tolerance, confidence=conf, closure_options=copts,
+                                      leveling_datum=ld, quasi_stable=qs.split(",") if qs else None)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -627,6 +631,8 @@ class ProjectStore:
                     measured_tolerance=tolerance,
                     confidence=conf,
                     closure_options=copts,
+                    leveling_datum=ld,
+                    quasi_stable=qs.split(",") if qs else None,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):

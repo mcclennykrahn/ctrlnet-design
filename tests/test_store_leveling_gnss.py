@@ -291,15 +291,23 @@ def test_missing_datum_or_coordinates_degrade_instead_of_500(tmp_path):
             assert measured.status_code == 422 and measured.json()["detail"]
 
 
-def test_weighted_height_points_are_refused_clearly(tmp_path):
+def test_weighted_height_points_are_adjusted(tmp_path):
     from ctrlnet.fieldio import create_project
-    from ctrlnet.measured import MeasuredDataError
     db = tmp_path / "wh.sqlite"
     s = create_project(db, "name,E,N,H,fixed_h,sigma_h_mm\nA,0,0,100,1,\nB,10,0,101,0,1\nC,10,10,102,0,\n",
                        observations_text="type,id,from,to,value,sigma_mm\nleveling,1,A,B,1.0,2\n"
                                          "leveling,2,B,C,1.0,2\nleveling,3,A,C,2.006,3\n", crs="LOCAL")
-    assert any("sigma_h_mm" in w for w in s["warnings"])
+    assert any("sigma_h_mm" in w and "加权" in w for w in s["warnings"])
     res = store.get_or_compute_result(db, "base", options={"confidence": 0.95})
-    assert "sigma_h_mm" in res["components"]["leveling"]["error"]
-    with pytest.raises(MeasuredDataError, match="sigma_h_mm"):
-        run_measured_adjustment(db, "base")
+    lev = res["components"]["leveling"]
+    assert "error" not in lev and lev["datum"] == "weighted" and lev["dof"] >= 1
+    out = run_measured_adjustment(db, "base")
+    comp = next(c for c in (out.get("components") or [out]) if c.get("network_type") == "leveling" or "H" in (c.get("points") or [{}])[0])
+    if out.get("network_types") or out.get("components"):
+        comp = next(c for c in out["components"] if c["network_type"] == "leveling")
+    else:
+        comp = out
+    assert comp["datum"] == "weighted"
+    got = {p["name"]: p["H"] for p in comp["points"]}
+    assert got["A"] == pytest.approx(100.0, abs=1e-12)  # A is hard-fixed
+    assert "B" in got and "C" in got

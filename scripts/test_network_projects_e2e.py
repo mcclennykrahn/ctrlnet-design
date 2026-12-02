@@ -262,6 +262,11 @@ def check_closures(page, base, kind):
         assert g['n_sync_loops'] == 0 and '没有 session' in g['sessions']['note'], g['sessions']
         assert '没有 session' in page.inner_text('#closure-status')
         assert '网形：独立边' in page.inner_text('#closure-status')
+        assert g.get('layout') and g['layout']['n_independent'] == g['layout']['n_baselines']
+        assert g['layout']['n_necessary'] == g['layout']['n_points'] - 1
+        assert '布网：独立基线' in page.inner_text('#closure-status')
+        api_l = page.request.get(base + '/api/closures?scenario=base&grade=3&gnss_a=5&gnss_b=1&min_indep_per_point=3')
+        assert api_l.ok and api_l.json()['networks'][0]['layout']['min_indep_per_point'] == 3
         page.select_option('#closure-gnss-grade', 'E')  # Table 3 cap 10; existing loops stay within it
         page.evaluate('window.ctrlnetClosures = null')
         page.click('#closure-run')

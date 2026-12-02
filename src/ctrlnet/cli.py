@@ -30,6 +30,10 @@ def adjust_main(argv=None):
     parser.add_argument("--zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型：none / given（点 zeta_m）/ constant / plane / grid（导入的格网，"
                              "见 ctrlnet geoid）/ grid_offset（格网 + 待估常数）")
+    parser.add_argument("--leveling-datum", default=None, metavar="DATUM",
+                        help="水准基准：auto（默认：有 sigma_H 则加权，否则固定）/ fixed / weighted / free / quasi")
+    parser.add_argument("--quasi-stable", default=None, metavar="NAMES",
+                        help="拟稳点名，逗号分隔（与 --leveling-datum quasi 一起使用）")
     parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "ellipse-csv", "geojson", "dxf"), default="json",
                         help="输出格式（md/csv/obs-csv 仅用于 --measured；设计模式下 ellipse-csv/geojson/dxf 导出先验误差椭圆）")
     parser.add_argument("--tolerance", help="相对误差椭圆限差检核，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D；设计模式按先验 χ² 椭圆）")
@@ -66,9 +70,11 @@ def adjust_main(argv=None):
         try:
             rp = {k: v for k, v in (("k0", args.robust_k0), ("k1", args.robust_k1), ("c", args.robust_c),
                                     ("scale", args.robust_scale)) if v is not None}
+            qs = [x.strip() for x in (args.quasi_stable or "").split(",") if x.strip()] or None
             result = run_measured_adjustment(args.project, args.scenario, test=args.test, alpha=args.alpha,
                                              robust=args.robust, force=args.force, model=args.model, zeta=args.zeta,
-                                             robust_params=rp or None)
+                                             robust_params=rp or None,
+                                             leveling_datum=args.leveling_datum, quasi_stable=qs)
         except MeasuredDataError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -270,6 +276,9 @@ def network_main(argv=None):
     parser.add_argument("--robust-k1", type=float, default=None, metavar="K1", help="IGG-III k1（默认 3.0）")
     parser.add_argument("--robust-c", type=float, default=None, metavar="C", help="Huber c（默认 1.345）")
     parser.add_argument("--robust-scale", choices=("prior", "mad"), default=None, help="标准化残差尺度（默认 prior：σ0 = 1）")
+    parser.add_argument("--leveling-datum", default=None, metavar="DATUM",
+                        help="水准基准：auto / fixed / weighted / free / quasi")
+    parser.add_argument("--quasi-stable", default=None, metavar="NAMES", help="拟稳点名，逗号分隔")
     parser.add_argument("--format", choices=("json", "md"), default="json")
     parser.add_argument("--out", type=Path, help="写入文件（默认标准输出）")
     args = parser.parse_args(argv)
@@ -283,7 +292,9 @@ def network_main(argv=None):
                                                   ("scale", args.robust_scale)) if v is not None})
             rk = {"robust": args.robust, "robust_k0": rp["k0"], "robust_k1": rp["k1"], "robust_c": rp["c"],
                   "robust_scale": rp["scale"]}
-        result = adjust_network_measured(data, test=args.test, alpha=args.alpha, max_remove=args.max_remove, **rk)
+        qs = [x.strip() for x in (args.quasi_stable or "").split(",") if x.strip()] or None
+        result = adjust_network_measured(data, test=args.test, alpha=args.alpha, max_remove=args.max_remove,
+                                         datum=args.leveling_datum, quasi_stable=qs, **rk)
     except (MeasuredNetworkError, OSError, ValueError) as exc:
         print(f"ctrlnet network: {exc}", file=sys.stderr)
         return 2
@@ -319,6 +330,10 @@ def closures_main(argv=None):
     parser.add_argument("--max-async-n", type=int, default=None, help="自定义异步环/附合路线边数上限（覆盖表 3）")
     parser.add_argument("--mean-length-km", type=float, default=None, help="自定义相邻点平均边长上限 km（覆盖表 2）")
     parser.add_argument("--no-infer-session", action="store_true", help="有起止时间时也不自动推断 session")
+    parser.add_argument("--min-indep-per-point", type=int, help="每点独立基线下限（默认只列出；3 为教材原则，非 GB/T 18314 条文）")
+    parser.add_argument("--min-indep-ratio", type=float, help="独立基线 / 必要基线倍数下限（默认 1.5，GB 50026-2007 §3.2.4，不宜；0 不检核）")
+    parser.add_argument("--min-sessions", type=float, help="每点观测时段数下限（默认：2009 表 5；2024 表 5 未核对，不套用）")
+    parser.add_argument("--min-session-hours", type=float, help="时段长度下限，小时（默认：2009 表 5）")
     parser.add_argument("--format", choices=("json", "md"), default="md")
     parser.add_argument("--out", type=Path, help="写入文件（默认标准输出）")
     parser.add_argument("--strict", action="store_true", help="有超限项时退出码为 1")
@@ -333,7 +348,9 @@ def closures_main(argv=None):
                                            terrain=args.terrain, stations_per_km=args.stations_per_km,
                                            gnss_grade=args.gnss_grade or None, edition=args.edition,
                                            max_async_n=args.max_async_n, mean_length_km=args.mean_length_km,
-                                           infer_session=not args.no_infer_session)
+                                           infer_session=not args.no_infer_session,
+                                           min_indep_per_point=args.min_indep_per_point, min_indep_ratio=args.min_indep_ratio,
+                                           min_sessions=args.min_sessions, min_session_hours=args.min_session_hours)
         elif args.file:
             data = load_network_input(args.file, args.observations, args.type)
             kind = str(data.get("type") or data.get("network_type") or "").lower()
@@ -345,7 +362,9 @@ def closures_main(argv=None):
                                     a_mm=args.gnss_a, b_ppm=args.gnss_b, rule=args.gnss_rule,
                                     gnss_grade=args.gnss_grade or None, edition=args.edition,
                                     max_async_n=args.max_async_n, mean_length_km=args.mean_length_km,
-                                    infer_session=not args.no_infer_session)
+                                    infer_session=not args.no_infer_session,
+                                           min_indep_per_point=args.min_indep_per_point, min_indep_ratio=args.min_indep_ratio,
+                                           min_sessions=args.min_sessions, min_session_hours=args.min_session_hours)
             else:
                 raise ClosureError(f"未知网类型 {kind!r}（leveling 或 gnss3d）")
             result = {"networks": [net], "n_failed": net["n_failed"]}

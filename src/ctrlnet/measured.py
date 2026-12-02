@@ -149,6 +149,8 @@ def adjust_measured_payload(
     robust: Optional[str] = None,
     max_remove: Optional[int] = None,
     robust_params: Optional[Mapping[str, Any]] = None,
+    leveling_datum: Any = None,
+    quasi_stable: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Run LS + global test + data snooping (+ optional robust) on a snapshot payload; JSON result.
 
@@ -165,7 +167,8 @@ def adjust_measured_payload(
     extra = [k for k in NON_PLANAR_KINDS if any(_observation_kind(r) == k for r in enabled_rows)]
     if extra:
         return _adjust_mixed_payload(payload, extra, test=test, alpha=alpha, global_alpha=global_alpha,
-                                     robust=robust, max_remove=max_remove, robust_params=robust_params)
+                                     robust=robust, max_remove=max_remove, robust_params=robust_params,
+                                     leveling_datum=leveling_datum, quasi_stable=quasi_stable)
     dataset = build_measured_dataset(payload)
     datum = _datum_of(payload)
     approx = dict(dataset.true_coordinates)
@@ -299,12 +302,8 @@ def _component_inputs(payload: Mapping[str, Any], kind: str) -> tuple:
 
     rows = [r for r in payload["observations"] if bool(r.get("enabled", True)) and _observation_kind(r) == kind]
     if kind == "leveling":
-        from .measured_networks import MeasuredNetworkError, _reject_weighted_heights
-        try:
-            _reject_weighted_heights(payload.get("heights") or [])
-        except MeasuredNetworkError as exc:
-            raise MeasuredDataError(str(exc)) from exc
-        points = [{"name": h["id"], "H": h.get("H"), "fixed": h.get("fixed", False)}
+        points = [{"name": h["id"], "H": h.get("H"), "fixed": h.get("fixed", False),
+                   "sigma_H": h.get("sigma_H")}
                   for h in payload.get("heights") or []]
         missing = [str(r.get("id")) for r in rows if r.get("value_m") is None]
         if missing:
@@ -320,7 +319,8 @@ def _component_inputs(payload: Mapping[str, Any], kind: str) -> tuple:
 
 def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, test: str, alpha: float,
                           global_alpha: float, robust: Optional[str], max_remove: Optional[int],
-                          robust_params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                          robust_params: Optional[Mapping[str, Any]] = None,
+                          leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """Scenario with levelling and/or 3-D GNSS observations: each network type adjusted separately.
 
     Planar observations (if any) keep the planar result at the top level; the levelling / GNSS
@@ -342,7 +342,8 @@ def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, t
         try:
             if kind == "leveling":
                 comp = adjust_leveling_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
-                                                max_remove=max_remove, **rk)
+                                                max_remove=max_remove, datum=leveling_datum,
+                                                quasi_stable=quasi_stable, **rk)
             else:
                 comp = adjust_gnss3d_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
                                               max_remove=max_remove, **rk)
@@ -388,6 +389,8 @@ def run_measured_adjustment(
     model: str = "separate",
     zeta: str = "none",
     robust_params: Optional[Mapping[str, Any]] = None,
+    leveling_datum: Any = None,
+    quasi_stable: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Adjust a project scenario's measured values; cached by input hash like design results.
 
@@ -414,10 +417,16 @@ def run_measured_adjustment(
                                                                                    alpha=alpha, robust=robust,
                                                                                    robust_params=rp or None))
     options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
+    # Only non-default levelling datums enter the cache key, so historical fixed-datum results stay valid.
+    if leveling_datum not in (None, "", "auto", "fixed"):
+        options["leveling_datum"] = str(leveling_datum)
+    if quasi_stable:
+        options["quasi_stable"] = [str(n) for n in quasi_stable]
     return get_or_compute_result(
         path, scenario_id, options=options, force=force,
         compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust,
-                                                        robust_params=rp or None),
+                                                        robust_params=rp or None,
+                                                        leveling_datum=leveling_datum, quasi_stable=quasi_stable),
     )
 
 

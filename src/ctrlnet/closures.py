@@ -32,6 +32,13 @@ points (附合路线), plus repeated measurements of the same segment / baseline
   official page image are annotated; the user may override ``max_async_n`` and ``mean_length_km``.
   If baselines have observation start/end times but no ``session``, overlapping intervals are grouped
   into sessions (a software rule, not an algorithm given by the standard).
+  Layout checks (布网条文), reported under ``layout`` and not mixed into ``n_failed`` (those remain
+  misclosures / Table 3 hard limits); "不宜" items increment ``n_warnings``:
+  independent baselines (one session of m receivers yields m−1, 3.10–3.12), total / necessary (n−1) /
+  redundant counts, GB 50026-2007 §3.2.4 (4) ratio 1.5 (不宜), per-point independent-baseline degrees,
+  and Table 5 session counts / lengths (2009 figures only, see constants). Coefficients not read from an
+  official 2024 page, and the "≥ 3 independent baselines per point" teaching rule, are annotated and
+  user-overridable (``min_indep_per_point``, ``min_indep_ratio``, ``min_sessions``, ``min_session_hours``).
 * Levelling in 山区 (GB/T 12898-2009 表 9): 附合路线 / 环线闭合差 三等 ±15√L, 四等 ±25√L mm (山区 = 高程超过
   1000 m 或路线最大高差超过 400 m); 往返测不符值 stay at the plain 12√K / 20√K. GB/T 12897 (二等) has no 山区
   column. When the segments carry ``n_stations`` the limit can be expressed per station count: with s stations
@@ -77,6 +84,17 @@ GNSS_MEAN_LENGTH_KM = {
 }
 GNSS_MAX_TO_MEAN = 2.0  # 2009 §6.1.4、2024 §6.2.1：相邻点间距离最长不宜超过该网平均点间距的 2 倍
 GNSS_MIN_TO_MEAN_2024 = 2.0 / 3.0  # 仅 2024 §6.2.1：最短不宜小于该网平均点间距的 2/3
+# 2009 表 5（GB/T 18314-2009 §10.1.2）：B/C/D/E 观测时段数与时段长度。来源：公开文本转载
+# （mydoc123 等对 2009 原文的 OCR/转写），未打开国家标准纸质/官方 PDF 原页，允许自定义。
+# 注 3：时段数 1.6「指采用网观测模式时，每站至少观测一时段，其中二次设站点数应不少于 GPS 网总点数的 60%」。
+# A 级不在 2009 表 5（按 CH/T 2008）；2024 表 5 未打开官方原页，本模块不套用 2009 数字，只列出统计，允许自定义。
+GNSS_TABLE5_SESSIONS = {"2009": {"B": 3.0, "C": 2.0, "D": 1.6, "E": 1.6}}
+GNSS_TABLE5_HOURS = {"2009": {"B": 23.0, "C": 4.0, "D": 1.0, "E": 40.0 / 60.0}}
+GNSS_REOCCUPY_FRAC = 0.60
+# GB 50026-2007 §3.2.4（4）：「各等级控制网中独立基线的观测总数，不宜少于必要观测基线数的 1.5 倍。」（不宜，作提醒）
+GNSS_INDEP_RATIO = 1.5
+# 「每点至少三条独立基线」不是 GB/T 18314 的条文。长安大学《GPS 原理及应用》第 5 章讲义把它列为提高可靠性的原则
+# （「保证每点与三条以上的独立基线相连」）。默认只列出各点的独立基线数，不判定；用户设定 min_indep_per_point 后才检核（不宜）。
 
 
 class ClosureError(ValueError):
@@ -539,6 +557,197 @@ def network_shape(obs: Sequence[Mapping[str, Any]], *, grade: Optional[str] = No
     }
 
 
+
+def network_layout(obs: Sequence[Mapping[str, Any]], *, grade: Optional[str] = None,
+                   edition: str = "2024", redundant: Optional[Sequence[str]] = None,
+                   min_indep_per_point: Optional[int] = None, min_indep_ratio: Optional[float] = None,
+                   min_sessions: Optional[float] = None, min_session_hours: Optional[float] = None,
+                   reoccupy_frac: Optional[float] = None) -> Dict[str, Any]:
+    """Independent baselines, redundancy and per-point / per-grade session counts of a GNSS net.
+
+    Independent baselines: in a labelled session of m stations only m−1 are independent (GB/T 18314
+    3.10–3.12, multi-baseline solution). ``redundant`` is the set already computed by
+    :func:`_session_split` (everything outside a shortest-baseline spanning forest of each session).
+    Without session labels every baseline is treated as independent (same rule as the closure check).
+    Necessary count J必 = n−1 (n = distinct stations in the observations). Redundant count
+    J多 = J独 − (n−1). These counting formulae are textbook identities, not a table in GB/T 18314.
+    """
+    edition = str(edition or "2024").strip()
+    if edition not in GNSS_MEAN_LENGTH_KM:
+        raise ClosureError("规范版本须为 2009 或 2024")
+    red = set(redundant or ())
+    labelled = any(o.get("session") for o in obs)
+    indep = [o for o in obs if o["id"] not in red]
+    points: Dict[str, Dict[str, Any]] = {}
+    for o in obs:
+        for name in (o["from"], o["to"]):
+            points.setdefault(name, {"name": name, "n_indep": 0, "n_baselines": 0, "sessions": set(),
+                                     "session_hours": []})
+    for o in obs:
+        points[o["from"]]["n_baselines"] += 1
+        points[o["to"]]["n_baselines"] += 1
+        if o.get("session"):
+            points[o["from"]]["sessions"].add(o["session"])
+            points[o["to"]]["sessions"].add(o["session"])
+    for o in indep:
+        points[o["from"]]["n_indep"] += 1
+        points[o["to"]]["n_indep"] += 1
+    # session length: earliest start to latest end among the session's baselines that have both times
+    sess_hours: Dict[str, Optional[float]] = {}
+    by_sess: Dict[str, List[Mapping[str, Any]]] = {}
+    for o in obs:
+        if o.get("session"):
+            by_sess.setdefault(str(o["session"]), []).append(o)
+    for sid, rows in by_sess.items():
+        starts, ends = [], []
+        for o in rows:
+            a = parse_obs_time(o.get("start"))
+            b = parse_obs_time(o.get("end"))
+            if a is not None and b is not None:
+                starts.append(min(a, b))
+                ends.append(max(a, b))
+        if starts and ends:
+            hours = (max(ends) - min(starts)).total_seconds() / 3600.0
+            sess_hours[sid] = hours
+            for o in rows:
+                for name in (o["from"], o["to"]):
+                    points[name]["session_hours"].append(hours)
+        else:
+            sess_hours[sid] = None
+    n_pts = len(points)
+    n_indep = len(indep)
+    n_nec = max(n_pts - 1, 0)
+    n_red = n_indep - n_nec
+    ratio = None if n_nec == 0 else n_indep / n_nec
+    # ratio check (GB 50026): default 1.5; 0 disables; custom overrides
+    if min_indep_ratio is None:
+        ratio_lim, ratio_src = GNSS_INDEP_RATIO, "GB 50026-2007 §3.2.4（4），不宜少于 1.5 倍"
+    else:
+        try:
+            ratio_lim = float(min_indep_ratio)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError("自定义独立基线倍数须为数字") from exc
+        if ratio_lim < 0:
+            raise ClosureError("自定义独立基线倍数不能为负（0 表示不检核）")
+        ratio_src = "用户自定义独立基线与必要基线的倍数"
+    ratio_ok = None if (ratio is None or ratio_lim == 0) else (ratio + 1e-12 >= ratio_lim)
+
+    if min_indep_per_point is not None:
+        try:
+            min_deg = int(min_indep_per_point)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError("每点独立基线下限须为正整数") from exc
+        if min_deg < 1:
+            raise ClosureError("每点独立基线下限至少为 1")
+        deg_src = "用户自定义每点独立基线下限（不宜）。该下限不是 GB/T 18314 条文；教材原则常取 3。"
+    else:
+        min_deg, deg_src = None, ("每点独立基线数只列出、不判定：GB/T 18314 没有「每点至少三条独立基线」的条文；"
+                                  "长安大学《GPS 原理及应用》第 5 章讲义将其作为提高可靠性的原则。若要检核请设定下限。")
+    per, n_low, n_spur = [], 0, 0
+    for name in sorted(points):
+        p = points[name]
+        n_s = len(p["sessions"])
+        item = {"name": name, "n_indep": int(p["n_indep"]), "n_baselines": int(p["n_baselines"]),
+                "n_sessions": n_s, "sessions": sorted(p["sessions"]),
+                "min_session_hours": (min(p["session_hours"]) if p["session_hours"] else None),
+                "degree_ok": None if min_deg is None else (p["n_indep"] >= min_deg),
+                "spur": p["n_indep"] <= 1}
+        if item["degree_ok"] is False:
+            n_low += 1
+        if item["spur"]:
+            n_spur += 1
+        per.append(item)
+
+    sess_lim = min_sessions
+    hours_lim = min_session_hours
+    sess_src = hours_src = None
+    table = GNSS_TABLE5_SESSIONS.get(edition, {})
+    htable = GNSS_TABLE5_HOURS.get(edition, {})
+    if sess_lim is None and grade in table:
+        sess_lim, sess_src = table[grade], f"GB/T 18314-2009 表 5 {grade} 级观测时段数（公开转载，未打开官方原页）"
+    elif sess_lim is not None:
+        try:
+            sess_lim = float(sess_lim)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError("自定义观测时段数下限须为数字") from exc
+        if sess_lim < 0:
+            raise ClosureError("自定义观测时段数下限不能为负")
+        sess_src = "用户自定义观测时段数下限"
+    elif edition == "2024" and grade in GNSS_TABLE5_SESSIONS["2009"]:
+        sess_src = ("2024 表 5 未打开官方原页，不套用 2009 的观测时段数；只列出各点时段数。"
+                    "若要检核请设定自定义下限，或改用 2009 版。")
+    elif grade == "A":
+        sess_src = "A 级不在 GB/T 18314-2009 表 5（按 CH/T 2008 / 2024 的 GB/T 28588），未检核观测时段数。"
+    if hours_lim is None and grade in htable:
+        hours_lim, hours_src = htable[grade], f"GB/T 18314-2009 表 5 {grade} 级时段长度（公开转载，未打开官方原页）"
+    elif hours_lim is not None:
+        try:
+            hours_lim = float(hours_lim)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError("自定义时段长度下限须为数字（小时）") from exc
+        if hours_lim < 0:
+            raise ClosureError("自定义时段长度下限不能为负")
+        hours_src = "用户自定义时段长度下限（小时）"
+    elif edition == "2024" and grade in GNSS_TABLE5_HOURS["2009"]:
+        hours_src = "2024 表 5 未打开官方原页，不套用 2009 的时段长度；有起止时间时只列出，不判定。"
+
+    frac = GNSS_REOCCUPY_FRAC if reoccupy_frac is None else float(reoccupy_frac)
+    if reoccupy_frac is not None and not (0 <= frac <= 1):
+        raise ClosureError("二次设站比例须在 [0, 1]")
+    # 1.6 rule: every station ≥ 1 session, and ≥ 60% occupied twice. Integer minima: every station ≥ N.
+    n_with_sess = sum(1 for p in per if p["n_sessions"] >= 1)
+    n_reocc = sum(1 for p in per if p["n_sessions"] >= 2)
+    mean_sess = (sum(p["n_sessions"] for p in per) / n_pts) if n_pts else None
+    sessions_ok = None
+    sessions_note = None
+    if not labelled:
+        sessions_note = "基线没有 session，无法按表 5 检核各点观测时段数。给基线加 session 列或起止时间。"
+    elif sess_lim is None:
+        sessions_note = sess_src
+    elif sess_lim == 1.6 or abs(sess_lim - 1.6) < 1e-9:
+        sessions_ok = (n_with_sess == n_pts) and (n_reocc >= frac * n_pts - 1e-12)
+        sessions_note = (sess_src or "") + f"；1.6 按注 3：每站至少 1 时段，二次设站不少于总点数的 {frac:.0%}。"
+    elif sess_lim > 0:
+        sessions_ok = all(p["n_sessions"] + 1e-12 >= sess_lim for p in per)
+        sessions_note = sess_src
+    hours_ok = None
+    measured_hours = [h for h in sess_hours.values() if h is not None]
+    if hours_lim and measured_hours:
+        hours_ok = all(h + 1e-9 >= hours_lim for h in measured_hours)
+    elif hours_lim and labelled and not measured_hours:
+        hours_src = (hours_src or "") + " 各时段缺少起止时间，未检核时段长度。"
+
+    notes = []
+    if not labelled:
+        notes.append("未标注 session 时，每条基线都计为独立基线（与闭合差检核相同）。同一时段同步观测只有 m−1 条独立，"
+                     "加 session 后独立基线数会减少。")
+    else:
+        notes.append("独立基线按各时段最短边生成树计（每时段 m 站 m−1 条），与同步环检核的冗余基线划分一致。")
+    notes.append("必要独立基线数 J必 = n−1，多余独立基线数 J多 = J独 − (n−1)，是教材计数式，不是 GB/T 18314 的表。")
+    notes.append(ratio_src + "（不宜，只作提醒，不计入闭合差不合格计数）。")
+    notes.append(deg_src)
+    if sessions_note:
+        notes.append(sessions_note)
+    if hours_src:
+        notes.append(hours_src)
+    if n_spur:
+        notes.append(f"{n_spur} 个点的独立基线数 ≤ 1（自由基线 / 端点，教材原则要求独立基线构成闭合图形；非 GB/T 18314 条文）。")
+
+    n_warn = sum(1 for v in (ratio_ok, sessions_ok, hours_ok) if v is False) + (1 if n_low else 0)
+    return {
+        "edition": edition, "grade": grade, "labelled": labelled,
+        "n_points": n_pts, "n_baselines": len(obs), "n_independent": n_indep, "n_necessary": n_nec,
+        "n_redundant": n_red, "ratio": ratio, "ratio_limit": None if ratio_lim == 0 else ratio_lim,
+        "ratio_ok": ratio_ok, "ratio_source": ratio_src,
+        "min_indep_per_point": min_deg, "n_below_degree": n_low, "n_spur": n_spur,
+        "degree_source": deg_src, "min_sessions": sess_lim, "min_session_hours": hours_lim,
+        "sessions_ok": sessions_ok, "session_hours_ok": hours_ok,
+        "n_with_session": n_with_sess, "n_reoccupied": n_reocc, "reoccupy_frac": frac,
+        "mean_sessions": mean_sess, "session_hours": {k: v for k, v in sess_hours.items()},
+        "points": per, "n_warnings": n_warn, "notes": notes,
+    }
+
+
 def _n_limit_for(kind: str, grade: Optional[str], edition: str, custom: Optional[int]) -> Tuple[Optional[int], Optional[str]]:
     """Return (n_max, note) for a loop/route. custom overrides the table for both kinds."""
     if custom is not None:
@@ -618,11 +827,14 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
                   a_mm: float = 10.0, b_ppm: float = 5.0, rule: str = "gb18314",
                   gnss_grade: Any = None, edition: str = "2024",
                   max_async_n: Optional[int] = None, mean_length_km: Optional[float] = None,
-                  infer_session: bool = True) -> Dict[str, Any]:
+                  infer_session: bool = True, min_indep_per_point: Optional[int] = None,
+                  min_indep_ratio: Optional[float] = None, min_sessions: Optional[float] = None,
+                  min_session_hours: Optional[float] = None, reoccupy_frac: Optional[float] = None) -> Dict[str, Any]:
     """Synchronous / independent-loop / route / repeat-baseline misclosures of a GNSS network (GB/T 18314).
 
     ``gnss_grade`` B/C/D/E applies Table 3 side-count caps and Table 2 mean-length limits of ``edition``
     (2009 or 2024, default 2024). ``max_async_n`` / ``mean_length_km`` override the tables when set.
+    Layout (independent baselines, session counts) is ``result["layout"]``; see :func:`network_layout`.
     """
     if not (a_mm >= 0 and b_ppm >= 0) or (a_mm == 0 and b_ppm == 0):
         raise ClosureError("接收机标称精度 a、b 不能为负，也不能同时为 0")
@@ -734,10 +946,14 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
                   "applies_to": "异步环和附合路线" if edition == "2009" else "异步环（2024 条文未写附合路线）"}
     elif gkey == "A":
         table3 = {"n_max": None, "source": "A 级不在表 3", "applies_to": None}
+    layout = network_layout(obs, grade=gkey, edition=edition, redundant=sorted(redundant),
+                            min_indep_per_point=min_indep_per_point, min_indep_ratio=min_indep_ratio,
+                            min_sessions=min_sessions, min_session_hours=min_session_hours,
+                            reoccupy_frac=reoccupy_frac)
     return _summary({"network": "gnss3d", "a_mm": a_mm, "b_ppm": b_ppm, "mean_baseline_km": mean_km,
                      "sigma_mm": sigma, "rule": rule_text, "async_rule": rule, "sessions": sessions,
                      "gnss_grade": gkey, "edition": edition, "table3": table3, "shape": shape,
-                     "loops": out_loops, "repeats": out_rep})
+                     "layout": layout, "loops": out_loops, "repeats": out_rep})
 
 
 def _summary(res: Dict[str, Any]) -> Dict[str, Any]:
@@ -792,16 +1008,49 @@ def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Di
         mean_lim = None
     infer = o.get("infer_session")
     infer_session = True if infer in (None, "", True, "true", "1", 1, "yes") else False
+
+    def _opt_float(key, lo, hi, label):
+        v = o.get(key)
+        if v in (None, ""):
+            return None
+        try:
+            x = float(v)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError(f"{label}须为数字") from exc
+        if not (lo <= x <= hi):
+            raise ClosureError(f"{label}应在 [{lo}, {hi}]")
+        return x
+
+    def _opt_int(key, lo, hi, label):
+        v = o.get(key)
+        if v in (None, ""):
+            return None
+        try:
+            x = int(v)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError(f"{label}须为整数") from exc
+        if not (lo <= x <= hi):
+            raise ClosureError(f"{label}应在 [{lo}, {hi}]")
+        return x
+
     return {"grade": gkey or f"{k:g}", "a_mm": a, "b_ppm": b, "gnss_rule": rule, "terrain": terrain,
             "gnss_grade": gnss_grade, "edition": edition, "max_async_n": max_async_n,
-            "mean_length_km": mean_lim, "infer_session": infer_session}
+            "mean_length_km": mean_lim, "infer_session": infer_session,
+            "min_indep_per_point": _opt_int("min_indep_per_point", 1, 20, "每点独立基线下限"),
+            "min_indep_ratio": _opt_float("min_indep_ratio", 0.0, 20.0, "独立基线倍数"),
+            "min_sessions": _opt_float("min_sessions", 0.0, 100.0, "观测时段数下限"),
+            "min_session_hours": _opt_float("min_session_hours", 0.0, 1000.0, "时段长度下限（小时）"),
+            "reoccupy_frac": _opt_float("reoccupy_frac", 0.0, 1.0, "二次设站比例")}
 
 
 def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm: float = 10.0,
                           b_ppm: float = 5.0, gnss_rule: str = "gb18314", terrain: str = "plain",
                           stations_per_km: float = STATIONS_PER_KM, gnss_grade: Any = None,
                           edition: str = "2024", max_async_n: Optional[int] = None,
-                          mean_length_km: Optional[float] = None, infer_session: bool = True) -> Dict[str, Any]:
+                          mean_length_km: Optional[float] = None, infer_session: bool = True,
+                          min_indep_per_point: Optional[int] = None, min_indep_ratio: Optional[float] = None,
+                          min_sessions: Optional[float] = None, min_session_hours: Optional[float] = None,
+                          reoccupy_frac: Optional[float] = None) -> Dict[str, Any]:
     """Closure checks of a project snapshot payload (levelling rows + heights, GNSS 3-D rows + ecef)."""
     from .store import _observation_kind
     rows = [r for r in payload.get("observations") or [] if r.get("enabled", True)]
@@ -817,7 +1066,10 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
         out["networks"].append(gnss_closures(pts, gn, a_mm=a_mm, b_ppm=b_ppm, rule=gnss_rule,
                                              gnss_grade=gnss_grade, edition=edition,
                                              max_async_n=max_async_n, mean_length_km=mean_length_km,
-                                             infer_session=infer_session))
+                                             infer_session=infer_session,
+                                             min_indep_per_point=min_indep_per_point, min_indep_ratio=min_indep_ratio,
+                                             min_sessions=min_sessions, min_session_hours=min_session_hours,
+                                             reoccupy_frac=reoccupy_frac))
     out["n_failed"] = sum(n["n_failed"] for n in out["networks"])
     return out
 
@@ -888,6 +1140,37 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
                 lines += [f"边数上限：{t3['n_max']} 条（{t3['source']}，适用于{t3['applies_to']}）。", ""]
             elif t3 and t3.get("source"):
                 lines += [t3["source"] + "。", ""]
+            ly = net.get("layout") or {}
+            if ly:
+                parts = [f"布网：独立基线 {ly.get('n_independent', 0)} 条（观测 {ly.get('n_baselines', 0)}）",
+                         f"必要 n−1 = {ly.get('n_necessary', 0)}",
+                         f"多余 {ly.get('n_redundant', 0)}"]
+                if ly.get("ratio") is not None:
+                    parts.append(f"J独/J必 = {ly['ratio']:.2f}"
+                                 + (f"（不宜 < {ly['ratio_limit']:g}）" if ly.get("ratio_limit") else "")
+                                 + ("，" + ("合格" if ly["ratio_ok"] else "提醒") if ly.get("ratio_ok") is not None else ""))
+                if ly.get("mean_sessions") is not None and ly.get("labelled"):
+                    parts.append(f"各点平均时段 {ly['mean_sessions']:.2f}（有时段 {ly.get('n_with_session')}，二次设站 {ly.get('n_reoccupied')}）")
+                    if ly.get("sessions_ok") is not None:
+                        parts.append("时段数" + _ok(ly["sessions_ok"]))
+                    if ly.get("session_hours_ok") is not None:
+                        parts.append("时段长度" + _ok(ly["session_hours_ok"]))
+                if ly.get("min_indep_per_point") is not None:
+                    parts.append(f"每点独立基线 ≥ {ly['min_indep_per_point']}：{ly.get('n_below_degree', 0)} 点不足")
+                lines += ["；".join(parts) + "。", ""]
+                for note in ly.get("notes") or []:
+                    lines += [note, ""]
+                low = [p for p in ly.get("points") or [] if p.get("degree_ok") is False or p.get("spur")]
+                if low:
+                    lines += ["| 点 | 独立基线 | 时段数 | 说明 |", "|---|---:|---:|---|"]
+                    for pt in low:
+                        tag = []
+                        if pt.get("degree_ok") is False:
+                            tag.append(f"少于 {ly['min_indep_per_point']}")
+                        if pt.get("spur"):
+                            tag.append("自由基线端点")
+                        lines.append(f"| {pt['name']} | {pt['n_indep']} | {pt['n_sessions']} | {'，'.join(tag) or '—'} |")
+                    lines.append("")
             lines += ["| 类型 | 路线 | 边数 n | W_X | W_Y | W_Z | W_S (mm) | 限差 分量 / W_S (mm) | 结论 |",
                       "|---|---|---|---|---|---|---|---|---|"]
             kind_name = {"loop": "异步环", "sync_loop": "同步环", "route": "附合"}

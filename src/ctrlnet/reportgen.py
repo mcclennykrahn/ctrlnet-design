@@ -370,7 +370,9 @@ def _figure_measured(result: Mapping[str, Any], path: Path) -> None:
 
 
 def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, test: str,
-                         model: str = "separate", zeta: str = "none") -> Tuple[Optional[Dict[str, Any]], str]:
+                         model: str = "separate", zeta: str = "none",
+                         leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None
+                         ) -> Tuple[Optional[Dict[str, Any]], str]:
     """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
     if mode == "off":
         return None, "未启用（--measured off）。"
@@ -381,7 +383,8 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
         hint = ("若平面部分只靠 GNSS 定向或各网共点，可改用联合平差（`--measured-model hybrid`，"
                 "网页面板「模型 → 联合」后再下载报告）。")
     try:
-        return run_measured_adjustment(project_path, scenario_id, test=test, model=model, zeta=zeta), ""
+        return run_measured_adjustment(project_path, scenario_id, test=test, model=model, zeta=zeta,
+                                       leveling_datum=leveling_datum, quasi_stable=quasi_stable), ""
     except MeasuredDataError as exc:
         if mode == "on":
             raise
@@ -567,6 +570,8 @@ def _collect(
     measured_zeta: str = "none",
     measured_tolerance: Optional[str] = None,
     closure_options: Optional[Mapping[str, Any]] = None,
+    leveling_datum: Any = None,
+    quasi_stable: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -671,7 +676,8 @@ def _collect(
         except MeasuredDataError as exc:
             hybrid_design_note = str(exc)
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
-                                                          measured_model, measured_zeta)
+                                                          measured_model, measured_zeta,
+                                                          leveling_datum, quasi_stable)
     if measured_result is not None:  # ellipses at the report's confidence level, tolerance checked at that level
         from .ellipses import apply_result_ellipse_options
         measured_result = apply_result_ellipse_options(measured_result, confidence, measured_tolerance)
@@ -1738,6 +1744,8 @@ def build_report(
     measured_zeta: str = "none",
     measured_tolerance: Optional[str] = None,
     closure_options: Optional[Mapping[str, Any]] = None,
+    leveling_datum: Any = None,
+    quasi_stable: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -1759,6 +1767,8 @@ def build_report(
         measured_zeta=measured_zeta,
         measured_tolerance=measured_tolerance,
         closure_options=closure_options,
+        leveling_datum=leveling_datum,
+        quasi_stable=quasi_stable,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1784,6 +1794,8 @@ def write_report(
     pdf: bool = False,
     measured_tolerance: Optional[str] = None,
     closure_options: Optional[Mapping[str, Any]] = None,
+    leveling_datum: Any = None,
+    quasi_stable: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -1798,6 +1810,8 @@ def write_report(
         measured_zeta=measured_zeta,
         measured_tolerance=measured_tolerance,
         closure_options=closure_options,
+        leveling_datum=leveling_datum,
+        quasi_stable=quasi_stable,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1837,6 +1851,8 @@ def render_html_report(
     measured_zeta: str = "none",
     measured_tolerance: Optional[str] = None,
     closure_options: Optional[Mapping[str, Any]] = None,
+    leveling_datum: Any = None,
+    quasi_stable: Optional[Sequence[str]] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -1850,6 +1866,8 @@ def render_html_report(
             measured_zeta=measured_zeta,
             measured_tolerance=measured_tolerance,
             closure_options=closure_options,
+            leveling_datum=leveling_datum,
+            quasi_stable=quasi_stable,
         )
         return str(data["html"])
 

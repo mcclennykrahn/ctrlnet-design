@@ -62,7 +62,7 @@ def test_planar_only_report_has_no_closure_section(tmp_path):
 
 
 def test_options_validation_cli_and_api(tmp_path):
-    assert normalize_closure_options(None) == {"grade": "3", "a_mm": 10.0, "b_ppm": 5.0, "gnss_rule": "gb18314", "terrain": "plain", "gnss_grade": None, "edition": "2024", "max_async_n": None, "mean_length_km": None, "infer_session": True}
+    assert normalize_closure_options(None) == {"grade": "3", "a_mm": 10.0, "b_ppm": 5.0, "gnss_rule": "gb18314", "terrain": "plain", "gnss_grade": None, "edition": "2024", "max_async_n": None, "mean_length_km": None, "infer_session": True, "min_indep_per_point": None, "min_indep_ratio": None, "min_sessions": None, "min_session_hours": None, "reoccupy_frac": None}
     assert normalize_closure_options({"grade": "二等"})["grade"] == "2"
     assert normalize_closure_options({"grade": "8.5"})["grade"] == "8.5"
     for bad in ({"grade": "x"}, {"a_mm": 0, "b_ppm": 0}, {"a_mm": -1}):

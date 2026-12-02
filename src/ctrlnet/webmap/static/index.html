@@ -117,6 +117,8 @@
         <label>稳健 <select id="measured-robust"><option value="none">无</option><option value="igg3">IGG-III</option><option value="huber">Huber</option></select></label>
         <label>模型 <select id="measured-model" title="分网：平面/水准/GNSS 各自平差；联合：同一组 E/N/h 未知数（需 UTM 或 CGCS2000 3° 带 CRS）"><option value="separate">分网</option><option value="hybrid">联合（平面+水准+GNSS）</option></select></label>
         <label>高程异常 <select id="measured-zeta" title="联合平差 H = h − ζ"><option value="none">ζ=0</option><option value="given">点给定 zeta_m</option><option value="constant">常数（估计）</option><option value="plane">平面（估计）</option><option value="grid">格网模型</option><option value="grid_offset">格网 + 常数（估计）</option></select></label>
+        <label title="分网水准基准。auto：有加权高程则加权，否则固定。自由网为最小范数（ΣδH=0）；拟稳须填写稳定点。">水准基准 <select id="measured-leveling-datum"><option value="auto">自动</option><option value="fixed">固定</option><option value="weighted">加权</option><option value="free">自由网</option><option value="quasi">拟稳</option></select></label>
+        <label title="拟稳点名，逗号分隔，如 A,B。仅水准拟稳基准使用。">拟稳点 <input id="measured-quasi-stable" type="text" size="8" placeholder="A,B" autocomplete="off"></label>
         <label title="相对误差椭圆限差：置信长半轴 ≤ c + ppm·D，如 20mm+50ppm；留空不检核">相对限差 <input id="measured-tolerance" type="text" size="11" placeholder="20mm+50ppm" autocomplete="off"></label>
         <label title="误差椭圆置信水平（实测按 F(α; k, dof)，设计先验按 χ²(α; k)）；限差按该水平的长半轴检核">置信 <select id="measured-confidence"><option value="90">90%</option><option value="95" selected>95%</option><option value="99">99%</option></select></label>
         <label title="IGG-III 分段降权阈值：|z| ≤ k0 原权，k0 < |z| ≤ k1 降权，> k1 剔除。默认 1.5 / 3.0；文献范围 k0 1.0–1.5、k1 2.5–8.0，范围外为自定义取值">IGG-III k0 <input id="measured-robust-k0" type="number" min="0.1" max="20" step="0.1" placeholder="1.5" style="width:4em"></label>
@@ -138,6 +140,10 @@
           <label title="GB/T 18314 表 3：最简异步环（2009 含附合路线）边数应不大于 B/C 6、D 8、E 10。留空只列出边数、不判定超限。A 级不在表 3。自定义上限覆盖表 3。">GNSS 级别 <select id="closure-gnss-grade"><option value="" selected>未指定</option><option value="B">B 级（≤6 边）</option><option value="C">C 级（≤6 边）</option><option value="D">D 级（≤8 边）</option><option value="E">E 级（≤10 边）</option><option value="A">A 级（表 3 无）</option></select></label>
           <label title="表 3 边数上限 2009 与 2024 相同。表 2 平均边长：2009 为 B 50、C 20、D 5、E 3 km（教学材料转录）；2024 为 B 50、C 15、D 5、E 2 km。2024 另规定最短边不宜小于平均边长的 2/3。">规范 <select id="closure-edition"><option value="2024" selected>GB/T 18314-2024</option><option value="2009">GB/T 18314-2009</option></select></label>
           <label title="覆盖表 3。2024 条文未写附合路线，自定义上限同时用于异步环和附合路线。留空则用表 3 或（未指定级别时）不判定。">边数上限 <input id="closure-max-n" type="number" min="3" step="1" placeholder="自定义" style="width:4.5em"></label>
+          <label title="每点独立基线下限。GB/T 18314 没有这条；教材原则常取 3。留空只列出各点独立基线数，不判定。">每点独立基线 <input id="closure-min-indep" type="number" min="1" step="1" placeholder="只列出" style="width:4.5em"></label>
+          <label title="独立基线总数不宜少于必要基线（n−1）的这个倍数。默认 1.5（GB 50026-2007 §3.2.4，不宜）。0 不检核。">独立/必要 <input id="closure-min-ratio" type="number" min="0" step="0.1" placeholder="1.5" style="width:4em"></label>
+          <label title="每点观测时段数下限。默认按 2009 表 5（B/C/D/E = 3/2/1.6/1.6）；2024 表 5 未打开官方原页，不套用，除非在此填写。">时段数 <input id="closure-min-sessions" type="number" min="0" step="0.1" placeholder="表 5" style="width:4em"></label>
+          <label title="时段长度下限（小时）。默认按 2009 表 5（B 23 h、C 4 h、D 1 h、E 40 min）；2024 未核对。">时段长 h <input id="closure-min-hours" type="number" min="0" step="0.1" placeholder="表 5" style="width:4em"></label>
           <button id="closure-run" class="btn" type="button">检核闭合差</button>
           <a id="closure-md" class="btn btn-secondary" href="#" hidden>下载 Markdown</a>
         </div>

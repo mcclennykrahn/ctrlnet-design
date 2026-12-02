@@ -152,7 +152,7 @@ def _propagate(names: Sequence[str], fixed: Mapping[str, Any], known: Dict[str, 
 def _robust_linear_block(A: np.ndarray, L: np.ndarray, Q0: np.ndarray, owner: np.ndarray, labels: Sequence[str],
                          kinds: Sequence[str], point_names: Sequence[str], keys: Sequence[str],
                          x_baarda: np.ndarray, removed: Sequence[str], robust: str, k0: float, k1: float,
-                         c: float, scale: str) -> Dict[str, Any]:
+                         c: float, scale: str, inner: Optional[np.ndarray] = None) -> Dict[str, Any]:
     """Huber / IGG-III IRLS of ``L = A x`` (rows = observations x components, ``owner`` = observation index) with the
     nominal covariance ``Q0``; ``x`` holds ``len(keys)`` values per point. Compared with LS and the Baarda solution."""
     from .robust_irls import REJECT_BELOW, RobustError, equivalent_cov, irls
@@ -161,10 +161,15 @@ def _robust_linear_block(A: np.ndarray, L: np.ndarray, Q0: np.ndarray, owner: np
         g_rows = gamma[owner]
         Pb = np.linalg.inv(equivalent_cov(Q0, g_rows))
         N = A.T @ Pb @ A
-        d = np.diag(N)
-        if np.any(d <= 0.0) or np.linalg.matrix_rank(N / np.sqrt(np.outer(d, d)), tol=1e-11) < N.shape[0]:
-            raise MeasuredNetworkError("法方程秩亏：有未知点未通过有效观测与固定点连通")
-        x = np.linalg.solve(N, A.T @ Pb @ L)
+        rhs = A.T @ Pb @ L
+        if inner is not None:
+            from .robust import _solve_normal
+            _Cx, x, _rank = _solve_normal(N, rhs, inner)
+        else:
+            d = np.diag(N)
+            if np.any(d <= 0.0) or np.linalg.matrix_rank(N / np.sqrt(np.outer(d, d)), tol=1e-11) < N.shape[0]:
+                raise MeasuredNetworkError("法方程秩亏：有未知点未通过有效观测与固定点连通")
+            x = np.linalg.solve(N, rhs)
         return {"x": x, "A": A, "v": L - A @ x, "Q0": Q0, "owner": owner}
 
     try:
@@ -208,6 +213,28 @@ def _robust_linear_block(A: np.ndarray, L: np.ndarray, Q0: np.ndarray, owner: np
     }
 
 
+def _compose_leveling_datum(datum: Any, quasi_stable: Optional[Sequence[str]],
+                            points: Sequence[Mapping[str, Any]]) -> str:
+    """Resolve auto / free / quasi:... ; auto becomes weighted if any sigma_H, else fixed if any fixed point."""
+    names = [str(n).strip() for n in (quasi_stable or []) if str(n).strip()]
+    key = "" if datum is None else str(datum).strip()
+    low = key.lower()
+    if names:
+        if low not in ("", "auto", "quasi", "quasi-stable", "quasistable", "拟稳") and not low.startswith("quasi") and not key.startswith("拟稳"):
+            raise MeasuredNetworkError("拟稳点只能与 datum=quasi 一起使用")
+        return "quasi:" + ",".join(names)
+    if low in ("", "auto"):
+        if any(_f(p, "sigma_H") is not None and not _truthy(p.get("fixed")) for p in points):
+            return "weighted"
+        if any(_truthy(p.get("fixed")) for p in points):
+            return "fixed"
+        raise MeasuredNetworkError(
+            "水准网未指定基准：需要固定点（fixed / fixed_h）、加权高程（sigma_H / sigma_h_mm），"
+            "或显式选择自由网（datum=free）/ 拟稳（datum=quasi:A,B）"
+        )
+    return key
+
+
 # ---------------------------------------------------------------------------
 # levelling
 # ---------------------------------------------------------------------------
@@ -221,6 +248,7 @@ def adjust_leveling_measured(
     global_alpha: float = 0.05,
     max_remove: Optional[int] = None,
     datum: Any = None,
+    quasi_stable: Optional[Sequence[str]] = None,
     robust: Optional[str] = None,
     robust_k0: float = 1.5,
     robust_k1: float = 3.0,
@@ -260,7 +288,27 @@ def adjust_leveling_measured(
     dups = sorted({i for i in ids if ids.count(i) > 1})
     if dups:
         problems.append("观测编号重复：" + ", ".join(dups))
-    if not fixed and datum in (None, "fixed"):
+    try:
+        datum_used = _compose_leveling_datum(datum, quasi_stable, points)
+    except MeasuredNetworkError as exc:
+        problems.append(str(exc))
+        datum_used = "fixed"
+    from .robust import _leveling_datum_mode, _leveling_stable_names
+    try:
+        mode = _leveling_datum_mode(datum_used)
+    except (ValueError, NotImplementedError) as exc:
+        problems.append(str(exc))
+        mode = "fixed"
+    if mode in ("minimal", "quasi"):
+        if any(_truthy(p.get("fixed")) for p in points):
+            problems.append("自由网/拟稳基准不能同时使用固定点；请移除 fixed / fixed_h，或改用 datum='fixed'/'weighted'")
+        if mode == "quasi" and not _leveling_stable_names(datum_used):
+            problems.append("拟稳基准须指定稳定点，如 datum='quasi:A,B' 或 --quasi-stable A,B")
+        fixed = set()
+    elif mode == "weighted":
+        if not fixed and not any(_f(p, "sigma_H") is not None for p in points):
+            problems.append("加权基准至少需要一个 sigma_H 或固定点")
+    elif mode == "fixed" and not fixed:
         problems.append("固定基准至少需要一个 fixed 点")
     for n in fixed:
         if known[n] is None:
@@ -268,8 +316,10 @@ def adjust_leveling_measured(
     if problems:
         raise MeasuredNetworkError("水准实测平差输入不完整：\n" + "\n".join(problems))
 
-    approx = _propagate(names, fixed, {n: v for n, v in known.items() if v is not None},
-                        [(r[1], r[2], r[3]) for r in rows])
+    seeds = {n: v for n, v in known.items() if v is not None}
+    if not seeds:
+        raise MeasuredNetworkError("自由网/拟稳/加权平差至少需要一个点的近似高程 H")
+    approx = _propagate(names, fixed, seeds, [(r[1], r[2], r[3]) for r in rows])
     lpoints = [LevelingPoint(n, approx[n], n in fixed, _f(p, "sigma_H")) for n, p in zip(names, points)]
     hds = []
     for ident, frm, to, dh, sigma_mm, length_km, n_st, row in rows:
@@ -291,7 +341,6 @@ def adjust_leveling_measured(
     dataset = ObservationDataset(network=network, records=records, kind="leveling",
                                  true_coordinates={n: (approx[n],) for n in names},
                                  metadata={"source": "measured", "noise": False})
-    datum_used = "fixed" if datum is None else datum
     snoop = data_snooping(dataset, test=test, alpha=alpha, datum=datum_used,
                           approximate=dict(approx), max_remove=max_remove)
     initial, final = snoop.initial_estimate, snoop.final_estimate
@@ -345,13 +394,17 @@ def adjust_leveling_measured(
 
     robust_block = None
     if robust not in (None, "none"):
-        if datum_used != "fixed":
-            raise MeasuredNetworkError("水准稳健估计仅支持固定基准（datum=fixed）")
         unknown = [p.name for p in lpoints if not p.fixed]
         uidx = {n: i for i, n in enumerate(unknown)}
-        Am = np.zeros((len(hds), len(unknown)))
-        Lm = np.zeros(len(hds))
-        Q0 = np.zeros((len(hds), len(hds)))
+        n_obs = len(hds)
+        n_w = 0
+        w_pts = []
+        if mode == "weighted":
+            w_pts = [p for p in lpoints if p.sigma_H is not None and not p.fixed]
+            n_w = len(w_pts)
+        Am = np.zeros((n_obs + n_w, len(unknown)))
+        Lm = np.zeros(n_obs + n_w)
+        Q0 = np.zeros((n_obs + n_w, n_obs + n_w))
         for i, o in enumerate(hds):
             Lm[i] = o.delta_h
             for nm, sign in ((o.to, 1.0), (o.frm, -1.0)):
@@ -360,10 +413,87 @@ def adjust_leveling_measured(
                 else:
                     Lm[i] -= sign * float(known[nm])
             Q0[i, i] = float(o.sigma) ** 2
+        for k, p in enumerate(w_pts):
+            i = n_obs + k
+            Am[i, uidx[p.name]] = 1.0
+            Lm[i] = float(approx[p.name])
+            Q0[i, i] = float(p.sigma_H) ** 2
+        # constraint rows are not in `labels`; they keep unit weight (not reweighted)
+        owner = np.arange(n_obs)
         x_b = np.array([float(final.coordinates[n][0]) for n in unknown])
-        robust_block = _robust_linear_block(
-            Am, Lm, Q0, np.arange(len(hds)), [o.label for o in hds], ["leveling"] * len(hds), unknown, ["H"], x_b,
-            list(snoop.removed_labels), robust, robust_k0, robust_k1, robust_c, robust_scale)
+        inner = None
+        if mode in ("minimal", "quasi"):
+            from .robust import _solve_normal  # noqa: F401
+            if mode == "minimal":
+                inner = np.ones((len(unknown), 1))
+            else:
+                inner = np.zeros((len(unknown), 1))
+                for n in _leveling_stable_names(datum_used):
+                    inner[uidx[n], 0] = 1.0
+        # IRLS only iterates observation rows; extra constraint rows stay at γ=1 via solve() using full A,Q0
+        # We pass only observation labels, but solve() uses the full matrices. Owner is obs-only, so
+        # equivalent_cov would miss extra rows — append dummy gamma=1 by packing extras as zero-owner? 
+        # Instead, fold extras after expanding gamma in a closure.
+        from .robust_irls import REJECT_BELOW, RobustError, equivalent_cov, irls
+
+        def _solve_weighted_or_free(gamma: np.ndarray) -> Dict[str, Any]:
+            g_full = np.ones(n_obs + n_w)
+            g_full[:n_obs] = gamma
+            Pb = np.linalg.inv(equivalent_cov(Q0, g_full))
+            N = Am.T @ Pb @ Am
+            rhs = Am.T @ Pb @ Lm
+            if inner is not None:
+                from .robust import _solve_normal as _sn
+                _Cx, x, _rank = _sn(N, rhs, inner)
+            else:
+                d = np.diag(N)
+                if np.any(d <= 0.0) or np.linalg.matrix_rank(N / np.sqrt(np.outer(d, d)), tol=1e-11) < N.shape[0]:
+                    raise MeasuredNetworkError("法方程秩亏：有未知点未通过有效观测与基准连通")
+                x = np.linalg.solve(N, rhs)
+            return {"x": x, "A": Am[:n_obs], "v": (Lm - Am @ x)[:n_obs], "Q0": Q0[:n_obs, :n_obs], "owner": owner}
+
+        if n_w or inner is not None:
+            try:
+                res = irls(_solve_weighted_or_free, n_obs, [o.label for o in hds], method=robust,
+                           k0=robust_k0, k1=robust_k1, c=robust_c, scale=robust_scale)
+            except RobustError as exc:
+                raise MeasuredNetworkError(str(exc)) from exc
+            x = res["solution"]["x"]
+            x_ls = _solve_weighted_or_free(np.ones(n_obs))["x"]
+            labels = [o.label for o in hds]
+            gamma = res["gamma"]
+            obs = [{"id": labels[k], "kind": "leveling", "weight": float(0.0 if gamma[k] <= REJECT_BELOW else gamma[k]),
+                    "status": res["status"][k], "z_initial": float(res["z_initial"][k]), "z_final": float(res["z_final"][k]),
+                    "redundancy": float(res["redundancy"][k])} for k in range(n_obs)]
+            rej = list(res["rejected"])
+            removed = [str(r) for r in snoop.removed_labels]
+            def _table(xv):
+                return {n: {"H": float(xv[i])} for i, n in enumerate(unknown)}
+            def _diff(a, b):
+                d = (a - b) * 1000.0
+                j = int(np.argmax(np.abs(d))) if len(d) else -1
+                return {"max_mm": float(abs(d[j])) if j >= 0 else 0.0, "at": unknown[j] if j >= 0 else None,
+                        "per_point_mm": {n: {"H": float(d[i])} for i, n in enumerate(unknown)}}
+            robust_block = {
+                "method": res["method"], "k0": res["k0"], "k1": res["k1"], "c": res["c"], "scale_mode": robust_scale,
+                "converged": bool(res["converged"]), "n_iterations": res["n_iterations"], "iterations": res["iterations"],
+                "warm_start": res["warm_start"], "fallback": res["fallback"], "rank_protected": res["rank_protected"],
+                "observations": obs, "rejected": rej, "downweighted": list(res["downweighted"]), "outliers": rej,
+                "weights": {o["id"]: o["weight"] for o in obs if o["weight"] < 1.0},
+                "points": [dict(name=n, **v) for n, v in _table(x).items()],
+                "comparison": {
+                    "baarda_removed": removed, "robust_rejected": rej,
+                    "only_baarda": sorted(set(removed) - set(rej)), "only_robust": sorted(set(rej) - set(removed)),
+                    "robust_downweighted_not_baarda": sorted(set(res["downweighted"]) - set(removed)),
+                    "agree": set(removed) == set(rej),
+                    "robust_vs_ls": _diff(x, x_ls), "robust_vs_baarda": _diff(x, x_b), "baarda_vs_ls": _diff(x_b, x_ls),
+                },
+            }
+        else:
+            robust_block = _robust_linear_block(
+                Am[:n_obs], Lm[:n_obs], Q0[:n_obs, :n_obs], owner, [o.label for o in hds],
+                ["leveling"] * n_obs, unknown, ["H"], x_b,
+                list(snoop.removed_labels), robust, robust_k0, robust_k1, robust_c, robust_scale)
     out = _finite_or_none({
         "mode": "measured", "network_type": "leveling", "engine": "ctrlnet.robust leveling LS",
         "datum": datum_used, "n_observations": len(records), "n_active": final.n_observations,
@@ -710,6 +840,7 @@ def adjust_network_measured(data: Mapping[str, Any], **kwargs: Any) -> Dict[str,
         return adjust_leveling_measured(data.get("points") or [], data.get("observations") or [], **kwargs)
     if kind in ("gnss3d", "gnss", "gps"):
         kwargs.pop("datum", None)
+        kwargs.pop("quasi_stable", None)
         return adjust_gnss3d_measured(data.get("points") or [], data.get("baselines") or data.get("observations") or [], **kwargs)
     raise MeasuredNetworkError(f"未知网类型 {kind!r}（leveling 或 gnss3d）")
 
@@ -793,8 +924,12 @@ def scalar_statistic(o: Mapping[str, Any]) -> Optional[float]:
 # design precision (no observed values needed)
 # ---------------------------------------------------------------------------
 
-def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim: int) -> Dict[str, Any]:
-    """Linear design: rows carry from/to/cov (dim x dim). Returns Qxx blocks, r_i, MDB (planar λ0 convention)."""
+def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim: int,
+                   inner: Optional[np.ndarray] = None) -> Dict[str, Any]:
+    """Linear design: rows carry from/to/cov (dim x dim). Returns Qxx blocks, r_i, MDB (planar λ0 convention).
+
+    ``inner`` is the inner-constraint matrix G (u×d) for a free / quasi-stable levelling net (dim=1).
+    """
     from .reliability import LAMBDA0_DEFAULT
 
     unknown = [n for n in names if n not in fixed]
@@ -808,9 +943,19 @@ def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim
                 A[sl, dim * idx[name]:dim * idx[name] + dim] += sign * np.eye(dim)
         P[sl, sl] = np.linalg.inv(row["cov"])
     N = A.T @ P @ A
-    if u and np.linalg.matrix_rank(N) < u:
-        raise MeasuredNetworkError("设计矩阵秩亏：有待定点未与固定点连通")
-    Q = np.linalg.inv(N) if u else np.zeros((0, 0))
+    if inner is not None:
+        from .robust import RankDeficientError, _solve_normal
+        try:
+            Q, _x, rank = _solve_normal(N, np.zeros(u), inner)
+        except (np.linalg.LinAlgError, RankDeficientError, ValueError) as exc:
+            raise MeasuredNetworkError("设计矩阵秩亏：自由网/拟稳内约束无法确定，或网不连通") from exc
+        dof = m - int(rank)
+    else:
+        if u and np.linalg.matrix_rank(N) < u:
+            raise MeasuredNetworkError("设计矩阵秩亏：有待定点未与固定点连通")
+        Q = np.linalg.inv(N) if u else np.zeros((0, 0))
+        rank = u
+        dof = m - u
     Qv = np.linalg.inv(P) - A @ Q @ A.T
     red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
     pqp = np.clip(np.diag(P @ Qv @ P), 0.0, None)
@@ -818,28 +963,53 @@ def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim
     mdb = np.full(m, np.nan)
     ok = (red > REDUNDANCY_EPS) & (pqp > 0.0)
     mdb[ok] = delta0 / np.sqrt(pqp[ok])
-    return {"unknown": unknown, "Q": Q, "red": red, "mdb": mdb, "dof": m - u, "lambda0": LAMBDA0_DEFAULT}
+    return {"unknown": unknown, "Q": Q, "red": red, "mdb": mdb, "dof": int(dof), "lambda0": LAMBDA0_DEFAULT,
+            "rank": int(rank)}
 
 
-WEIGHTED_HEIGHT_UNSUPPORTED = "加权高程点（sigma_h_mm）暂不支持工程内水准网平差，请改用 fixed_h 固定高程点"
+WEIGHTED_HEIGHT_UNSUPPORTED = "加权高程点（sigma_h_mm）已支持：不指定 datum 时自动按加权基准平差；也可显式 datum=weighted"
 
 
 def _reject_weighted_heights(heights: Sequence[Mapping[str, Any]]) -> None:
-    weighted = [str(h["id"]) for h in heights if h.get("sigma_H") is not None and not h.get("fixed")]
-    if weighted:
-        raise MeasuredNetworkError(f"{WEIGHTED_HEIGHT_UNSUPPORTED}（点：{', '.join(weighted[:10])}）")
+    """Kept for compatibility: weighted heights are now supported; this is a no-op."""
+    return
 
 
-def design_leveling(heights: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+def design_leveling(heights: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]],
+                    *, datum: Any = None, quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """A-priori height precision and reliability of a levelling network (values not needed)."""
     from .leveling import HeightDifference
-
-    _reject_weighted_heights(heights)
+    from .robust import _leveling_datum_mode, _leveling_stable_names
 
     names = [str(h["id"]) for h in heights]
+    # design does not need observed H; fabricate placeholders so auto-datum can resolve
+    fake_pts = [{"name": h.get("id"), "fixed": h.get("fixed"), "sigma_H": h.get("sigma_H"),
+                 "H": h.get("H") if h.get("H") is not None else 0.0} for h in heights]
+    try:
+        datum_used = _compose_leveling_datum(datum, quasi_stable, fake_pts)
+        mode = _leveling_datum_mode(datum_used)
+    except (MeasuredNetworkError, ValueError) as exc:
+        raise MeasuredNetworkError(str(exc)) from exc
     fixed = {str(h["id"]) for h in heights if h.get("fixed")}
-    if not fixed:
-        raise MeasuredNetworkError("水准网至少需要一个高程固定点（metadata.fixed_h）")
+    inner = None
+    if mode in ("minimal", "quasi"):
+        fixed = set()
+        u = len(names)
+        if mode == "minimal":
+            inner = np.ones((u, 1))
+        else:
+            stable = _leveling_stable_names(datum_used)
+            if not stable:
+                raise MeasuredNetworkError("拟稳基准须指定稳定点，如 datum='quasi:A,B'")
+            idx = {n: i for i, n in enumerate(names)}
+            missing = [n for n in stable if n not in idx]
+            if missing:
+                raise MeasuredNetworkError("拟稳稳定点不在网中：" + ", ".join(missing))
+            inner = np.zeros((u, 1))
+            for n in stable:
+                inner[idx[n], 0] = 1.0
+    elif mode == "fixed" and not fixed:
+        raise MeasuredNetworkError("水准网至少需要一个高程固定点（metadata.fixed_h），或改用加权 / 自由网 / 拟稳基准")
     rows = []
     for o in observations:
         hd = HeightDifference(o["from"], o["to"], 0.0, sigma_mm=o.get("sigma_mm"), length_km=o.get("length_km"),
@@ -847,7 +1017,15 @@ def design_leveling(heights: Sequence[Mapping[str, Any]], observations: Sequence
                               sigma_per_station_mm=o.get("sigma_per_station_mm"))
         rows.append({"id": str(o.get("id")), "from": str(o["from"]), "to": str(o["to"]),
                      "cov": np.array([[float(hd.sigma) ** 2]]), "sigma": float(hd.sigma)})
-    d = _design_common(names, fixed, rows, 1)
+    if mode == "weighted":
+        for h in heights:
+            if h.get("sigma_H") is not None and not h.get("fixed"):
+                sig = float(h["sigma_H"])
+                if sig <= 0:
+                    raise MeasuredNetworkError(f"点 {h['id']} 的 sigma_H 须为正")
+                rows.append({"id": f"H:{h['id']}", "from": "__DATUM__", "to": str(h["id"]),
+                             "cov": np.array([[sig ** 2]]), "sigma": sig})
+    d = _design_common(names, fixed, rows, 1, inner=inner)
     pts = []
     for n in names:
         row: Dict[str, Any] = {"name": n, "fixed": n in fixed}
@@ -859,8 +1037,9 @@ def design_leveling(heights: Sequence[Mapping[str, Any]], observations: Sequence
             "to": r["to"], "sigma": r["sigma"] * 1000.0,
             "sigma_unit": "mm", "r_i": float(d["red"][k]),
             "mdb": None if not isfinite(d["mdb"][k]) else float(d["mdb"][k]) * 1000.0, "mdb_unit": "mm"}
-           for k, r in enumerate(rows)]
-    return _finite_or_none({"network_type": "leveling", "dof": int(d["dof"]), "n_unknowns": len(d["unknown"]),
+           for k, r in enumerate(rows) if r.get("from") != "__DATUM__"]
+    return _finite_or_none({"network_type": "leveling", "datum": datum_used,
+                            "dof": int(d["dof"]), "n_unknowns": int(d.get("rank", len(d["unknown"]))),
                             "lambda0": d["lambda0"], "points": pts, "observations": obs,
                             "max_sigma_H_mm": max((p.get("sigma_H_mm", 0.0) for p in pts), default=0.0)})
 

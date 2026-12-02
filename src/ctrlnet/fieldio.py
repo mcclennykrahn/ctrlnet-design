@@ -832,7 +832,7 @@ def project_warnings(points: Sequence[Mapping[str, Any]], observations: Sequence
     if "leveling" in kinds and not any(m.get("fixed_h") for m in meta):
         warnings.append("水准观测没有高程固定点（fixed_h）")
     if "leveling" in kinds and any(m.get("sigma_h_m") is not None and not m.get("fixed_h") for m in meta):
-        warnings.append("加权高程点（sigma_h_mm）暂不支持工程内水准网平差，请改用 fixed_h 固定高程点")
+        warnings.append("已识别加权高程点（sigma_h_mm）：不指定基准时按加权基准平差，固定点（fixed_h）仍保持固定")
     if "gnss3d" in kinds and not any(m.get("fixed_3d") for m in meta):
         warnings.append("GNSS 三维基线没有三维固定点（fixed_3d + ECEF 或经纬度/大地高）")
     if "gnss3d" in kinds:

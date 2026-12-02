@@ -863,6 +863,7 @@ class _System:
     n_constraints: int
     kind: str
     current_points: Any
+    inner: Optional[np.ndarray] = None  # inner-constraint columns G (u × d); free / quasi-stable levelling
 
     @property
     def n_observation_rows(self) -> int:
@@ -1045,14 +1046,12 @@ def _leveling_datum_mode(datum: Any) -> str:
         if key in ("weighted", "weight", "加权"):
             return "weighted"
         if key in ("free", "minimal", "自由", "最小"):
-            raise NotImplementedError(
-                "稳健/实测模块暂不支持水准自由网；请使用固定或加权高程基准"
-            )
+            return "minimal"
+        if key.split(":", 1)[0].strip().lower() in ("quasi", "quasi-stable", "quasistable", "拟稳"):
+            return "quasi"
         raise ValueError(f"未知水准基准类型：{datum!r}")
     if isinstance(datum, (MinimalDatum, FreeDatum)):
-        raise NotImplementedError(
-            "稳健/实测模块暂不支持水准自由网；请使用固定或加权高程基准"
-        )
+        return "minimal"
     if isinstance(datum, WeightedDatum):
         return "weighted"
     if isinstance(datum, FixedDatum):
@@ -1062,6 +1061,55 @@ def _leveling_datum_mode(datum: Any) -> str:
     raise TypeError(f"datum 必须是字符串、Datum 或 None，收到 {type(datum)!r}")
 
 
+def _leveling_stable_names(datum: Any) -> List[str]:
+    """Point names of a quasi-stable inner constraint, from ``quasi:A,B`` / ``拟稳:A,B``."""
+    if not isinstance(datum, str):
+        return []
+    if ":" not in datum:
+        return []
+    head, rest = datum.split(":", 1)
+    if head.strip().lower() not in ("quasi", "quasi-stable", "quasistable", "拟稳"):
+        return []
+    return [x.strip() for x in rest.replace("，", ",").split(",") if x.strip()]
+
+
+def _solve_normal(N: np.ndarray, rhs: np.ndarray, inner: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray, int]:
+    """Solve N x = rhs, or the inner-constrained bordered system when ``inner`` is G (u×d).
+
+    The cofactor of x is the top-left block of the inverse of [[N, G], [Gᵀ, 0]], which is the
+    Moore–Penrose inverse of N in the inner-constraint metric (Σ Gᵀ x = 0). Rank is u − d.
+    """
+    N = 0.5 * (N + N.T)
+    u = N.shape[0]
+    if inner is None or (hasattr(inner, "size") and inner.size == 0):
+        Cx = np.linalg.inv(N)
+        Cx = 0.5 * (Cx + Cx.T)
+        return Cx, Cx @ rhs, u
+    G = np.asarray(inner, dtype=float)
+    if G.ndim == 1:
+        G = G.reshape(-1, 1)
+    if G.shape[0] != u:
+        raise ValueError("内约束矩阵行数须等于未知数个数")
+    d = G.shape[1]
+    if d < 1 or np.linalg.matrix_rank(G, tol=1e-12) < d:
+        raise InvalidPrecisionError("拟稳/自由网内约束无效：至少需要一个线性无关的约束列")
+    B = np.block([[N, G], [G.T, np.zeros((d, d))]])
+    try:
+        Bi = np.linalg.inv(B)
+    except np.linalg.LinAlgError as exc:
+        raise RankDeficientError(
+            "自由网/拟稳平差法方程奇异：网可能不连通，或内约束无法消除秩亏",
+            rank=int(np.linalg.matrix_rank(N)),
+            n_params=u,
+            null_space=None,
+            parameter_names=[],
+            diagnostics=["自由网/拟稳：法方程加内约束后仍奇异"],
+        ) from exc
+    Cx = 0.5 * (Bi[:u, :u] + Bi[:u, :u].T)
+    x = Bi[:u, :u] @ rhs  # Gᵀx = 0 is already enforced by the bordered inverse
+    return Cx, x, u - d
+
+
 def _leveling_system(
     network: LevelingNetwork,
     dataset: ObservationDataset,
@@ -1069,11 +1117,35 @@ def _leveling_system(
     datum: Any,
 ) -> _System:
     mode = _leveling_datum_mode(datum)
-    unknown = [p for p in network.points if not p.fixed]
+    if mode in ("minimal", "quasi"):
+        if any(p.fixed for p in network.points):
+            raise InvalidPrecisionError(
+                "自由网/拟稳基准不能同时使用固定点；请移除 fixed / fixed_h，或改用 datum='fixed'/'weighted'"
+            )
+        if mode == "minimal" and any(p.sigma_H is not None for p in network.points):
+            raise InvalidPrecisionError(
+                "自由网最小约束不能同时使用加权高程；请移除 sigma_H 或改用加权 / 拟稳基准"
+            )
+        unknown = list(network.points)
+    else:
+        unknown = [p for p in network.points if not p.fixed]
     unknown_names = [p.name for p in unknown]
     index = {name: i for i, name in enumerate(unknown_names)}
     u = len(unknown_names)
     current_x = np.asarray([p.H for p in unknown], dtype=float)
+    inner: Optional[np.ndarray] = None
+    if mode == "minimal":
+        inner = np.ones((u, 1))
+    elif mode == "quasi":
+        stable = _leveling_stable_names(datum)
+        if not stable:
+            raise InvalidPrecisionError("拟稳基准须指定稳定点，如 datum='quasi:A,B'")
+        missing = [n for n in stable if n not in index]
+        if missing:
+            raise InvalidPrecisionError("拟稳稳定点不在网中：" + ", ".join(missing))
+        inner = np.zeros((u, 1))
+        for n in stable:
+            inner[index[n], 0] = 1.0
 
     rows: List[np.ndarray] = []
     mis_parts: List[np.ndarray] = []
@@ -1134,6 +1206,7 @@ def _leveling_system(
         n_constraints=len(constraints),
         kind="leveling",
         current_points=network,
+        inner=inner,
     )
 
 
@@ -1172,18 +1245,15 @@ def _solve_step(system: _System, gamma_full: np.ndarray) -> _Step:
         rhs = A.T @ (P_eff @ system.misclosure)
         N = 0.5 * (N + N.T)
         try:
-            Cx = np.linalg.inv(N)
+            Cx, dx, rank = _solve_normal(N, rhs, system.inner)
         except np.linalg.LinAlgError as exc:
             raise RankDeficientError(
                 "稳健/实测平差法方程奇异，观测不足以确定全部参数；"
                 "请检查基准、网形或剔除的观测"
             ) from exc
-        Cx = 0.5 * (Cx + Cx.T)
-        dx = Cx @ rhs
         residuals = system.misclosure - A @ dx
         Qv = Ql - A @ Cx @ A.T
         Qv = 0.5 * (Qv + Qv.T)
-        rank = u
 
     redundancy = int(m - rank)
     Ql_inv = P

@@ -28,9 +28,29 @@ ctrlnet adjust --project proj.sqlite --measured --format md --out r.md      # Ma
 ctrlnet adjust --project proj.sqlite --measured --test tau --alpha 0.01 --robust igg3
 ctrlnet adjust --project proj.sqlite --measured --robust igg3 --robust-k0 1.5 --robust-k1 3.0   # thresholds (user-set values allowed)
 ctrlnet network data/reference/ghilani_section_17_8_gps.json --robust huber --robust-c 1.345 --format md
+ctrlnet network data/reference/ghilani_example_12_1.json --leveling-datum free --format md
+ctrlnet adjust --project proj.sqlite --measured --leveling-datum quasi --quasi-stable A
 ```
 
 Web: dashboard panel **实测平差 · 粗差探测**, API `GET /api/adjust/measured?scenario=&test=w|tau&robust=none|huber|igg3&robust_k0=&robust_k1=&robust_c=&robust_scale=prior|mad&alpha=&format=json|md`.
+
+
+## Levelling datums (fixed, weighted, free, quasi-stable)
+
+Separate-network levelling (`adjust_leveling_measured`, `--model separate`) accepts:
+
+* **auto** (default): weighted if any point has `sigma_H` / `sigma_h_mm`, otherwise fixed if any `fixed` / `fixed_h` is set. It never silently becomes a free net.
+* **fixed**: hard-fixed heights; at least one fixed point with a known H.
+* **weighted**: weighted-height pseudo-observations (σ_H). May be combined with hard-fixed points.
+* **free** / **minimal**: inner constraint ΣδH = 0 (bordered normals `[N G; Gᵀ 0]`, G = 1, not a tiny-σ height observation, so the degrees of freedom stay m − (u−1)). Cannot be mixed with hard-fixed or weighted points. Relative heights match the same net held fixed at one point.
+* **quasi** / **quasi:A,B** (`--quasi-stable A,B`): inner constraint on a named subset (拟稳). One-point quasi-stable on A with the book's H0(A) = 437.596 m reproduces Ghilani & Wolf Example 12.1.
+
+CLI: `--leveling-datum auto|fixed|weighted|free|quasi` and `--quasi-stable A,B`.
+Web: 实测面板「水准基准」「拟稳点」. API: `leveling_datum`, `quasi_stable`.
+Robust IRLS (IGG-III / Huber) keeps the inner constraint and the weighted-height rows at unit weight (they are not reweighted).
+
+Validation: `tests/test_leveling_datums.py` — Ghilani 12.1 fixed and quasi-stable A agree with the book to 0.05 mm; free-net relative heights match the fixed-A solution, `Cx 1 = 0` and Σ(H−H0) = 0; a three-point weighted net matches independently assembled normal equations.
+
 
 ## Validation against a published example
 

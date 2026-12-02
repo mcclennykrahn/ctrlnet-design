@@ -99,7 +99,8 @@ Points CSV (comma, semicolon or tab; `#` comments):
 | `fixed` (control, known, 固定, 已知) | 1/0, true/false, yes/no, 是/否; blank = free |
 | `sigma_E_mm`, `sigma_N_mm` (or `sigma_E`, `sigma_N` in `--unit`) | weighted-datum prior on a free point |
 
-| `fixed_h` (高程固定) | levelling datum: fixed height (at least one needed). `sigma_h_mm` (weighted height) is stored but project levelling refuses it for now, with a clear message |
+| `fixed_h` (高程固定) | levelling datum: a hard-fixed height. At least one is required for `datum=fixed` (the default when no `sigma_h_mm` is present) |
+| `sigma_h_mm` (加权高程) | prior σ of a weighted height (metres if you use `sigma_h` / `sigma_H`). Auto datum becomes weighted when any such column is present; fixed points stay fixed. Explicit `--leveling-datum free` (inner constraint ΣδH = 0) or `quasi` (named stable points) is also supported |
 | `ecef_x`, `ecef_y`, `ecef_z` (X, Y, Z) | ECEF metres (GNSS points; never scaled by `--unit`) |
 | `lat`, `lon`, `h_ell` | geodetic degrees / ellipsoidal height (alternative to ECEF) |
 | `fixed_3d` | 3-D GNSS datum: fixed ECEF |
@@ -181,6 +182,11 @@ project (Example 16.2 planar + Example 12.1 levelling relabelled onto Q/R/S/T) r
   * 表 2 相邻点间平均距离（应不大于）：2009 为 B 50、C 20、D 5、E 3 km（数字转引自公开教学材料对 2009 表 2 的转录，未打开国家标准官方 PDF 原页，允许自定义）；2024 为 B 50、C 15、D 5、E 2 km（公开全文转载；该版修订了 C、E 级平均距离）。`--edition 2009|2024`，默认 2024。`--mean-length-km` 可覆盖。
   * 点位均匀性：相邻点间距离最长不宜超过**该网实际平均点间距**的 2 倍（2009 §6.1.4、2024 §6.2.1）。2024 §6.2.1 另规定最短不宜小于平均点间距的 2/3；2009 没有这条，2009 模式不做该项判定。「不宜」记为提醒，不计入闭合差超限项。
   * 命令行：`--gnss-grade B|C|D|E`、`--edition`、`--max-async-n`、`--mean-length-km`；API 与报告参数同名（`gnss_grade`、`edition`、`max_async_n`、`mean_length_km`）。
+* **GNSS 布网条文**（独立基线数、多余度、观测时段数；结果在 `layout`，记为提醒，不计入闭合差超限项）：
+  * 独立基线：同一时段 m 台接收机有 m−1 条独立基线（GB/T 18314 §3.10–3.12，多基线解）。软件用每个时段的最短生成树统计，与同步/异步环的划分一致。没有 `session`（也未按时间推断）时，每条基线都按独立计。
+  * 必要基线 J必 = n−1、多余基线 J多 = J独 − (n−1)、比值 J独/J必 是教材恒等式，不是 GB/T 18314 的表。GB 50026-2007 §3.2.4（4）规定独立基线总数不宜少于必要基线的 1.5 倍；默认按 1.5 检核，`--min-indep-ratio 0` 关闭，也可自定义。
+  * 「每点至少三条独立基线」不是 GB/T 18314 条文，而是教学可靠性原则（如长安大学《GPS 原理及应用》第 5 章）。默认只列出各点的独立基线数和时段数；只有设置 `--min-indep-per-point`（网页「每点独立基线」）才按「不宜」提醒。度为 0 或 1 的点另作教材注记，不是规范条款。
+  * 观测时段数与时段长度：2009 表 5 数字 B/C/D/E 为 3 / 2 / 1.6 / 1.6 个时段、时长 23 h / 4 h / 60 min / 40 min，转引自公开 OCR/教学转录，未打开国家标准官方 PDF 原页，允许 `--min-sessions`、`--min-session-hours` 覆盖。注 3：1.6 表示每站至少 1 个时段，且不少于 60% 的点二次设站（`reoccupy_frac` 默认 0.60）。A 级不在 2009 表 5。2024 表 5 未打开官方原页，`edition=2024` 时不套用 2009 数字，只列统计，除非自行填写下限。
 * **水准山区限差**（GB/T 12898-2009 表 9）：附合路线和环线闭合差三等 ±15√L、四等 ±25√L mm（山区 = 高程超过 1000 m 或路线最大高差超过 400 m）。往返测不符值、二等（GB/T 12897 没有山区一栏）、自定义系数 k 不变。`--terrain mountain`、`/api/closures?terrain=mountain`、网页的「地形」下拉框。测段带 `n_stations` 时，环 / 路线整条都有测站数就按测站数判定：±(k/√s)·√n，s 默认每千米 16 站（GB 50026 条文说明 4.2.1），即三等 3.75√n、四等 6.25√n；有测站数的 L 与 n 在 s = 16 时给出同一个限差（15√L ↔ 3.75√n）。`--stations-per-km` 可改 s。工程测量规范里常用的 4√n、6√n 是这两个数取整后的值，原文表格在本地取不到文字，没有采用，限差用上面未取整的数。
 * **环的选取**：独立环取观测图的最短独立环组（Horton 候选环加 GF(2) 消元，按边长加权），环数 = 边数 − 点数 + 连通分量数。附合路线在每个连通部分里，从第一个已知点出发，取到其它每个已知点的最短路线，共 K − 1 条。同一对点的重复观测单独比较，进图时只保留一条。
 * **用法**：
@@ -190,6 +196,7 @@ project (Example 16.2 planar + Example 12.1 levelling relabelled onto Q/R/S/T) r
   * 同步环 / 异步环与山区限差的开关同样在报告里生效：`python -m ctrlnet.report … --gnss-rule gb50026 --terrain mountain`，`/api/report?…&gnss_rule=&terrain=`；网页报告下载链接沿用闭合差面板里的选择，非默认值写入 §13 复现命令。
   * 报告：Markdown / HTML / PDF 报告 §12 的最后一节「12.n 闭合差检核（平差前）」，内容与上面的表相同；只在方案含水准或三维 GNSS 观测时出现。`python -m ctrlnet.report … --closure-grade 2 --gnss-a 5 --gnss-b 1`；`/api/report?…&closure_grade=&gnss_a=&gnss_b=`；网页的报告下载链接沿用闭合差面板里的等级和 a、b。非默认值会写入 §13 的复现命令。闭合差无法计算时，该节写明原因，报告其余部分照常生成。
 * **验证**（`tests/test_closures_sessions.py`，手算闭合形式）：σ = 5 mm（a = 5，b = 0），同步三边环限差 1.7321 / 3.0000 mm；异步 6 边环 3√6σ = 36.742 mm、3√18σ = 63.640 mm（GB 50026 的 2√6σ = 24.495 mm）。四台接收机时段 AB 的 dX 加 1.5 mm：含 AB 的两个三角形 W_X = 1.5 mm，合格；加 2.0 mm：这两个超限，W_S = 2.0 mm 低于 3.0 mm，说明分量限差先超限。10 条基线 6 点的网：同步环 5 个（K4 时段 4 个、三点时段 1 个）、异步环 1 个，冗余基线 AC、AD、BD、DF；同一批数据去掉 session 后是 5 个异步环。山区：L = 4 km、W = +28 mm 的环，三等平原限差 24 mm 超限，山区 15√4 = 30 mm 合格；每段 20 站时限差 3.75√80 = 33.541 mm，接受 W = 32 mm，而 ±15√L = 30 mm 会判超限。
+* **验证**（`tests/test_closures_layout.py`）：无时段时 5 条基线、4 点，J独=5、J必=3、J多=2。三时段×三接收机、4 点：J独=6、J必=3、J多=3，D 级 2009 表 5 的 1.6 + 60% 二次设站合格；把每点下限设为 3 时，只有 2 条独立基线的点记提醒。树状网比值 1.0 < 1.5，按 GB 50026 记提醒且 `n_failed` 仍为 0。五站点中只有两点二次设站时，2009 的 D 级不合格，2024 不套用表 5，除非自定义 `min_sessions`。
 * **验证**（`tests/test_closures_shape.py`）：7 边异步环在 B/C 级超限（上限 6）、在 D/E 级合格（8 / 10）；6 边在 B 级合格（应不大于，含等于）。7 边附合路线在 2009 的 B 级超限，在 2024 只列出边数不判定；自定义上限 5 则两种版本都超限。C 级平均边长 17 km：2009 上限 20 km 合格，2024 上限 15 km 超限。边长 3、2、1 km 的网，2024 最短边短于平均的 2/3，记提醒；2009 不做该项。10、1、1 km 三边的网最长 10 km 超过平均 4 km 的 2 倍。三条时间重叠的基线自动分成时段 T1，形成 1 个同步环；关闭推断后仍是 1 个异步环。
 * **验证**（`tests/test_closures.py`）：
   * Ghilani 例 12.1 的三个环 W = −12 / −6 / +10 mm，与按书中 dh 手算一致。
