@@ -1311,16 +1311,19 @@ def _export_hybrid(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: s
         base = {"id": o["id"], "kind": o["kind"], "label": o["label"], "status": o["status"], "ends": ends}
         if o["kind"] == "gnss3d":
             for c, axis in enumerate("XYZ"):
-                rows.append(dict(base, id=f"{o['id']}.{axis}", unit="mm",
+                rows.append(dict(base, id=f"{o['id']}.{axis}", unit="mm", mdb_unit="mm",
+                                 mdb=(o.get("mdb_components") or [None] * 3)[c],
                                  residual=(o.get("residual_mm") or [None] * 3)[c],
                                  statistic=(o.get("statistic") or [o.get("statistic_at_removal")] * 3)[c],
                                  redundancy=(o.get("redundancy") or [None] * 3)[c], line=(c == 0)))
         else:
-            rows.append(dict(base, unit=o.get("residual_unit"), residual=o.get("residual"),
+            rows.append(dict(base, unit=o.get("residual_unit"), mdb=o.get("mdb"), mdb_unit=o.get("mdb_unit"),
+                             residual=o.get("residual"),
                              statistic=o.get("statistic", o.get("statistic_at_removal")),
                              redundancy=o.get("redundancy"), line=True))
     if fmt == "obs-csv":
-        cols = ["id", "kind", "label", "residual", "unit", "statistic", "redundancy", "status"]
+        # ``unit`` is the unit of ``residual`` and ``mdb`` (mm for lengths/heights/GNSS components, arcsec for angles)
+        cols = ["id", "kind", "label", "residual", "unit", "statistic", "redundancy", "mdb", "mdb_unit", "status"]
         return _csv([cols] + [[r.get(c) for c in cols] for r in rows]), "text/csv; charset=utf-8", "csv"
 
     def geom(r: Mapping[str, Any]) -> List[Tuple[float, float]]:

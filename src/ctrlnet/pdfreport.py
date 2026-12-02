@@ -90,7 +90,8 @@ def cover_rows(data: Mapping[str, Any]) -> List[Tuple[str, str]]:
             ("方案", f"{scenario.get('name')}（{scenario.get('id')}，v{scenario.get('version')}）"),
             ("坐标系", str(project.get("crs") or "未指定")),
             ("网型", str(summary.get("network_kind") or "planar")),
-            ("点 / 观测", f"{summary.get('n_points', '—')} / {summary.get('n_observations', '—')}"),
+            ("点 / 观测", f"{summary.get('n_points') or len(data.get('point_rows') or []) or '—'} / "
+                        f"{len(data.get('observation_rows') or []) or summary.get('n_observations', '—')}"),
             ("输入快照", str((data.get("snapshot") or {}).get("input_hash") or "—")),
             ("软件", f"ctrlnet {__version__}"),
             ("生成时间", str(data.get("generated_at") or ""))]

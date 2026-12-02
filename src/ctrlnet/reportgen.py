@@ -177,7 +177,7 @@ def _observation_text(row: Mapping[str, Any]) -> str:
         return f"{row.get('station')} → {row.get('target')}"
     if kind == "azimuth":
         return f"α {row.get('from', row.get('frm'))} → {row.get('to')}"
-    if kind == "gnss":
+    if kind in ("gnss", "gnss3d", "leveling"):
         return f"{row.get('from', row.get('frm'))} – {row.get('to')}"
     return str(row.get("id") or kind)
 
@@ -193,10 +193,26 @@ def _observation_prior(row: Mapping[str, Any]) -> str:
         return f"σ={_fmt(sigma, 4 if small else 2)}″"
     if kind == "gnss":
         return f"σE={_fmt(row.get('sigma_E'), 3)} m, σN={_fmt(row.get('sigma_N'), 3)} m"
+    if kind == "gnss3d":
+        cov = row.get("cov")
+        try:  # upper-triangular 3×3 covariance of (ΔX, ΔY, ΔZ), m²
+            sig = [math.sqrt(float(cov[i])) * 1000.0 for i in (0, 3, 5)]
+            return f"σX/σY/σZ = {_fmt(sig[0], 2)} / {_fmt(sig[1], 2)} / {_fmt(sig[2], 2)} mm"
+        except (TypeError, ValueError, IndexError):
+            return "—"
+    if kind == "leveling":
+        if row.get("sigma_per_km_mm") is not None:
+            length = row.get("length_km")
+            return (f"σ={_fmt(row.get('sigma_per_km_mm'), 2)} mm/√km"
+                    + (f"（L={_fmt(length, 2)} km）" if length is not None else ""))
+        if row.get("sigma_mm") is not None:
+            return f"σ={_fmt(row.get('sigma_mm'), 2)} mm"
     return "—"
 
 
 def _observation_value(row: Mapping[str, Any]) -> str:
+    if all(row.get(k) is not None for k in ("dX", "dY", "dZ")):
+        return f"ΔX {_fmt(row['dX'], 4)}；ΔY {_fmt(row['dY'], 4)}；ΔZ {_fmt(row['dZ'], 4)} m"
     if row.get("value_m") is not None:
         return f"{_fmt(row.get('value_m'), 4)} m"
     if row.get("value_deg") is not None:
@@ -441,7 +457,7 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                                        reliability_power=reliability_power,
                                        joint_snooping=joint_snooping, repeats=repeats), ""
     except MeasuredDataError as exc:
-        if mode == "on" or joint_snooping or repeats:  # an explicitly requested option must not vanish into the "no values" note
+        if mode == "on" or joint_snooping or repeats or (model == "hybrid" and test != "w"):  # an explicitly requested option must not vanish into the "no values" note
             raise
         first = str(exc).splitlines()
         detail = first[1] if len(first) > 1 else first[0]
@@ -587,7 +603,10 @@ def _build_suggestions(
             suggestions.append(
                 f"与父方案相比，{row.get('candidate')}：{row.get('text')}。"
             )
-    if not suggestions:
+    if not suggestions and not summary.get("n_points") and summary.get("min_r") is None:
+        suggestions.append("本方案没有可单独求解的平面设计，设计态指标不足以给出平面网形建议；"
+                           "水准 / GNSS / 联合设计的薄弱点请看 §5 各分量与 §12 实测结果。")
+    elif not suggestions:
         suggestions.append("当前方案精度与可靠性指标均较均衡，未发现需要强制调整的薄弱环节。")
     suggestions.append(
         "以上为设计态先验建议；施工前应结合控制点稳定性、仪器检校与现场通视条件复核。"
@@ -804,6 +823,14 @@ def _collect(
             ]
         )
 
+    if not point_rows:  # no planar design (levelling / GNSS-only or hybrid design): list the scenario's points as given
+        for p in selected_points:
+            meta = p.get("metadata") or {}
+            role = ("固定" if p.get("fixed") else "三维固定" if meta.get("fixed_3d") else
+                    "高程固定" if meta.get("fixed_h") else "待定")
+            point_rows.append([p.get("name"), role, _fmt(p.get("E"), 3), _fmt(p.get("N"), 3),
+                               _fmt(p.get("elevation_m"), 2), "—", "—", "—", "—", "—", "—"])
+
     # 边表。
     edge_rows = []
     for row in selected.get("edges") or []:
@@ -856,8 +883,8 @@ def _collect(
                 item.get("name"),
                 f"v{item.get('version')}",
                 item.get("parent_id") or "—",
-                summary.get("n_observations", "—"),
-                _fmt(summary.get("max_mp_mm"), 3),
+                summary.get("n_observations", "—") if summary.get("n_points") else item.get("n_observations", "—"),
+                _fmt(summary.get("max_mp_mm") if summary.get("n_points") else None, 3),
                 _fmt(summary.get("min_r"), 4),
                 _fmt(summary.get("max_mdb_arcsec"), 2),
                 _ratio_text(summary.get("worst_relative")),
@@ -963,6 +990,11 @@ def _collect(
         "snapshot": snap,
         "title": title_text,
         "generated_at": now,
+        # options that change the report content but are not visible in the measured result (for §13)
+        "repro_options": {"title": title, "measured_model": measured_model, "measured_zeta": measured_zeta,
+                          "measured": measured, "measured_test": measured_test,
+                          "leveling_datum": leveling_datum,
+                          "quasi_stable": [str(x) for x in quasi_stable or []]},
     }
 
 
@@ -983,7 +1015,7 @@ def _reduction_rows(project_path: Any, scenario_id: str) -> List[List[Any]]:
             line = f"{o.get('from')}→{o.get('to')}"
             raw, new = rec.get("raw_value_m"), o.get("value_m")
             source = {"slope_zenith": "斜距+天顶距", "slope_heights": "斜距+高程", "horizontal": "平距"}.get(
-                str(rec.get("input")), str(rec.get("input")))
+                str(rec.get("input")), str(rec.get("input") or "—"))
             detail = (f"{source}；"
                       f"Δh {_fmt(rec.get('dh_m'), 3)} m；R {_fmt(rec.get('radius_m'), 0)} m；"
                       f"椭球/水准面弧长 {_fmt(rec.get('arc_m'), 4)} m；K {_fmt(rec.get('line_scale'), 9)}")
@@ -1001,7 +1033,8 @@ def _reduction_rows(project_path: Any, scenario_id: str) -> List[List[Any]]:
             unit = " rad" if key == "value_rad" else "°"
             rows.append([o.get("id"), KIND_LABELS.get(kind, kind), line, _fmt(raw, 8) + unit, _fmt(new, 8) + unit,
                          _fmt(rec.get("correction_arcsec"), 3) + "″", "t−T 弧弦改正" + ("（含 −γ）" if kind == "azimuth" else "")])
-        rows[-1].append(f"{rec.get('crs')} / {'椭球面' if rec.get('surface') == 'ellipsoid' else '大地水准面'}")
+        surface = {"ellipsoid": "椭球面", "sealevel": "大地水准面（海平面）"}.get(str(rec.get("surface")), "—")
+        rows[-1].append(f"{rec.get('crs') or '—'} / {surface}")
     return rows
 
 
@@ -1040,12 +1073,27 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         f"- 工程名称：{project.get('name')}；CRS：{project.get('crs') or '未指定'}；"
         f"方案版本：v{scenario.get('version')}；父方案：{scenario.get('parent_id') or '无'}。"
     )
-    lines.append(
-        f"- 方案点数 {summary.get('n_points', 0)}（固定 {summary.get('n_fixed', 0)}），"
-        f"观测数 {summary.get('n_observations', 0)}，参数数 {summary.get('n_params', 0)}，"
-        f"秩 {summary.get('rank', 0)}，冗余数 {summary.get('redundancy', 0)}，"
-        f"条件数 {_fmt(summary.get('condition_number'), 3)}。"
-    )
+    n_obs_rows = len(data["observation_rows"])
+    kinds: Dict[str, int] = {}
+    for row in data["observation_rows"]:
+        kinds[str(row[1])] = kinds.get(str(row[1]), 0) + 1
+    kinds_text = "、".join(f"{k} {v}" for k, v in kinds.items())
+    if summary.get("n_points"):
+        lines.append(
+            f"- 方案点数 {summary.get('n_points', 0)}（固定 {summary.get('n_fixed', 0)}），"
+            f"观测数 {summary.get('n_observations', 0)}，参数数 {summary.get('n_params', 0)}，"
+            f"秩 {summary.get('rank', 0)}，冗余数 {summary.get('redundancy', 0)}，"
+            f"条件数 {_fmt(summary.get('condition_number'), 3)}。"
+        )
+        if n_obs_rows != summary.get("n_observations"):
+            lines.append(f"- 方案共 {n_obs_rows} 条观测（{kinds_text}）；上行为其中平面部分的设计统计。")
+    else:  # no planar design solution: count from the scenario itself
+        n_fixed = sum(1 for r in data["point_rows"] if "固定" in str(r[1]))
+        lines.append(
+            f"- 方案点数 {len(data['point_rows'])}（含固定/约束 {n_fixed}），"
+            f"观测数 {n_obs_rows}" + (f"（{kinds_text}）" if kinds_text else "") +
+            "；无平面设计解，参数数/秩/冗余数见 §5 各分量与联合设计。"
+        )
     if terrain:
         dem = terrain.get("dem") or {}
         analysis = terrain.get("analysis") or {}
@@ -1105,23 +1153,29 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     lines.append("")
     lines.append("### 2.1 控制点")
     lines.append("")
-    lines.append(
-        _md_table(
-            ["点", "角色", "E/m", "N/m", "高程/m", "σE/mm", "σN/mm", "mp/mm", "a/mm", "b/mm", "方位/°"],
-            data["point_rows"],
-            ["---", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
+    if data["point_rows"]:
+        lines.append(
+            _md_table(
+                ["点", "角色", "E/m", "N/m", "高程/m", "σE/mm", "σN/mm", "mp/mm", "a/mm", "b/mm", "方位/°"],
+                data["point_rows"],
+                ["---", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
+            )
         )
-    )
+    else:
+        lines.append("方案没有点。")
     lines.append("")
     lines.append("### 2.2 观测清单")
     lines.append("")
-    lines.append(
-        _md_table(
-            ["#", "类型", "观测", "先验精度", "观测值", "r_i"],
-            data["observation_rows"],
-            ["---:", "---", "---", "---", "---:", "---:"],
+    if data["observation_rows"]:
+        lines.append(
+            _md_table(
+                ["#", "类型", "观测", "先验精度", "观测值", "r_i"],
+                data["observation_rows"],
+                ["---:", "---", "---", "---", "---:", "---:"],
+            )
         )
-    )
+    else:
+        lines.append("方案没有启用的观测。")
     lines.append("")
     if data.get("reduction_rows"):
         lines.append("### 2.3 观测归算至投影面")
@@ -1140,6 +1194,13 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         "- 距离：`σ_s = sqrt(a² + (b·10⁻⁶·s)²)`，单位 m；默认 a=2 mm、b=2 ppm。"
     )
     lines.append("- 角度/方向：按角秒输入，内部转为弧度；默认 1.0″。")
+    kinds_present = {str(r[1]) for r in data["observation_rows"]}
+    if "水准高差" in kinds_present:
+        lines.append("- 水准高差：`σ = c·√L`（c 为每千米中误差 mm/√km，L 为路线长 km），或直接给定 σ（mm）；"
+                     "观测清单列出每条观测实际采用的先验。")
+    if "GNSS 三维基线" in kinds_present:
+        lines.append("- GNSS 三维基线：以基线向量 (ΔX, ΔY, ΔZ) 的 3×3 协方差为先验（可含站间/基线间相关，"
+                     "见 §12 的相关性说明）；观测清单列出 σX/σY/σZ。")
     lines.append(
         "- 随机模型：对角权阵，设计态 `σ0=1`；`Cx=(AᵀQl⁻¹A)⁺`，"
         "固定点协方差为 0。"
@@ -1154,35 +1215,42 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     datum = selected.get("datum") or {}
     lines.append("## 4. 基准")
     lines.append("")
-    lines.append(f"- 基准类型：{datum.get('kind')}（{datum.get('summary')}）。")
-    lines.append(
-        "- 固定点：" + ("、".join(datum.get("fixed_points") or []) or "无（自由网/加权基准）") + "。"
-    )
-    lines.append(
-        f"- 参数顺序：{'、'.join(selected.get('network', {}).get('parameter_order') or []) or '—'}。"
-    )
+    if datum.get("kind") in (None, "none") and not summary.get("n_points"):
+        lines.append("- 平面设计基准：无（本方案没有可单独求解的平面设计）；联合/分网平差的基准见 §5 与 §12。")
+    else:
+        lines.append(f"- 基准类型：{datum.get('kind')}（{datum.get('summary')}）。")
+    if summary.get("n_points"):
+        lines.append(
+            "- 固定点：" + ("、".join(datum.get("fixed_points") or []) or "无（自由网/加权基准）") + "。"
+        )
+        lines.append(
+            f"- 参数顺序：{'、'.join(selected.get('network', {}).get('parameter_order') or []) or '—'}。"
+        )
     lines.append("")
 
     # 5. 点位精度
     lines.append("## 5. 点位精度与误差椭圆")
     lines.append("")
-    lines.append(
-        _md_table(
-            ["点", "角色", "E/m", "N/m", "高程/m", "σE/mm", "σN/mm", "mp/mm", "a/mm", "b/mm", "方位/°"],
-            data["point_rows"],
-            ["---", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
+    if summary.get("n_points"):
+        lines.append(
+            _md_table(
+                ["点", "角色", "E/m", "N/m", "高程/m", "σE/mm", "σN/mm", "mp/mm", "a/mm", "b/mm", "方位/°"],
+                data["point_rows"],
+                ["---", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
+            )
         )
-    )
-    lines.append("")
-    lines.append(
-        f"最弱点：{'、'.join(summary.get('weakest_points') or []) or '—'}；"
-        f"最大点位中误差 {_fmt(summary.get('max_mp_mm'), 3)} mm。"
-    )
-    lines.append("")
+        lines.append("")
+        lines.append(
+            f"最弱点：{'、'.join(summary.get('weakest_points') or []) or '—'}；"
+            f"最大点位中误差 {_fmt(summary.get('max_mp_mm'), 3)} mm。"
+        )
+        lines.append("")
+    else:
+        lines += ["本方案没有可单独求解的平面设计，点位精度见下面的分量设计 / 联合设计精度（点的坐标与角色见 §2.1）。", ""]
     planar_error = (summary.get("component_errors") or {}).get("planar")
     if planar_error:
-        lines += [f"平面部分无法单独计算设计精度：{planar_error}（平面观测仅通过 GNSS 定向时请用联合平差 "
-                  "`--model hybrid`）。", ""]
+        lines += [f"平面部分无法单独计算设计精度：{planar_error}"
+                  + ("。" if data.get("hybrid_design") else "（平面观测仅通过 GNSS 定向时请用联合平差 `--model hybrid`）。"), ""]
     lines.extend(_component_design_lines(selected.get("components") or {}))
     if data.get("hybrid_design") or data.get("hybrid_design_note"):
         from .hybrid import hybrid_design_markdown
@@ -1209,18 +1277,21 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     # 6. 边相对精度
     lines.append("## 6. 边相对精度")
     lines.append("")
-    lines.append(
-        _md_table(
-            ["边", "边长/m", "σs/mm", "相对精度"],
-            data["edge_rows"],
-            ["---", "---:", "---:", "---:"],
+    if data["edge_rows"]:
+        lines.append(
+            _md_table(
+                ["边", "边长/m", "σs/mm", "相对精度"],
+                data["edge_rows"],
+                ["---", "---:", "---:", "---:"],
+            )
         )
-    )
-    lines.append("")
-    lines.append(
-        f"最弱边：{'、'.join(summary.get('weakest_edges') or []) or '—'}；"
-        f"最弱相对精度 {_ratio_text(summary.get('worst_relative'))}。"
-    )
+        lines.append("")
+        lines.append(
+            f"最弱边：{'、'.join(summary.get('weakest_edges') or []) or '—'}；"
+            f"最弱相对精度 {_ratio_text(summary.get('worst_relative'))}。"
+        )
+    else:
+        lines.append("本方案没有可单独求解的平面设计，无边相对精度；联合设计的相对精度见 §5 的联合设计精度（如有）与 §12 的误差椭圆与相对精度（如已做实测平差）。")
     lines.append("")
 
     # 7. 可靠性
@@ -1233,26 +1304,36 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         d0 = math.sqrt(float(lam)) if lam is not None else None
     except (TypeError, ValueError):
         d0 = None
-    lines.append(
-        f"- λ0={_fmt(lam, 6)}，δ0={_fmt(d0, 3)}，α={_fmt(rel.get('alpha'), 3)}，"
-        f"power={_fmt(rel.get('power'), 2)}；Σr_i={_fmt(rel.get('trace_r'), 6)}，"
-        f"期望冗余数={rel.get('expected_redundancy', '—')}。"
-        " 设计默认 α=0.05、功效 0.80（λ0=7.849）。Baarda 1968 数据探测常用 α0=0.001、功效 0.80"
-        "（圆整值 δ0=4.13，λ0=17.075）；实测平差的可靠性采用后者。"
-    )
-    lines.append(
-        f"- min r_i={_fmt(rel.get('min_r'), 4)}；max MDB={_fmt(rel.get('max_mdb_arcsec'), 3)}″；"
-        f"外部可靠性最大分量={_fmt(rel.get('max_external_mm'), 3)} mm。"
-    )
-    lines.append("")
-    lines.append(
-        _md_table(
-            ["观测", "类型", "r_i", "MDB", "外部最大影响/mm", "影响点"],
-            data["reliability_rows"],
-            ["---", "---", "---:", "---:", "---:", "---"],
+    if not data["reliability_rows"]:
+        lines.append("方案没有观测，无可靠性指标。" if not data["observation_rows"] else
+                     "本方案没有可单独求解的平面设计，无平面可靠性；水准 / GNSS 观测的 r_i 见 §2.2，"
+                     "联合设计的可靠性见 §5 联合设计精度，实测的可靠性（MDB、外部可靠性）见 §12。")
+        lines.append("")
+    else:
+        if lam is not None:
+            lines.append(
+                f"- λ0={_fmt(lam, 6)}，δ0={_fmt(d0, 3)}，α={_fmt(rel.get('alpha'), 3)}，"
+                f"power={_fmt(rel.get('power'), 2)}；Σr_i={_fmt(rel.get('trace_r'), 6)}，"
+                f"期望冗余数={rel.get('expected_redundancy', '—')}。"
+                " 设计默认 α=0.05、功效 0.80（λ0=7.849）。Baarda 1968 数据探测常用 α0=0.001、功效 0.80"
+                "（圆整值 δ0=4.13，λ0=17.075）；实测平差的可靠性采用后者。"
+            )
+            lines.append(
+                f"- min r_i={_fmt(rel.get('min_r'), 4)}；max MDB={_fmt(rel.get('max_mdb_arcsec'), 3)}″；"
+                f"外部可靠性最大分量={_fmt(rel.get('max_external_mm'), 3)} mm。"
+            )
+        else:
+            lines.append("- 本方案没有可单独求解的平面设计，下表为水准 / GNSS 分量观测的设计态可靠性"
+                         "（设计默认 α=0.05、功效 0.80；MDB 的单位见各行）。")
+        lines.append("")
+        lines.append(
+            _md_table(
+                ["观测", "类型", "r_i", "MDB", "外部最大影响/mm", "影响点"],
+                data["reliability_rows"],
+                ["---", "---", "---:", "---:", "---:", "---"],
+            )
         )
-    )
-    lines.append("")
+        lines.append("")
 
     # 8. 方案对比
     lines.append("## 8. 方案对比")
@@ -1325,14 +1406,16 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     lines.extend(_measured_markdown(data))
 
     # 13. 复现
+    while lines and lines[-1] != "":
+        lines.append("")
     lines.append("## 13. 复现与数据版本")
     lines.append("")
     lines.append("```bash")
     lines.append(
         f".venv/bin/python -m ctrlnet.report --project {data['project_path']} "
         f"--scenario {data['scenario_id']} --out outputs/report"
-        + (f" --measured-model hybrid --measured-zeta {data['measured'].get('zeta_model')}"
-           if (data.get("measured") or {}).get("network_type") == "hybrid" else "")
+        + _repro_basic_args(data)
+        + _repro_hybrid_args(data)
         + _reliability_arg(data.get("measured"))
         + _vce_arg(data.get("measured"))
         + _tolerance_arg(data.get("measured"))
@@ -1348,9 +1431,23 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     lines.append(
         f"- 引擎版本：ctrlnet {ENGINE_VERSION}；schema {data['snapshot'].get('schema_version')}。"
     )
-    lines.append("- 结果按 `input_hash` 缓存在 `data/sample/demo_project.sqlite` 的 `results` 表。")
+    lines.append(f"- 结果按 `input_hash` 缓存在工程文件 `{data['project_path']}` 的 `results` 表。")
     lines.append("")
-    return "\n".join(lines)
+    return "\n".join(_normalize_negative_zero(lines))
+
+
+_NEG_ZERO = re.compile(r"(?<![\d.\w])-(0\.0+)(?![\d.])")
+
+
+def _normalize_negative_zero(lines: Sequence[str]) -> List[str]:
+    """A value that rounds to zero is printed without a sign ("-0.00" → "0.00"); code blocks are left alone."""
+    out: List[str] = []
+    in_code = False
+    for line in lines:
+        if line.startswith("```"):
+            in_code = not in_code
+        out.append(line if in_code else _NEG_ZERO.sub(r"\1", line))
+    return out
 
 
 MEASURED_TABLE_LIMIT = 40
@@ -1382,6 +1479,32 @@ def _component_design_lines(components: Mapping[str, Any]) -> List[str]:
                   f"多余观测 {gps['dof']}；最大三维中误差 {_fmt(gps.get('max_sigma_3d_mm'), 3)} mm。", "",
                   _md_table(["点", "角色", "σX/σY/σZ (mm)", "σE/σN/σU (mm)"], rows, ["---", "---", "---:", "---:"]), ""]
     return lines
+
+
+def _repro_basic_args(data: Mapping[str, Any]) -> str:
+    """CLI options that change what the report contains but leave no trace in the result itself."""
+    import shlex
+    o = data.get("repro_options") or {}
+    out = ""
+    if o.get("title"):
+        out += f" --title {shlex.quote(str(o['title']))}"
+    if o.get("measured") in ("on", "off"):
+        out += f" --measured {o['measured']}"
+    if o.get("measured_test") not in (None, "w"):
+        out += f" --measured-test {o['measured_test']}"
+    if o.get("leveling_datum"):
+        out += f" --leveling-datum {shlex.quote(str(o['leveling_datum']))}"
+    if o.get("quasi_stable"):
+        out += f" --quasi-stable {shlex.quote(','.join(o['quasi_stable']))}"
+    return out
+
+
+def _repro_hybrid_args(data: Mapping[str, Any]) -> str:
+    o = data.get("repro_options") or {}
+    if o.get("measured_model") == "hybrid" or (data.get("measured") or {}).get("network_type") == "hybrid":
+        zeta = (data.get("measured") or {}).get("zeta_model") or o.get("measured_zeta") or "none"
+        return f" --measured-model hybrid --measured-zeta {zeta}"
+    return ""
 
 
 def _repro_confidence(data: Mapping[str, Any]) -> str:
@@ -2058,6 +2181,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="实测节处理往返 / 对向 / 重复观测：individual 逐条入平差、mean 取均值后入平差（默认不处理）；细节用 --measured-repeats-config")
     parser.add_argument("--measured-repeats-config", default=None, metavar="JSON|FILE",
                         help="repeats 设置（JSON 文本或文件）：families、correlation、tolerance、trig 等，见 docs/repeated_observations.md")
+    parser.add_argument("--leveling-datum", default=None, metavar="DATUM",
+                        help="水准网基准：auto（默认：有 sigma_H 则加权，否则固定）/ fixed / weighted / free / quasi（与 ctrlnet adjust 相同）")
+    parser.add_argument("--quasi-stable", default=None, metavar="NAMES",
+                        help="拟稳点名，逗号分隔（与 --leveling-datum quasi 一起使用）")
     parser.add_argument("--vce", choices=("none", "helmert", "forstner"), default="none",
                         help="联合平差的方差分量估计（需 --measured-model hybrid）")
     parser.add_argument("--vce-reference", choices=("distance", "angle", "leveling", "gnss3d"), default=None,
@@ -2125,6 +2252,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             measured_zeta=args.measured_zeta,
             measured_tolerance=args.measured_tolerance,
             closure_options=closure_options,
+            leveling_datum=args.leveling_datum,
+            quasi_stable=[x.strip() for x in (args.quasi_stable or "").split(",") if x.strip()] or None,
             pdf=args.pdf,
             vce=args.vce,
             vce_params={k: v for k, v in (("reference", args.vce_reference),

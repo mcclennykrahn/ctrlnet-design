@@ -16,7 +16,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Cm, Pt, RGBColor
+from docx.shared import Cm, Pt, RGBColor, Twips
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
@@ -451,30 +451,73 @@ def _split_row(line: str) -> List[str]:
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
+def _display_width(text: str) -> int:
+    return sum(2 if ord(ch) >= 0x2E80 else 1 for ch in text)
+
+
+def _column_aligns(sep_line: str, cols: int) -> List[str]:
+    cells = _split_row(sep_line)
+    out = ["right" if c.replace(" ", "").endswith(":") and not c.replace(" ", "").startswith(":") else "left" for c in cells]
+    return (out + ["left"] * cols)[:cols]
+
+
+def _column_widths(header: Sequence[str], body_rows: Sequence[Sequence[str]], cols: int, total: int) -> List[int]:
+    """Column widths (twips) sized to the content: short numeric columns never wrap, long text columns share the rest."""
+    char, pad = 92, 216  # one 8-pt ASCII character ≈ 92 twips; 0.19 cm cell margins on both sides
+    need = []
+    for j in range(cols):
+        cells = [header[j] if j < len(header) else ""] + [r[j] if j < len(r) else "" for r in body_rows]
+        need.append(min(max((_display_width(c) for c in cells), default=1), 40) * char + pad)
+    if sum(need) <= total:
+        extra = total - sum(need)
+        return [int(n + extra * n / sum(need)) for n in need]
+    return [int(n * total / sum(need)) for n in need]
+
+
 def _add_table(doc: Document, rows: Sequence[str]) -> None:
     if len(rows) < 2:
         return
     header = _split_row(rows[0])
-    body_rows = [_split_row(r) for r in rows[2:]] if _is_table_sep(rows[1]) else [_split_row(r) for r in rows[1:]]
+    has_sep = _is_table_sep(rows[1])
+    body_rows = [_split_row(r) for r in rows[2:]] if has_sep else [_split_row(r) for r in rows[1:]]
     cols = max(len(header), max((len(r) for r in body_rows), default=0))
+    aligns = _column_aligns(rows[1], cols) if has_sep else ["left"] * cols
     table = doc.add_table(rows=1 + len(body_rows), cols=cols)
     table.style = "Table Grid"
-    table.autofit = True
+    table.autofit = False
     for j in range(cols):
-        _set_cell(table.rows[0].cells[j], header[j] if j < len(header) else "", bold=True)
+        _set_cell(table.rows[0].cells[j], header[j] if j < len(header) else "", bold=True, align=aligns[j],
+                  size=7 if cols > 9 else 8)
     for i, row in enumerate(body_rows, start=1):
         for j in range(cols):
-            _set_cell(table.rows[i].cells[j], row[j] if j < len(row) else "")
+            _set_cell(table.rows[i].cells[j], row[j] if j < len(row) else "", align=aligns[j],
+                      size=7 if cols > 9 else 8)
     _shade_header_row(table)
     _set_table_width(table)
+    for k, row in enumerate(table.rows):  # a table split over pages repeats its header; rows do not split
+        trPr = row._tr.get_or_add_trPr()
+        if k == 0:
+            trPr.append(OxmlElement("w:tblHeader"))
+        trPr.append(OxmlElement("w:cantSplit"))
+    widths = _column_widths(header, body_rows, cols, int(17 * 567))
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    table._tbl.tblPr.append(layout)
+    for j, grid in enumerate(table._tbl.tblGrid.findall(qn("w:gridCol"))):
+        grid.set(qn("w:w"), str(widths[j]))
+    for row in table.rows:
+        for j, cell in enumerate(row.cells):
+            cell.width = Twips(widths[j])
 
 
-def _set_cell(cell, text: str, *, bold: bool = False) -> None:
+def _set_cell(cell, text: str, *, bold: bool = False, align: str = "left", size: int = 8) -> None:
     cell.text = ""
     p = cell.paragraphs[0]
     p.paragraph_format.space_after = Pt(0)
     p.paragraph_format.space_before = Pt(0)
-    _add_inline(p, text, size=Pt(8), force_bold=bold)
+    if align == "right":
+        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    _add_inline(p, text, size=Pt(size), force_bold=bold)
 
 
 def _shade_header_row(table: Table, *, first_column: bool = False) -> None:
@@ -527,7 +570,14 @@ def _add_image(doc: Document, line: str, out_dir: Path) -> None:
         path = out_dir / src
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    if path.exists():
+    if path.exists() and path.suffix.lower() == ".svg":
+        png = _svg_to_png(path)  # Word cannot embed SVG through python-docx: rasterise next to the SVG
+        if png is not None:
+            path = png
+        else:
+            _add_inline(p, f"[矢量图 {src} 未嵌入 DOCX（需要 Chrome/Chromium 栅格化）；见同目录的 SVG、HTML 或 PDF]")
+            path = None
+    if path is not None and path.exists():
         run = p.add_run()
         try:
             run.add_picture(str(path), width=Cm(15.5))
@@ -540,6 +590,33 @@ def _add_image(doc: Document, line: str, out_dir: Path) -> None:
         cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
         run = cap.add_run(f"图：{caption}")
         _apply_run_font(run, size=Pt(9), italic=True)
+
+
+def _svg_to_png(svg: Path, scale: float = 2.0) -> Optional[Path]:
+    """Rasterise an SVG with headless Chrome/Chromium (the browser the PDF export already uses); ``None`` if impossible."""
+    from .pdfreport import find_chrome
+    png = svg.with_suffix(".png")
+    if png.exists() and png.stat().st_mtime >= svg.stat().st_mtime:
+        return png
+    text = svg.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r'<svg[^>]*\bwidth="([\d.]+)(?:px)?"[^>]*\bheight="([\d.]+)(?:px)?"', text)
+    if not m:
+        return None
+    w, h = int(float(m.group(1))), int(float(m.group(2)))
+    try:
+        from playwright.sync_api import sync_playwright  # optional ([e2e] extra), same engine as the PDF export
+        chrome = find_chrome()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome) if chrome else pw.chromium.launch()
+            try:
+                page = browser.new_page(viewport={"width": w, "height": h}, device_scale_factor=scale)
+                page.goto(svg.as_uri())
+                page.screenshot(path=str(png), clip={"x": 0, "y": 0, "width": w, "height": h})
+            finally:
+                browser.close()
+    except Exception:  # noqa: BLE001 - the figure is optional
+        return None
+    return png if png.is_file() and png.stat().st_size > 0 else None
 
 
 def _add_quote(doc: Document, text: str) -> None:

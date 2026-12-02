@@ -46,6 +46,11 @@ ctrlnet adjust --project proj.sqlite --measured --model hybrid --zeta plane --fo
 curl '127.0.0.1:8765/api/adjust/measured?scenario=base&model=hybrid&zeta=plane&format=json'
 ```
 
+Hybrid `obs-csv` columns: `id, kind, label, residual, unit, statistic, redundancy, mdb, mdb_unit, status`;
+`unit` is the unit of `residual` and `mdb` (mm for lengths, heights and GNSS X/Y/Z components, arcsec for
+angles), GNSS baselines give three rows `id.X/.Y/.Z` (per-component residual, w, r_i, MDB). Unlike the separate-model
+`obs-csv` it has no `value`/`sigma` columns (the observed values stay in the project).
+
 Output: per point E, N, h, ζ, H, X/Y/Z with a priori and a posteriori σE/σN/σh/σH; ζ parameters with σ;
 per observation residual (mm, ″, or mm X/Y/Z), w, redundancy r_i, status; dof, σ̂0, global tests before
 and after snooping.

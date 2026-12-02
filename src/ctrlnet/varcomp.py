@@ -302,7 +302,7 @@ def vce_markdown(block: Mapping[str, Any], heading: str = "##") -> List[str]:
                      f"{n(g['sigma_factor'], 4)} | {('[' + n(iv['lower'], 3) + ', ' + n(iv['upper'], 3) + ']') if iv else '—'} | "
                      f"{n(g.get('ratio_to_reference'), 3)} | {t} | {status.get(g['status'], g['status'])} |")
     lines += ["", "迭代历史（每轮开始时的因子 f；ŝ 为该轮 Helmert 修正量，收敛时为 1）：", "",
-              "| 轮 | " + " | ".join(g["label"].split("（")[0] + " f" for g in block.get("groups") or []) + " | max|ŝ−1| | 冻结 |",
+              "| 轮 | " + " | ".join(g["label"].split("（")[0] + " f" for g in block.get("groups") or []) + " | max ∣ŝ−1∣ | 冻结 |",
               "|---|" + "---:|" * (len(block.get("groups") or []) + 1) + "---|"]
     for h in block.get("history") or []:
         cells = [n(h["factors"].get(g["group"]), 4) for g in block.get("groups") or []]
