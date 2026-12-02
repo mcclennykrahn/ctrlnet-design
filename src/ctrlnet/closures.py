@@ -411,7 +411,8 @@ def leveling_closures(points: Sequence[Mapping[str, Any]], observations: Sequenc
         out_rep.append({"ids": rp["ids"], "from": rp["from"], "to": rp["to"], "opposite": rp["opposite"],
                         "length_km": L, "w_mm": w_mm, "limit_mm": lim, "limit_basis": basis_rep,
                         "ok": None if lim is None else abs(w_mm) <= lim + 1e-9})
-    pure = [lp for lp in out_loops if lp["kind"] == "loop" and lp["length_km"]]
+    # 公式 4.2.9-2 里 N 是「附合路线和闭合环的总个数」（GB 50026-2020）；GB/T 12898 默认路径只用环。
+    pure = [lp for lp in out_loops if lp["kind"] in (("loop", "route") if use_2020 else ("loop",)) and lp["length_km"]]
     mw = sqrt(sum(lp["w_mm"] ** 2 / lp["length_km"] for lp in pure) / len(pure)) if pure else None
     mw_limit = (MW_2020 if use_2020 else LEVELING_MW_LIMIT).get(gkey or "")
     return _summary({"network": "leveling", "grade": gkey, "k_mm_per_sqrt_km": k, "rule": label,
@@ -421,7 +422,7 @@ def leveling_closures(points: Sequence[Mapping[str, Any]], observations: Sequenc
                      "mountain_n_k": mountain_n_k,
                      "n_station_limits": sum(1 for x in out_loops if x["limit_basis"] == "n"),
                      "loops": out_loops, "repeats": out_rep,
-                     "mw_mm": mw, "mw_loops": len(pure), "mw_limit_mm": mw_limit,
+                     "mw_mm": mw, "mw_loops": len(pure), "mw_limit_mm": mw_limit, "mw_includes_routes": use_2020,
                      "mw_applicable": (len(pure) >= 1) if use_2020 else (len(pure) > 20)})
 
 
@@ -1124,6 +1125,8 @@ def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Di
         res["ring_sides"] = ring
     if o.get("traverse_check") in (True, 1, "1", "true", "True", "yes"):
         res["traverse_check"] = True
+    if o.get("edm_check") in (True, 1, "1", "true", "True", "yes"):
+        res["edm_check"] = True
     return res
 
 
@@ -1137,7 +1140,9 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
                           reoccupy_frac: Optional[float] = None,
                           leveling_standard: str = "gb12898", ring_sides: str = "off",
                           traverse_check: bool = False,
-                          traverse_specs: Optional[Sequence[Mapping[str, Any]]] = None) -> Dict[str, Any]:
+                          traverse_specs: Optional[Sequence[Mapping[str, Any]]] = None,
+                          edm_check: bool = False,
+                          edm_specs: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Closure checks of a project snapshot payload (levelling rows + heights, GNSS 3-D rows + ecef)."""
     from .store import _observation_kind
     rows = [r for r in payload.get("observations") or [] if r.get("enabled", True)]
@@ -1161,6 +1166,9 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
     if traverse_check:
         from .traverse import traverses_from_payload
         out["networks"].append(traverses_from_payload(payload, traverse_specs or []))
+    if edm_check:
+        from .edm import edm_networks
+        out["networks"].extend(edm_networks(edm_specs or {}))
     out["n_failed"] = sum(n["n_failed"] for n in out["networks"])
     return out
 
@@ -1178,6 +1186,10 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
         if net["network"] == "traverse":
             from .traverse import traverse_markdown
             lines += traverse_markdown(net, heading + "#")
+            continue
+        if net["network"] in ("ranging", "trig_height"):
+            from .edm import edm_markdown
+            lines += edm_markdown(net, heading + "#")
             continue
         verdict = "全部合格" if net["n_failed"] == 0 else f"{net['n_failed']} 项超限"
         if net["network"] == "leveling":
@@ -1208,7 +1220,7 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
                                      "GB 50026 条文说明 4.2.1）。" if net.get("n_station_limits") else "各环 / 路线缺少 n_stations，按 L 计。")]
             if net.get("mw_mm") is not None:
                 lim = net.get("mw_limit_mm")
-                lines += ["", f"每千米全中误差 M_W = √([WW/F]/N) = {net['mw_mm']:.2f} mm（N = {net['mw_loops']} 个环"
+                lines += ["", f"每千米全中误差 M_W = √([WW/F]/N) = {net['mw_mm']:.2f} mm（N = {net['mw_loops']} 个环" + ("及附合路线" if net.get("mw_includes_routes") else "")
                           + (f"，限值 {lim:g} mm" if lim else "") + ("" if net["mw_applicable"] else "；规范要求环数超过 20 时才计算，此处仅供参考") + "）。"]
         else:
             lines += [f"{heading}# GNSS 三维网（GB/T 18314：{net['rule']}）", "",

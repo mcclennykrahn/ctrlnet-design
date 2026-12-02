@@ -935,6 +935,8 @@
     const ring = document.getElementById("closure-ring-sides"), trv = document.getElementById("closure-traverse");
     if (ring && ring.value && ring.value !== "off") query += "&ring_sides=" + encodeURIComponent(ring.value);
     if (trv && trv.checked) query += "&traverse_check=true";
+    const edmEl0 = document.getElementById("closure-edm");
+    if (edmEl0 && edmEl0.checked) query += "&edm_check=true";
     const ga = document.getElementById("closure-gnss-a"), gb = document.getElementById("closure-gnss-b");
     if (ga && gb && (Number(ga.value) !== 10 || Number(gb.value) !== 5) && ga.value !== "" && gb.value !== "")
       query += "&gnss_a=" + encodeURIComponent(ga.value) + "&gnss_b=" + encodeURIComponent(gb.value);
@@ -2213,6 +2215,8 @@
       const ringEl = document.getElementById("closure-ring-sides"), trvEl = document.getElementById("closure-traverse");
       if (ringEl && ringEl.value && ringEl.value !== "off") q += "&ring_sides=" + encodeURIComponent(ringEl.value);
       if (trvEl && trvEl.checked) q += "&traverse_check=true";
+      const edmEl = document.getElementById("closure-edm");
+      if (edmEl && edmEl.checked) q += "&edm_check=true";
       const maxn = (document.getElementById("closure-max-n").value || "").trim();
       if (maxn) q += "&max_async_n=" + encodeURIComponent(maxn);
       [["closure-min-indep","min_indep_per_point"],["closure-min-ratio","min_indep_ratio"],
@@ -2238,11 +2242,28 @@
         } catch (err) { tstat.textContent = "保存失败：" + err.message; }
       });
     }
+    const edefs = document.getElementById("edm-defs"), esave = document.getElementById("edm-save");
+    const estat = document.getElementById("edm-save-status");
+    if (edefs && esave) {
+      fetch("/api/edm-checks").then(r => r.json()).then(d => { if (d.edm_checks && Object.keys(d.edm_checks).length) edefs.value = JSON.stringify(d.edm_checks, null, 2); }).catch(() => {});
+      esave.addEventListener("click", async () => {
+        estat.textContent = "";
+        let parsed;
+        try { parsed = edefs.value.trim() ? JSON.parse(edefs.value) : {}; } catch (err) { estat.textContent = "JSON 格式有误：" + err.message; return; }
+        try {
+          const resp = await fetch("/api/edm-checks", {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify({edm_checks: parsed})});
+          const d = await resp.json();
+          if (!resp.ok) throw new Error(d.detail || ("HTTP " + resp.status));
+          const n = (d.edm_checks.ranging || []).length, t = d.edm_checks.trig_height ? (d.edm_checks.trig_height.sides || []).length : 0;
+          estat.textContent = "已保存：测距 " + n + " 条边，三角高程 " + t + " 条边。";
+        } catch (err) { estat.textContent = "保存失败：" + err.message; }
+      });
+    }
     const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
     const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
     const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
     ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-leveling-standard", "closure-gnss-rule",
-     "closure-ring-sides", "closure-traverse",
+     "closure-ring-sides", "closure-traverse", "closure-edm",
      "closure-gnss-grade", "closure-edition", "closure-max-n",
      "closure-min-indep", "closure-min-ratio", "closure-min-sessions", "closure-min-hours"].forEach(id => {
       const el = document.getElementById(id);
@@ -2284,6 +2305,51 @@
             tableT.append(tb); wrapT.append(tableT); out.append(wrapT);
             return;
           }
+          if (net.network === "ranging" || net.network === "trig_height") {
+            const trig = net.network === "trig_height";
+            const tbl = document.createElement("table"); tbl.className = "measured-table"; tbl.dataset.network = net.network;
+            const head = trig ? ["边", "D km（限）", "往测 dh m", "返测 dh m", "对向较差 mm（限）", "结论"]
+                              : ["边", "等级 / 仪器", "往 / 返测回", "读数较差 mm（限）", "往返较差 mm（限）", "结论"];
+            const hr = document.createElement("tr"); head.forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.append(th); });
+            const hd = document.createElement("thead"); hd.append(hr); tbl.append(hd);
+            const body = document.createElement("tbody");
+            const labels = {length: "边长", reciprocal: "对向较差", mode: "观测方式", index_spread: "指标差较差", set_spread: "测回较差",
+                            reading_diff: "读数较差", set_diff_forward: "往测测回较差", set_diff_back: "返测测回较差", round_trip: "往返较差"};
+            if (trig) {
+              lines.push("电磁波测距三角高程（GB 50026-2020 表 4.3.2、4.3.3，" + net.grade + "）：" + net.n_sides + " 条边，" + net.n_loops + " 个环 / 附合路线；" + (net.n_failed ? net.n_failed + " 项超限" : "没有超限") + "。");
+              net.sides.forEach(s => {
+                const r = s.checks.reciprocal, tr = document.createElement("tr");
+                cell(tr, s.name); cell(tr, fmt(s.d_km, 3) + "（" + net.limits.side_km_max + "）"); cell(tr, (s.dh_forward_m >= 0 ? "+" : "") + fmt(s.dh_forward_m, 4));
+                cell(tr, s.dh_back_m === null ? "—" : (s.dh_back_m >= 0 ? "+" : "") + fmt(s.dh_back_m, 4));
+                cell(tr, r.value === null ? "—" : fmt(r.value, 1) + "（" + fmt(r.limit, 1) + "）");
+                cell(tr, s.ok === null ? "—" : s.ok ? "合格" : "超限（" + s.failed.map(k => labels[k] || k).join("、") + "）", s.ok === false ? "fail" : "");
+                body.append(tr);
+                s.hints.slice(0, -1).forEach(hn => lines.push(s.name + "：提示：" + hn));
+              });
+              net.loops.forEach(lp => {
+                const bad = lp.ok === false || lp.length_ok === false;
+                lines.push((lp.kind === "loop" ? "环 " : "附合 ") + lp.route + "：ΣD = " + num(lp.length_km, 3) + " km，W = " + (lp.w_mm >= 0 ? "+" : "") + fmt(lp.w_mm, 1) + " mm，限差 " + num(lp.limit_mm, 1) + " mm"
+                  + (lp.length_limit_km ? "，路线长度限值 " + lp.length_limit_km + " km" : "") + "：" + (bad ? "超限" : "合格"));
+              });
+              if (net.mw && net.mw.value !== null) lines.push("每千米高差全中误差 M_W = " + fmt(net.mw.value, 2) + " mm（N = " + net.mw.n + "，限 " + net.mw.limit + " mm，" + (net.mw.ok ? "合格" : "超限") + "）");
+              (net.notes || []).forEach(n => lines.push(n));
+            } else {
+              lines.push("测距（GB 50026-2020 表 3.3.16）：" + net.n_sides + " 条边，已判定 " + net.n_checked + " 条；" + (net.n_failed ? net.n_failed + " 条超限" : "没有超限") + "。");
+              net.sides.forEach(s => {
+                const c = s.checks, rt = c.round_trip, tr = document.createElement("tr");
+                cell(tr, s.name); cell(tr, s.grade + " / " + s.instrument);
+                cell(tr, s.n_forward_sets + " / " + s.n_back_sets + "（要求 " + s.required_sets.forward + " / " + (s.required_sets.back || "—") + "）");
+                cell(tr, c.reading_diff.value === null ? "—" : fmt(c.reading_diff.value, 2) + "（" + c.reading_diff.limit + "）");
+                cell(tr, rt.value === null ? "—" : (rt.value >= 0 ? "+" : "") + fmt(rt.value, 2) + "（" + fmt(rt.limit, 2) + "）");
+                cell(tr, s.ok === null ? "—" : s.ok ? "合格" : "超限（" + s.failed.map(k => labels[k] || k).join("、") + "）", s.ok === false ? "fail" : "");
+                body.append(tr);
+                s.hints.forEach(hn => lines.push(s.name + "：提示：" + hn));
+                if (rt.note) lines.push(s.name + "：" + rt.note);
+              });
+            }
+            tbl.append(body); const wrapE = document.createElement("div"); wrapE.className = "measured-table-wrap"; wrapE.append(tbl); out.append(wrapE);
+            return;
+          }
           const lev = net.network === "leveling";
           lines.push((lev ? "水准网 " + net.rule : "GNSS 三维网 σ = " + fmt(net.sigma_mm, 2) + " mm（a " + net.a_mm + " mm + b " + net.b_ppm + " ppm × 平均边长 " + fmt(net.mean_baseline_km, 3) + " km）") +
             "：" + (net.n_sync_loops ? "同步环 " + net.n_sync_loops + "、" : "") + "独立环 " + net.n_loops + "、附合路线 " + net.n_routes + "、" + (lev ? "往返/重复测段 " : "重复基线 ") + net.n_repeats +
@@ -2322,7 +2388,7 @@
             (ly.notes || []).forEach(n => lines.push(n));
           }
           if (lev && net.terrain_note) lines.push(net.terrain_note);
-          if (lev && net.mw_mm !== null) lines.push("每千米全中误差 M_W = " + fmt(net.mw_mm, 2) + " mm（" + net.mw_loops + " 个环" + (net.mw_applicable ? "" : "，环数 ≤ 20 仅供参考") + "）");
+          if (lev && net.mw_mm !== null) lines.push("每千米全中误差 M_W = " + fmt(net.mw_mm, 2) + " mm（" + net.mw_loops + " 个环" + (net.mw_includes_routes ? "及附合路线" : "") + (net.mw_applicable ? "" : "，环数 ≤ 20 仅供参考") + "）");
           const wrap = document.createElement("div"); wrap.className = "measured-table-wrap";
           const table = document.createElement("table"); table.className = "measured-table"; table.dataset.network = net.network;
           const head = lev ? ["类型", "路线", "测段", "L km", "W mm", "限差 mm", "结论"]

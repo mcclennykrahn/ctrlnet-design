@@ -382,6 +382,10 @@ def closures_main(argv=None):
                         help="按 GB 50026-2020 表 3.3.1 检核导线（产品模式；--project 时读工程元数据 traverses）")
     parser.add_argument("--traverses", type=Path, metavar="JSON",
                         help="导线定义 JSON（数组，或含 traverses 键）；可与网文件同用，也可单独使用，隐含 --traverse-check")
+    parser.add_argument("--edm-check", action="store_true",
+                        help="按 GB 50026-2020 表 3.3.16、4.3.2、4.3.3 检核测距与电磁波测距三角高程（产品模式；--project 时读工程元数据 edm_checks）")
+    parser.add_argument("--edm-specs", type=Path, metavar="JSON",
+                        help="测距 / 三角高程定义 JSON（含 ranging 数组和 / 或 trig_height 对象）；可与网文件或工程同用，也可单独使用，隐含 --edm-check")
     parser.add_argument("--gnss-grade", default="", help="GNSS 级别 B/C/D/E（表 3 边数上限与表 2 平均边长），留空只统计不判定")
     parser.add_argument("--edition", choices=("2009", "2024"), default="2024",
                         help="GB/T 18314 版本（表 2 平均边长 C/E 级不同；表 3 边数上限相同）。默认 2024")
@@ -408,10 +412,23 @@ def closures_main(argv=None):
         elif args.traverse_check and args.project:
             from .traverse import project_specs
             tspecs = project_specs(args.project)
-        if args.traverses and not args.project and not args.file:
-            from .traverse import traverse_closures
-            net = traverse_closures(tspecs or [])
-            result = {"networks": [net], "n_failed": net["n_failed"]}
+        especs = None
+        if args.edm_specs:
+            import json as _json
+            especs = _json.loads(args.edm_specs.read_text(encoding="utf-8"))
+            args.edm_check = True
+        elif args.edm_check and args.project:
+            from .edm import project_specs as _edm_project_specs
+            especs = _edm_project_specs(args.project)
+        if (args.traverses or args.edm_specs) and not args.project and not args.file:
+            from .edm import edm_networks
+            nets = []
+            if args.traverses:
+                from .traverse import traverse_closures
+                nets.append(traverse_closures(tspecs or []))
+            if args.edm_specs:
+                nets.extend(edm_networks(especs))
+            result = {"networks": nets, "n_failed": sum(n["n_failed"] for n in nets)}
         elif args.project:
             from .store import snapshot
             result = closures_from_payload(snapshot(args.project, args.scenario)["payload"], grade=args.grade,
@@ -424,7 +441,7 @@ def closures_main(argv=None):
                                            min_indep_per_point=args.min_indep_per_point, min_indep_ratio=args.min_indep_ratio,
                                            min_sessions=args.min_sessions, min_session_hours=args.min_session_hours,
                                            ring_sides=args.gnss_ring_sides, traverse_check=args.traverse_check,
-                                           traverse_specs=tspecs)
+                                           traverse_specs=tspecs, edm_check=args.edm_check, edm_specs=especs)
         elif args.file:
             data = load_network_input(args.file, args.observations, args.type)
             kind = str(data.get("type") or data.get("network_type") or "").lower()
@@ -451,6 +468,11 @@ def closures_main(argv=None):
                 tnet = traverse_closures(tspecs)
                 result["networks"].append(tnet)
                 result["n_failed"] += tnet["n_failed"]
+            if args.edm_check:
+                from .edm import edm_networks
+                for enet in edm_networks(especs or {}):
+                    result["networks"].append(enet)
+                    result["n_failed"] += enet["n_failed"]
         else:
             parser.error("需要网文件、--project 或 --traverses")
     except (ClosureError, MeasuredNetworkError, KeyError, OSError, ValueError) as exc:

@@ -153,6 +153,7 @@
           <label title="时段长度下限（小时）。默认按 2009 表 5（B 23 h、C 4 h、D 1 h、E 40 min）；2024 未核对。">时段长 h <input id="closure-min-hours" type="number" min="0" step="0.1" placeholder="表 5" style="width:4em"></label>
           <label title="GB 50026-2020 §3.2.4(4)：闭合环或附合路线的边数不宜多于 6 条。默认关闭；只作提醒（不宜），不计入超限，只对异步环 / 附合路线检查。">GNSS 边数 ≤ 6 提醒 <select id="closure-ring-sides"><option value="off" selected>关闭</option><option value="gb50026-2020">GB 50026-2020 §3.2.4(4)</option></select></label>
           <label title="按 GB 50026-2020 表 3.3.1 检核下方保存的导线定义：长度、边数、方位角闭合差、全长相对闭合差（短于表长 1/3 时按绝对闭合差 0.13 m），申报的测角 / 测距精度。产品模式可选。"><input id="closure-traverse" type="checkbox"> 导线检核（表 3.3.1）</label>
+          <label title="按 GB 50026-2020 表 3.3.16 检核下方保存的测距边（读数较差、测回较差、往返较差 2(a+b·D)），按表 4.3.2、4.3.3 检核电磁波测距三角高程（对向观测高差较差、附合或环形闭合差、每千米高差全中误差、垂直角较差）。测回数只作提示。产品模式可选，默认关闭。"><input id="closure-edm" type="checkbox"> 测距 / 三角高程检核（表 3.3.16、4.3.2）</label>
           <button id="closure-run" class="btn" type="button">检核闭合差</button>
           <a id="closure-md" class="btn btn-secondary" href="#" hidden>下载 Markdown</a>
         </div>
@@ -161,6 +162,12 @@
           <p class="measured-hint">每条导线：<code>name</code>、<code>grade</code>（三等 / 四等 / 一级 / 二级 / 三级）、<code>kind</code>（<code>attached</code> 附合 / <code>closed</code> 闭合）、<code>points</code>（导线点名）；附合另填 <code>rear</code>、<code>front</code>（已知后视点、前视点，须是固定点）。角度、边长按点名取自当前方案的角度和边长观测；角度取站点处后视→前视的顺时针角。可选 <code>between_nodes</code>、<code>scale_1000</code>、<code>angle_sigma_arcsec</code>、<code>distance_sigma_mm</code>、<code>distance_relative_denominator</code>。</p>
           <textarea id="traverse-defs" rows="8" spellcheck="false" style="width:100%;font-family:monospace" aria-label="导线定义 JSON" placeholder='[{"name":"T1","grade":"四等","kind":"attached","points":["P1","P2","P3"],"rear":"A","front":"B"}]'></textarea>
           <div class="measured-controls"><button id="traverse-save" class="btn btn-secondary" type="button">保存导线定义</button><span id="traverse-save-status" role="status"></span></div>
+        </details>
+        <details class="measured-import" id="edm-defs-panel">
+          <summary>测距 / 三角高程定义（JSON，保存在工程里；表 3.3.16、4.3.2 检核用）</summary>
+          <p class="measured-hint"><code>ranging</code> 数组，每条边：<code>name</code>、<code>grade</code>（三等 / 四等 / 一级 / 二级 / 三级）、<code>instrument_mm</code>（5 或 10）、<code>a_mm</code> 与 <code>b_mm_per_km</code>（仪器标称精度，判往返较差用）、<code>forward_sets</code> / <code>back_sets</code>（每个测回的读数数组 m，或测回平均值；也可只给 <code>forward_m</code> / <code>back_m</code>）。<code>trig_height</code> 对象：<code>grade</code>（四等 / 五等）、<code>known</code>（已知点高程 {点名: H m}）、<code>sides</code>（每条测距边：<code>from</code>、<code>to</code>、<code>d_km</code> 或 <code>d_m</code>、<code>dh_forward_m</code>、<code>dh_back_m</code>——各测站出发、已改正地球曲率和折光差的高差，可选 <code>vertical</code>：<code>sets</code>、<code>index_spread_arcsec</code>、<code>set_spread_arcsec</code>）、可选 <code>for_distance_reduction</code>。</p>
+          <textarea id="edm-defs" rows="8" spellcheck="false" style="width:100%;font-family:monospace" aria-label="测距与三角高程定义 JSON" placeholder='{"ranging":[{"name":"A-B","grade":"四等","instrument_mm":10,"a_mm":2,"b_mm_per_km":2,"forward_sets":[[500.0010,500.0030],[500.0020,500.0020]],"back_sets":[[500.0000,500.0040]]}],"trig_height":{"grade":"四等","known":{"A":100.0,"C":100.34},"sides":[{"from":"A","to":"B","d_km":0.8,"dh_forward_m":1.2005,"dh_back_m":-1.2015}]}}'></textarea>
+          <div class="measured-controls"><button id="edm-save" class="btn btn-secondary" type="button">保存测距 / 三角高程定义</button><span id="edm-save-status" role="status"></span></div>
         </details>
         <p class="measured-hint" id="closure-session-hint">GNSS 基线可带 <code>session</code>（观测时段）列：同一时段的环按同步环检核，不同时段组成的环按异步环检核。导入 CSV/JSON 表头用 <code>session</code>（或 <code>sess</code>）；也可带观测起止时间 <code>start</code>、<code>end</code>（ISO 或 YYYY-MM-DD HH:MM[:SS]），没有 session 时软件按时间重叠自动分时段（这是本软件的规则，不是规范给出的算法）。没有 session、也没有成对起止时间时，全部独立环按异步环检核，结果里会写明未做同步环检核。</p>
         <pre class="measured-status" id="closure-status" style="white-space:pre-wrap">按当前方案的水准 / GNSS 三维观测检核。</pre>

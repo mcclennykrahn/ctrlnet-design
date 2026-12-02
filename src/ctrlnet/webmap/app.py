@@ -502,6 +502,7 @@ def create_app(
         ring_sides: str = Query("off", pattern="^(off|gb50026-2020)$",
                                 description="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒"),
         traverse_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.1 检核工程元数据 traverses 里的导线（产品模式）"),
+        edm_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.16、4.3.2、4.3.3 检核工程元数据 edm_checks 里的测距 / 三角高程（产品模式）"),
         gnss_grade: Optional[str] = Query(None, max_length=8, description="GNSS 级别 B/C/D/E，表 3 边数上限与表 2 平均边长"),
         edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
         max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
@@ -519,7 +520,7 @@ def create_app(
                                                             confidence, {"grade": closure_grade, "a_mm": gnss_a,
                                                                          "b_ppm": gnss_b, "gnss_rule": gnss_rule,
                                                                          "terrain": terrain, "leveling_standard": leveling_standard,
-                                                                         "ring_sides": ring_sides, "traverse_check": traverse_check, "gnss_grade": gnss_grade,
+                                                                         "ring_sides": ring_sides, "traverse_check": traverse_check, "edm_check": edm_check, "gnss_grade": gnss_grade,
                                                                          "edition": edition, "max_async_n": max_async_n,
                                                                          "mean_length_km": mean_length_km,
                                                                          "min_indep_per_point": min_indep_per_point,
@@ -677,6 +678,7 @@ def create_app(
         ring_sides: str = Query("off", pattern="^(off|gb50026-2020)$",
                                 description="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒"),
         traverse_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.1 检核工程元数据 traverses 里的导线（产品模式）"),
+        edm_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.16、4.3.2、4.3.3 检核工程元数据 edm_checks 里的测距 / 三角高程（产品模式）"),
         gnss_grade: Optional[str] = Query(None, max_length=8, description="GNSS 级别 B/C/D/E，表 3 边数上限与表 2 平均边长"),
         edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
         max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
@@ -694,9 +696,12 @@ def create_app(
         sid = _scenario_or_404(scenario)
         try:
             from ..traverse import project_specs
+            from ..edm import project_specs as _edm_project_specs
             result = closures_from_payload(snapshot(store.project_path, sid)["payload"], grade=grade,
                                            ring_sides=ring_sides, traverse_check=traverse_check,
                                            traverse_specs=project_specs(store.project_path) if traverse_check else None,
+                                           edm_check=edm_check,
+                                           edm_specs=_edm_project_specs(store.project_path) if edm_check else None,
                                            a_mm=gnss_a, b_ppm=gnss_b,
                                            gnss_rule=gnss_rule, terrain=terrain,
                                            leveling_standard=leveling_standard,
@@ -727,6 +732,21 @@ def create_app(
         except ClosureError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return JSONResponse({"traverses": saved}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/edm-checks", summary="工程里保存的测距 / 电磁波测距三角高程定义（GB 50026-2020 表 3.3.16、4.3.2、4.3.3 检核用）")
+    def edm_checks_get() -> JSONResponse:
+        from ..edm import project_specs
+        return JSONResponse({"edm_checks": project_specs(store.project_path)}, headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/edm-checks", summary="保存测距 / 三角高程定义（对象含 ranging 数组和 / 或 trig_height 对象；空对象清除）")
+    def edm_checks_put(body: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..closures import ClosureError
+        from ..edm import save_project_specs
+        try:
+            saved = save_project_specs(store.project_path, body.get("edm_checks") or {})
+        except ClosureError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse({"edm_checks": saved}, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/crs/china", summary="中国常用坐标系（CGCS2000 / Xian 1980 / Beijing 1954 的 6° 与 3° 高斯-克吕格，EPSG Dataset）")
     def china_crs_list(

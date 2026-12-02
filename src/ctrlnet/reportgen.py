@@ -212,6 +212,11 @@ def _reliability_by_id(result: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]
     }
 
 
+def _edm_specs(project_path):
+    from .edm import project_specs
+    return project_specs(project_path)
+
+
 def _traverse_specs(project_path):
     from .traverse import project_specs
     return project_specs(project_path)
@@ -891,7 +896,9 @@ def _collect(
                                         infer_session=copts.get("infer_session", True),
                                         ring_sides=copts.get("ring_sides", "off"),
                                         traverse_check=bool(copts.get("traverse_check")),
-                                        traverse_specs=(_traverse_specs(project_path) if copts.get("traverse_check") else None))
+                                        traverse_specs=(_traverse_specs(project_path) if copts.get("traverse_check") else None),
+                                        edm_check=bool(copts.get("edm_check")),
+                                        edm_specs=(_edm_specs(project_path) if copts.get("edm_check") else None))
     except (ClosureError, KeyError, TypeError, ValueError) as exc:  # never sink the whole report
         closure_note = f"闭合差无法检核：{exc}"
     design_figure, design_scale = None, 1.0
@@ -1392,6 +1399,8 @@ def _closure_args(data: Mapping[str, Any]) -> str:
             out += f" --gnss-ring-sides {o['ring_sides']}"
         if "traverse" in nets:
             out += " --traverse-check"
+        if nets & {"ranging", "trig_height"}:
+            out += " --edm-check"
         if "gnss3d" in nets and o.get("gnss_grade"):
             out += f" --gnss-grade {o['gnss_grade']}"
         if "gnss3d" in nets and o.get("edition") and o.get("edition") != "2024":
@@ -2010,6 +2019,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒")
     parser.add_argument("--traverse-check", action="store_true",
                         help="按 GB 50026-2020 表 3.3.1 检核工程元数据 traverses 里的导线（产品模式，可选）")
+    parser.add_argument("--edm-check", action="store_true",
+                        help="按 GB 50026-2020 表 3.3.16、4.3.2、4.3.3 检核工程元数据 edm_checks 里的测距 / 三角高程（产品模式，可选）")
     parser.add_argument("--gnss-grade", default="", help="GNSS 级别 B/C/D/E（表 3 / 表 2），留空不按级别判定边数")
     parser.add_argument("--edition", choices=("2009", "2024"), default="2024", help="GB/T 18314 版本，默认 2024")
     parser.add_argument("--max-async-n", type=int, default=None, help="自定义边数上限")
@@ -2020,7 +2031,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from .closures import ClosureError, normalize_closure_options
     try:
         closure_options = normalize_closure_options({"grade": args.closure_grade, "a_mm": args.gnss_a, "b_ppm": args.gnss_b,
-                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain, "leveling_standard": args.leveling_standard, "ring_sides": args.gnss_ring_sides, "traverse_check": args.traverse_check,
+                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain, "leveling_standard": args.leveling_standard, "ring_sides": args.gnss_ring_sides, "traverse_check": args.traverse_check, "edm_check": args.edm_check,
                                                      "gnss_grade": args.gnss_grade or None, "edition": args.edition,
                                                      "max_async_n": args.max_async_n,
                                                      "mean_length_km": args.mean_length_km})
