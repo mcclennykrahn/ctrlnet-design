@@ -156,7 +156,10 @@ def _calculate_impl(
     if engine != ENGINE_LEGACY:
         raise EditorError(f"未知计算核：{engine!r}", status_code=400)
     if tolerance_mm is None:
-        tolerance_mm = float(default_tolerance_mm if default_tolerance_mm is not None else THESIS_DEFAULT_TOLERANCE_MM)
+        # legacy (thesis) engine: the project's own point tolerance, as before ae44972; the default only when unset
+        raw = ((state.get("network") if isinstance(state, Mapping) else None) or {}).get("tolerance_mm")
+        tolerance_mm = float(raw if raw is not None else
+                             (default_tolerance_mm if default_tolerance_mm is not None else THESIS_DEFAULT_TOLERANCE_MM))
     try:
         result = build_network(
             points,

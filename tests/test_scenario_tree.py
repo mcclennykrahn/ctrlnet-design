@@ -292,6 +292,19 @@ def test_network_unit_merges_with_geometry_and_reopens(bridge, reverse):
 
 
 def test_network_competing_changes_choose_whole_settings(bridge):
+    _network_competing_changes(bridge)
+
+
+def test_network_competing_changes_do_not_depend_on_the_clock(bridge, monkeypatch):
+    """A clock that ticks on every state touch (what a second boundary does in the plain test) must not matter."""
+    import itertools
+    import ctrlnet.webmap.editor_core as core
+    tick = itertools.count()
+    monkeypatch.setattr(core, '_now', lambda: '2026-12-02T00:%02d:%02d+00:00' % divmod(next(tick), 60))
+    _network_competing_changes(bridge)
+
+
+def _network_competing_changes(bridge):
     c, service = bridge
     root = save(c, 'base')
     service.configure_network({'tolerance_mm': 35})
@@ -307,7 +320,11 @@ def test_network_competing_changes_choose_whole_settings(bridge):
     assert c.get('/api/engineering/projects').json() == before
     r = c.post('/api/engineering/merge', json=dict(plan, name='source', resolutions={'network': 'source'}))
     assert r.status_code == 200, r.text
-    assert store.get_scenario(service.repository.path, r.json()['scenario_id'])['metadata']['thesis_state'] == expected
+    merged = store.get_scenario(service.repository.path, r.json()['scenario_id'])['metadata']['thesis_state']
+    # ``updated_at`` is the wall-clock time at which the state was last touched (the merge re-syncs the network), so it
+    # legitimately differs between the saved source and the merged copy; compare everything else.
+    assert merged.get('updated_at')
+    assert {k: v for k, v in merged.items() if k != 'updated_at'} == {k: v for k, v in expected.items() if k != 'updated_at'}
 
 
 def test_multiple_point_choices_preserve_independent_edits_and_atomicity(bridge):
