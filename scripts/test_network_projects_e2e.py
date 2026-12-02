@@ -1007,7 +1007,8 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 assert [r for r in rows if r[0].startswith('L34 ')][0][-1] == '已剔除'
                 summary_text = page.inner_text('#measured-summary')
                 assert 'zeta0_m' in summary_text and 'EPSG:32650 / plane' in summary_text, summary_text
-                assert '可靠性' in summary_text and 'δ0' in summary_text, summary_text
+                assert '可靠性' in summary_text and 'δ0' in summary_text and 'Baarda 1968' in summary_text, summary_text
+                assert page.locator('#measured-reliab-alpha').count() and page.locator('#measured-reliab-power').count()
                 P = {p['name']: p for p in data['points']}
                 rec['measured'] = {'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'], 'removed': data['snooping']['removed'],
                                    'w_removed': data['snooping']['history'][0]['statistic'],

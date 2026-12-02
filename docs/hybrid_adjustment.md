@@ -92,9 +92,12 @@ Verification (tests/test_hybrid_design.py):
 
 
 The measured combined adjustment (`--measured --model hybrid`) uses the same r_i / MDB / external
-formulae but with the Baarda (1968) pair α0 = 0.001, power = 0.80. The report section
-「可靠性（r_i / MDB / 外部）」 and the measured panel show δ0, λ0, min r_i, the largest MDB and
-the largest external displacement. Cache key: `reliability_v=1`.
+formulae, by default with the Baarda (1968) pair α0 = 0.001, power = 0.80. These two values can be
+set on the measured path (`--reliability-alpha` / `--reliability-power`, API and the panel fields
+「可靠性 α0」 / 「功效」); the design-stage λ0 = 7.849 is not changed by them. The report section
+「可靠性（r_i / MDB / 外部）」 and the measured panel show the α0, power, δ0 and λ0 actually used,
+min r_i, the largest MDB and the largest external displacement. Cache key: `reliability_v=1`, plus
+non-default α0 / power only.
 
 ## Geoid / height-anomaly grids (`zeta=grid`, `grid_offset`)
 

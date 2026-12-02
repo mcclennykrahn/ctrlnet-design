@@ -23,6 +23,9 @@ from ctrlnet.reliability import (
     noncentrality,
     reliability_of_system,
     resolve_noncentrality,
+    validate_reliability_levels,
+    measured_reliability_levels,
+    reliability_cache_fields,
 )
 from ctrlnet.webmap.app import create_app
 from mixed_fixtures import HYB_CRS, build, build_hybrid, hybrid_synthetic
@@ -158,3 +161,77 @@ def test_store_api_and_page_show_reliability(tmp_path):
         md = client.get("/api/adjust/measured", params={"scenario": "base", "model": "hybrid",
                                                          "zeta": "plane", "format": "md"}).text
         assert "可靠性（r_i / MDB / 外部）" in md
+
+
+def test_validate_reliability_levels_rejects_out_of_range():
+    assert measured_reliability_levels(None, None) == (0.001, 0.80)
+    assert reliability_cache_fields(None, None) == {}
+    assert reliability_cache_fields(0.001, 0.80) == {}
+    assert reliability_cache_fields(0.05, 0.80) == {"reliability_alpha": 0.05}
+    assert reliability_cache_fields(0.001, 0.90) == {"reliability_power": 0.90}
+    for bad in ((0.0, 0.80), (0.5, 0.80), (-0.001, 0.80), (0.001, 0.49), (0.001, 1.0), (0.001, 0.0)):
+        with pytest.raises(ValueError, match="可靠性"):
+            validate_reliability_levels(*bad)
+
+
+def test_measured_custom_alpha_scales_mdb_and_defaults_stay_baarda():
+    default = adjust_measured_payload(_payload(GH16))
+    rel0 = default["reliability"]
+    assert rel0["convention"] == "baarda-1968"
+    assert rel0["alpha"] == 0.001 and rel0["power"] == 0.80
+    custom = adjust_measured_payload(_payload(GH16), reliability_alpha=0.05, reliability_power=0.80)
+    rel1 = custom["reliability"]
+    assert rel1["convention"] == "design-0.05"
+    assert rel1["lambda0"] == pytest.approx(LAMBDA0_DEFAULT)
+    ratio = sqrt(rel1["lambda0"] / rel0["lambda0"])
+    by0 = {o["id"]: o for o in rel0["observations"]}
+    for o in rel1["observations"]:
+        if o["mdb"] is None:
+            continue
+        assert o["mdb"] / by0[o["id"]]["mdb"] == pytest.approx(ratio, rel=1e-9)
+        assert o["r_i"] == pytest.approx(by0[o["id"]]["r_i"], rel=1e-12)
+    # least-squares / snooping numbers do not move
+    assert custom["sigma0_hat"] == pytest.approx(default["sigma0_hat"], rel=1e-15)
+    assert custom["snooping"]["removed"] == default["snooping"]["removed"]
+    other = adjust_measured_payload(_payload(GH16), reliability_alpha=0.01, reliability_power=0.90)
+    assert other["reliability"]["convention"] == "custom"
+    assert "用户设定的 α0 / 功效" in measured_report_markdown(other)
+    from ctrlnet.measured import MeasuredDataError
+    with pytest.raises(MeasuredDataError, match="可靠性"):
+        adjust_measured_payload(_payload(GH16), reliability_alpha=0.5)
+
+
+def test_run_measured_cache_keeps_default_and_varies_custom(tmp_path):
+    from ctrlnet.measured import run_measured_adjustment
+    db = tmp_path / "l.sqlite"
+    build("leveling", db)
+    a = run_measured_adjustment(db)
+    b = run_measured_adjustment(db, reliability_alpha=0.05, reliability_power=0.80)
+    c = run_measured_adjustment(db)
+    assert a["reliability"]["convention"] == "baarda-1968"
+    assert c["reliability"]["lambda0"] == pytest.approx(a["reliability"]["lambda0"])
+    assert b["reliability"]["lambda0"] == pytest.approx(LAMBDA0_DEFAULT)
+    assert abs(b["reliability"]["max_mdb"] - a["reliability"]["max_mdb"]) > 1e-9
+
+
+def test_api_accepts_reliability_levels_and_rejects_invalid(tmp_path):
+    db = tmp_path / "h.sqlite"
+    build_hybrid(db, seed=7, blunder=("L34", 0.030))
+    with TestClient(create_app(db, thesis_db=tmp_path / "t.sqlite")) as client:
+        default = client.get("/api/adjust/measured", params={"scenario": "base", "model": "hybrid", "zeta": "plane"}).json()
+        custom = client.get("/api/adjust/measured", params={"scenario": "base", "model": "hybrid", "zeta": "plane",
+                                                            "reliability_alpha": 0.05, "reliability_power": 0.80}).json()
+        assert default["reliability"]["convention"] == "baarda-1968"
+        assert custom["reliability"]["convention"] == "design-0.05"
+        ratio = sqrt(custom["reliability"]["lambda0"] / default["reliability"]["lambda0"])
+        d = next(o for o in default["observations"] if o.get("mdb") and o["kind"] == "leveling")
+        c = next(o for o in custom["observations"] if o["id"] == d["id"])
+        assert c["mdb"] / d["mdb"] == pytest.approx(ratio, rel=1e-9)
+        page = client.get("/").text
+        assert "measured-reliab-alpha" in page and "measured-reliab-power" in page
+        bad = client.get("/api/adjust/measured", params={"scenario": "base", "reliability_alpha": 0.5})
+        assert bad.status_code == 422
+        # design API is unaffected by the measured query params (it has none)
+        des = client.get("/api/design/hybrid", params={"scenario": "base", "zeta": "plane"}).json()
+        assert des["reliability"]["convention"] == "design-0.05"
+        assert des["lambda0"] == pytest.approx(7.849)

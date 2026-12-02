@@ -254,6 +254,8 @@ def adjust_leveling_measured(
     robust_k1: float = 3.0,
     robust_c: float = 1.345,
     robust_scale: str = "prior",
+    reliability_alpha: Optional[float] = None,
+    reliability_power: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Least-squares levelling adjustment of measured height differences + global test + snooping.
 
@@ -494,11 +496,15 @@ def adjust_leveling_measured(
                 Am[:n_obs], Lm[:n_obs], Q0[:n_obs, :n_obs], owner, [o.label for o in hds],
                 ["leveling"] * n_obs, unknown, ["H"], x_b,
                 list(snoop.removed_labels), robust, robust_k0, robust_k1, robust_c, robust_scale)
-    from .reliability import BAARDA_ALPHA0, BAARDA_POWER, merge_reliability, reliability_of_system
+    from .reliability import measured_reliability_levels, merge_reliability, reliability_of_system
+    try:
+        ra, rp = measured_reliability_levels(reliability_alpha, reliability_power)
+    except ValueError as exc:
+        raise MeasuredNetworkError(str(exc)) from exc
     rel = reliability_of_system(
         final.A, final.Ql, final.Cx, labels=list(final.row_labels),
         kinds=["leveling"] * final.n_rows, param_names=list(final.parameter_names),
-        alpha=BAARDA_ALPHA0, power=BAARDA_POWER)
+        alpha=ra, power=rp)
     merge_reliability(obs_out, rel)
     out = _finite_or_none({
         "mode": "measured", "network_type": "leveling", "engine": "ctrlnet.robust leveling LS",
@@ -606,6 +612,8 @@ def adjust_gnss3d_measured(
     robust_k1: float = 3.0,
     robust_c: float = 1.345,
     robust_scale: str = "prior",
+    reliability_alpha: Optional[float] = None,
+    reliability_power: Optional[float] = None,
 ) -> Dict[str, Any]:
     """3-D ECEF baseline network adjustment (full covariance) + global test + data snooping.
 
@@ -787,7 +795,11 @@ def adjust_gnss3d_measured(
             Am, Lm, Q0, np.repeat(np.arange(len(base)), 3), [b["id"] for b in base], ["gnss3d"] * len(base), unknown,
             ["X", "Y", "Z"], np.asarray(sol["x"], dtype=float), [base[k]["id"] for k in removed],
             robust, robust_k0, robust_k1, robust_c, robust_scale)
-    from .reliability import BAARDA_ALPHA0, BAARDA_POWER, merge_reliability, reliability_of_system
+    from .reliability import measured_reliability_levels, merge_reliability, reliability_of_system
+    try:
+        ra, rp = measured_reliability_levels(reliability_alpha, reliability_power)
+    except ValueError as exc:
+        raise MeasuredNetworkError(str(exc)) from exc
     labels, kinds = [], []
     for k in sol["active"]:
         labels.extend([base[k]["id"]] * 3)
@@ -795,7 +807,7 @@ def adjust_gnss3d_measured(
     names = [f"{c}_{n}" for n in unknown for c in "XYZ"]
     Qobs = np.linalg.inv(sol["P"]) if sol["P"].size else sol["P"]
     rel = reliability_of_system(sol["A"], Qobs, sol["Q"], labels=labels, kinds=kinds, param_names=names,
-                                alpha=BAARDA_ALPHA0, power=BAARDA_POWER)
+                                alpha=ra, power=rp)
     merge_reliability(obs_out, rel)
     out = _finite_or_none({
         "mode": "measured", "network_type": "gnss3d", "engine": "ctrlnet.measured_networks linear LS (full baseline covariance)",

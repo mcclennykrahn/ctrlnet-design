@@ -132,8 +132,15 @@ observations are left out of the system), every kept observation gets:
 Baarda (1968) data-snooping values α0 = 0.001 (two-sided) and power = 0.80 (type-II = 0.20).
 The exact normal-deviate formula gives `δ0 ≈ 4.132147965`, `λ0 ≈ 17.074647`. The conventionally
 rounded table values are `δ0 = 4.13`, `λ0 = 17.075`. ctrlnet stores the exact `δ0`/`λ0` and
-cites the rounded pair in the report. These α / power values are the built-in measured default;
-they are not a product-path option in this step.
+cites the rounded pair in the report. These α / power values are the built-in measured default. They can be changed on the
+measured path only: ``--reliability-alpha`` / ``--reliability-power`` (``ctrlnet adjust --measured``
+and ``ctrlnet network``), ``--measured-reliability-alpha`` / ``--measured-reliability-power``
+(``ctrlnet report``), API ``reliability_alpha`` / ``reliability_power``, and the measured panel
+fields 「可靠性 α0」 / 「功效」. Bounds: ``0 < α0 < 0.5``, ``0.5 ≤ power < 1``. The report always
+prints the values actually used and the resulting δ0 / λ0. The cache key stores only non-default
+pairs, so historical default results stay valid. Design-stage defaults (α=0.05, λ0=7.849) are
+not affected.
+
 
 **Design-stage default is deliberately different.** Pre-analysis (including report §7 and the
 combined design) keeps `α = 0.05`, `power = 0.80`, `λ0 = 7.849` (`δ0 = √7.849 ≈ 2.8016`), which

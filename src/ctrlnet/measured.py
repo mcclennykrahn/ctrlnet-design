@@ -163,6 +163,8 @@ def adjust_measured_payload(
     robust_params: Optional[Mapping[str, Any]] = None,
     leveling_datum: Any = None,
     quasi_stable: Optional[Sequence[str]] = None,
+    reliability_alpha: Optional[float] = None,
+    reliability_power: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Run LS + global test + data snooping (+ optional robust) on a snapshot payload; JSON result.
 
@@ -181,7 +183,8 @@ def adjust_measured_payload(
     if extra:
         return _adjust_mixed_payload(payload, extra, test=test, alpha=alpha, global_alpha=global_alpha,
                                      robust=robust, max_remove=max_remove, robust_params=robust_params,
-                                     leveling_datum=leveling_datum, quasi_stable=quasi_stable)
+                                     leveling_datum=leveling_datum, quasi_stable=quasi_stable,
+                                     reliability_alpha=reliability_alpha, reliability_power=reliability_power)
     dataset = build_measured_dataset(payload)
     datum = _datum_of(payload)
     approx = dict(dataset.true_coordinates)
@@ -223,14 +226,18 @@ def adjust_measured_payload(
                 item["status"] = "flagged"  # still above critical (removal limit reached)
         observations.append(item)
 
-    from .reliability import BAARDA_ALPHA0, BAARDA_POWER, merge_reliability, reliability_of_system
+    from .reliability import measured_reliability_levels, merge_reliability, reliability_of_system
+    try:
+        ra, rp = measured_reliability_levels(reliability_alpha, reliability_power)
+    except ValueError as exc:
+        raise MeasuredDataError(str(exc)) from exc
     rel = reliability_of_system(
         final.A, final.Ql, final.Cx,
         labels=list(final.row_labels),
         kinds=[dataset.records[int(final.row_record_indices[i])].kind if final.row_record_indices[i] >= 0
                else "constraint" for i in range(final.n_rows)] if final.n_rows else [],
         param_names=list(final.parameter_names),
-        alpha=BAARDA_ALPHA0, power=BAARDA_POWER,
+        alpha=ra, power=rp,
     )
     merge_reliability(observations, rel)
 
@@ -382,7 +389,9 @@ def _component_inputs(payload: Mapping[str, Any], kind: str) -> tuple:
 def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, test: str, alpha: float,
                           global_alpha: float, robust: Optional[str], max_remove: Optional[int],
                           robust_params: Optional[Mapping[str, Any]] = None,
-                          leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+                          leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None,
+                          reliability_alpha: Optional[float] = None,
+                          reliability_power: Optional[float] = None) -> Dict[str, Any]:
     """Scenario with levelling and/or 3-D GNSS observations: each network type adjusted separately.
 
     Planar observations (if any) keep the planar result at the top level; the levelling / GNSS
@@ -405,10 +414,14 @@ def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, t
             if kind == "leveling":
                 comp = adjust_leveling_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
                                                 max_remove=max_remove, datum=leveling_datum,
-                                                quasi_stable=quasi_stable, **rk)
+                                                quasi_stable=quasi_stable,
+                                                reliability_alpha=reliability_alpha,
+                                                reliability_power=reliability_power, **rk)
             else:
                 comp = adjust_gnss3d_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
-                                              max_remove=max_remove, **rk)
+                                              max_remove=max_remove,
+                                              reliability_alpha=reliability_alpha,
+                                              reliability_power=reliability_power, **rk)
         except MeasuredNetworkError as exc:
             raise MeasuredDataError(str(exc)) from exc
         components.append(comp)
@@ -418,7 +431,8 @@ def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, t
         for key in ("heights", "ecef"):
             planar_payload.pop(key, None)
         result = adjust_measured_payload(planar_payload, test=test, alpha=alpha, global_alpha=global_alpha,
-                                         robust=robust, max_remove=max_remove, robust_params=robust_params)
+                                         robust=robust, max_remove=max_remove, robust_params=robust_params,
+                                         reliability_alpha=reliability_alpha, reliability_power=reliability_power)
         result["network_type"] = "planar"
         types = ["planar"] + list(extra)
     else:
@@ -455,6 +469,8 @@ def run_measured_adjustment(
     quasi_stable: Optional[Sequence[str]] = None,
     vce: Optional[str] = None,
     vce_params: Optional[Mapping[str, Any]] = None,
+    reliability_alpha: Optional[float] = None,
+    reliability_power: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Adjust a project scenario's measured values; cached by input hash like design results.
 
@@ -472,7 +488,13 @@ def run_measured_adjustment(
         raise MeasuredDataError("model 只能是 separate 或 hybrid")
     if robust not in (None, "none", "huber", "igg3"):
         raise MeasuredDataError("robust 只能是 none / huber / igg3")
+    from .reliability import reliability_cache_fields
+    try:
+        rel_opts = reliability_cache_fields(reliability_alpha, reliability_power)
+    except ValueError as exc:
+        raise MeasuredDataError(str(exc)) from exc
     options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none", "reliability_v": 1}
+    options.update(rel_opts)
     rp: Dict[str, Any] = {}
     if robust not in (None, "none"):  # keys of runs without robust estimation do not move
         rp = robust_kwargs(robust_params)
@@ -504,7 +526,9 @@ def run_measured_adjustment(
                                                                                    robust_params=rp or None,
                                                                                    vce=vce, vce_params=vce_params,
                                                                                    leveling_datum=leveling_datum,
-                                                                                   quasi_stable=quasi_stable))
+                                                                                   quasi_stable=quasi_stable,
+                                                                                   reliability_alpha=reliability_alpha,
+                                                                                   reliability_power=reliability_power))
     options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
     # Only non-default levelling datums enter the cache key, so historical fixed-datum results stay valid.
     if leveling_datum not in (None, "", "auto", "fixed"):
@@ -515,7 +539,9 @@ def run_measured_adjustment(
         path, scenario_id, options=options, force=force,
         compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust,
                                                         robust_params=rp or None,
-                                                        leveling_datum=leveling_datum, quasi_stable=quasi_stable),
+                                                        leveling_datum=leveling_datum, quasi_stable=quasi_stable,
+                                                        reliability_alpha=reliability_alpha,
+                                                        reliability_power=reliability_power),
     )
 
 
@@ -552,7 +578,9 @@ def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", tes
                           robust_params: Optional[Mapping[str, Any]] = None, vce: Optional[str] = None,
                           vce_params: Optional[Mapping[str, Any]] = None,
                           leveling_datum: Any = None,
-                          quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+                          quasi_stable: Optional[Sequence[str]] = None,
+                          reliability_alpha: Optional[float] = None,
+                          reliability_power: Optional[float] = None) -> Dict[str, Any]:
     """Combined adjustment of a snapshot payload (:func:`ctrlnet.hybrid.adjust_hybrid`)."""
     from .hybrid import HybridError, adjust_hybrid, hybrid_inputs_from_payload
 
@@ -565,7 +593,8 @@ def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", tes
     try:
         result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha,
                                geoid=_payload_geoid(payload, zeta), vce=vce, vce_params=vce_params,
-                               leveling_datum=leveling_datum, quasi_stable=quasi_stable, **rk)
+                               leveling_datum=leveling_datum, quasi_stable=quasi_stable,
+                               reliability_alpha=reliability_alpha, reliability_power=reliability_power, **rk)
     except HybridError as exc:
         raise MeasuredDataError(str(exc)) from exc
     return _finite_or_none(result)

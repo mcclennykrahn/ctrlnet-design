@@ -920,6 +920,9 @@
     }
     const tol = document.getElementById("measured-tolerance");  // the report's ellipse section checks the same tolerance
     if (tol && tol.value.trim()) query += "&tolerance=" + encodeURIComponent(tol.value.trim());
+    const ra = document.getElementById("measured-reliab-alpha"), rp = document.getElementById("measured-reliab-power");
+    if (ra && String(ra.value).trim() !== "") query += "&reliability_alpha=" + encodeURIComponent(String(ra.value).trim());
+    if (rp && String(rp.value).trim() !== "") query += "&reliability_power=" + encodeURIComponent(String(rp.value).trim());
     const conf = document.getElementById("measured-confidence");  // …at the same ellipse confidence level
     if (conf && conf.value !== "95") query += "&confidence=" + encodeURIComponent(conf.value);
     const grade = document.getElementById("closure-grade");  // the report's closure section uses the closure panel's grade / a / b
@@ -1418,7 +1421,7 @@
     setupGeoid();
     setupGridshift();
     const run = document.getElementById("measured-run");
-    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred"].forEach(id => {
+    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred", "measured-reliab-alpha", "measured-reliab-power"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", updateReportLinks);
     });
@@ -1454,7 +1457,15 @@
           if (q && q.value.trim()) s+="&quasi_stable="+encodeURIComponent(q.value.trim()); return s; })() +
         (document.getElementById("measured-tolerance").value.trim()
           ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") +
+        reliabQuery() +
         confQuery() + (extra || "");
+    }
+    function reliabQuery() {
+      const a = document.getElementById("measured-reliab-alpha"), p = document.getElementById("measured-reliab-power");
+      let s = "";
+      if (a && String(a.value).trim() !== "") s += "&reliability_alpha=" + encodeURIComponent(String(a.value).trim());
+      if (p && String(p.value).trim() !== "") s += "&reliability_power=" + encodeURIComponent(String(p.value).trim());
+      return s;
     }
     // variance component estimation (hybrid model only): method, reference group, minimum group redundancy
     function vceQuery() {
@@ -1781,7 +1792,7 @@
       if (freeEN.length) row(dl, "最大 σE/σN", fmt(Math.max(...freeEN.map(p => Math.max(p.sigma_E_mm, p.sigma_N_mm))), 1) + " mm");
       if (data.reliability) {
         const rb = data.reliability;
-        row(dl, "可靠性 δ0 / λ0", fmt(rb.delta0, 3) + " / " + fmt(rb.lambda0, 3) + "（α0=" + fmt(rb.alpha, 4) + "，功效 " + fmt(rb.power, 2) + (rb.convention === "baarda-1968" ? "，Baarda 1968" : "") + "）");
+        row(dl, "可靠性 δ0 / λ0", fmt(rb.delta0, 3) + " / " + fmt(rb.lambda0, 3) + "（α0=" + fmt(rb.alpha, 4) + "，功效 " + fmt(rb.power, 2) + (rb.convention === "baarda-1968" ? "，Baarda 1968" : rb.convention === "custom" ? "，用户设定" : rb.convention === "design-0.05" ? "，与设计默认相同" : "") + "）");
         row(dl, "min r_i / 最大 MDB / 外部", fmt(rb.min_r_i, 3) + " / " + (rb.max_mdb == null ? "—" : fmt(rb.max_mdb, 1) + (rb.max_mdb_unit === "arcsec" ? "″" : " mm")) + " / " + (rb.max_external_mm == null ? "—" : fmt(rb.max_external_mm, 1) + " mm"));
       }
       const kindLabels = {distance: "距离", angle: "角度", azimuth: "方位角", direction: "方向", leveling: "水准高差", gnss3d: "GNSS 三维基线"};
@@ -1851,7 +1862,7 @@
           }
           if (d.reliability) {
             const rb = d.reliability;
-            row(dl, "可靠性 δ0 / λ0", fmt(rb.delta0, 3) + " / " + fmt(rb.lambda0, 3) + "（α0=" + fmt(rb.alpha, 4) + "，功效 " + fmt(rb.power, 2) + (rb.convention === "baarda-1968" ? "，Baarda 1968" : "") + "）");
+            row(dl, "可靠性 δ0 / λ0", fmt(rb.delta0, 3) + " / " + fmt(rb.lambda0, 3) + "（α0=" + fmt(rb.alpha, 4) + "，功效 " + fmt(rb.power, 2) + (rb.convention === "baarda-1968" ? "，Baarda 1968" : rb.convention === "custom" ? "，用户设定" : rb.convention === "design-0.05" ? "，与设计默认相同" : "") + "）");
             row(dl, "min r_i / 最大 MDB / 外部", fmt(rb.min_r_i, 3) + " / " + (rb.max_mdb == null ? "—" : fmt(rb.max_mdb, 1) + (rb.max_mdb_unit === "arcsec" ? "″" : " mm")) + " / " + (rb.max_external_mm == null ? "—" : fmt(rb.max_external_mm, 1) + " mm"));
           }
           if (multi) {

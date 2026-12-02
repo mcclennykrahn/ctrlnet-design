@@ -593,7 +593,9 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
                         geoid: Any = None, robust: Optional[str] = None, robust_k0: float = 1.5,
                         robust_k1: float = 3.0, robust_c: float = 1.345, robust_scale: str = "prior",
                         group_scale: Optional[Mapping[str, float]] = None,
-                        leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+                        leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None,
+                        reliability_alpha: Optional[float] = None,
+                        reliability_power: Optional[float] = None) -> Dict[str, Any]:
     """Combined measured adjustment; see the module docstring for the model.
 
     ``leveling_datum``: auto / fixed / weighted / free / quasi (same options and error rules as the stand-alone
@@ -680,7 +682,11 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
     s0 = sqrt(vtpv / dof) if dof > 0 else 1.0
     red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
     result = _assemble(model, rows, x, v, Qx, w, red, owner, comp, removed, removal_stat, first_stats, s0, crit)
-    from .reliability import BAARDA_ALPHA0, BAARDA_POWER, merge_reliability, reliability_of_system
+    from .reliability import measured_reliability_levels, merge_reliability, reliability_of_system
+    try:
+        ra, rp = measured_reliability_levels(reliability_alpha, reliability_power)
+    except ValueError as exc:
+        raise HybridError(str(exc)) from exc
     kinds = []
     labels = []
     for i in range(len(owner)):
@@ -692,7 +698,7 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
             labels.append(str(r.get("id")))
             kinds.append(str(r["kind"]))
     rel = reliability_of_system(A, Q, Qx, labels=labels, kinds=kinds, owner=owner,
-                                param_names=list(model.names), alpha=BAARDA_ALPHA0, power=BAARDA_POWER)
+                                param_names=list(model.names), alpha=ra, power=rp)
     merge_reliability(result["observations"], rel)
     result["ellipses"] = _hybrid_ellipses(model, rows, active, x, Qx * s0 ** 2, int(dof), dof > 0, result["points"])
     result.update({
@@ -733,7 +739,9 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
                   geoid: Any = None, robust: Optional[str] = None, robust_k0: float = 1.5,
                   robust_k1: float = 3.0, robust_c: float = 1.345, robust_scale: str = "prior",
                   vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None,
-                  leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+                  leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None,
+                  reliability_alpha: Optional[float] = None,
+                  reliability_power: Optional[float] = None) -> Dict[str, Any]:
     """Combined measured adjustment (:func:`_adjust_hybrid_core`), optionally with variance component estimation.
 
     ``vce`` = ``helmert`` | ``forstner`` estimates one variance factor per observation group (distance, angle /
@@ -750,7 +758,8 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     except VarCompError as exc:
         raise HybridError(str(exc)) from exc
     base = dict(crs=crs, zeta=zeta, test=test, alpha=alpha, global_alpha=global_alpha, max_remove=max_remove,
-                max_iter=max_iter, geoid=geoid, leveling_datum=leveling_datum, quasi_stable=quasi_stable)
+                max_iter=max_iter, geoid=geoid, leveling_datum=leveling_datum, quasi_stable=quasi_stable,
+                reliability_alpha=reliability_alpha, reliability_power=reliability_power)
     robust_kw = dict(robust=robust, robust_k0=robust_k0, robust_k1=robust_k1, robust_c=robust_c,
                      robust_scale=robust_scale)
     if spec["method"] is None:

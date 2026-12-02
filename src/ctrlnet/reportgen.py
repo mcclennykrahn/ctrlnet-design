@@ -369,6 +369,19 @@ def _figure_measured(result: Mapping[str, Any], path: Path) -> None:
         plt.close(fig)
 
 
+def _reliability_arg(measured: Optional[Mapping[str, Any]]) -> str:
+    """Report CLI options that reproduce a non-default measured reliability α0 / power."""
+    rel = (measured or {}).get("reliability") or {}
+    from .reliability import BAARDA_ALPHA0, BAARDA_POWER
+    out = ""
+    a, p = rel.get("alpha"), rel.get("power")
+    if a is not None and abs(float(a) - BAARDA_ALPHA0) > 1e-15:
+        out += f" --measured-reliability-alpha {float(a):g}"
+    if p is not None and abs(float(p) - BAARDA_POWER) > 1e-15:
+        out += f" --measured-reliability-power {float(p):g}"
+    return out
+
+
 def _vce_arg(measured: Optional[Mapping[str, Any]]) -> str:
     """Report CLI options that reproduce the variance-component run of a hybrid measured result."""
     v = (measured or {}).get("vce")
@@ -385,7 +398,9 @@ def _vce_arg(measured: Optional[Mapping[str, Any]]) -> str:
 def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, test: str,
                          model: str = "separate", zeta: str = "none",
                          leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None,
-                         vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None
+                         vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None,
+                         reliability_alpha: Optional[float] = None,
+                         reliability_power: Optional[float] = None
                          ) -> Tuple[Optional[Dict[str, Any]], str]:
     """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
     if mode == "off":
@@ -399,7 +414,9 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
     try:
         return run_measured_adjustment(project_path, scenario_id, test=test, model=model, zeta=zeta,
                                        leveling_datum=leveling_datum, quasi_stable=quasi_stable,
-                                       vce=vce, vce_params=vce_params), ""
+                                       vce=vce, vce_params=vce_params,
+                                       reliability_alpha=reliability_alpha,
+                                       reliability_power=reliability_power), ""
     except MeasuredDataError as exc:
         if mode == "on":
             raise
@@ -589,6 +606,8 @@ def _collect(
     quasi_stable: Optional[Sequence[str]] = None,
     vce: Optional[str] = None,
     vce_params: Optional[Mapping[str, Any]] = None,
+    reliability_alpha: Optional[float] = None,
+    reliability_power: Optional[float] = None,
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -694,7 +713,8 @@ def _collect(
             hybrid_design_note = str(exc)
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta,
-                                                          leveling_datum, quasi_stable, vce, vce_params)
+                                                          leveling_datum, quasi_stable, vce, vce_params,
+                                                          reliability_alpha, reliability_power)
     if measured_result is not None:  # ellipses at the report's confidence level, tolerance checked at that level
         from .ellipses import apply_result_ellipse_options
         measured_result = apply_result_ellipse_options(measured_result, confidence, measured_tolerance)
@@ -1281,6 +1301,7 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         f"--scenario {data['scenario_id']} --out outputs/report"
         + (f" --measured-model hybrid --measured-zeta {data['measured'].get('zeta_model')}"
            if (data.get("measured") or {}).get("network_type") == "hybrid" else "")
+        + _reliability_arg(data.get("measured"))
         + _vce_arg(data.get("measured"))
         + _tolerance_arg(data.get("measured"))
         + _closure_args(data)
@@ -1774,6 +1795,8 @@ def build_report(
     quasi_stable: Optional[Sequence[str]] = None,
     vce: Optional[str] = None,
     vce_params: Optional[Mapping[str, Any]] = None,
+    reliability_alpha: Optional[float] = None,
+    reliability_power: Optional[float] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -1799,6 +1822,8 @@ def build_report(
         quasi_stable=quasi_stable,
         vce=vce,
         vce_params=vce_params,
+        reliability_alpha=reliability_alpha,
+        reliability_power=reliability_power,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1828,6 +1853,8 @@ def write_report(
     quasi_stable: Optional[Sequence[str]] = None,
     vce: Optional[str] = None,
     vce_params: Optional[Mapping[str, Any]] = None,
+    reliability_alpha: Optional[float] = None,
+    reliability_power: Optional[float] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -1846,6 +1873,8 @@ def write_report(
         quasi_stable=quasi_stable,
         vce=vce,
         vce_params=vce_params,
+        reliability_alpha=reliability_alpha,
+        reliability_power=reliability_power,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1889,6 +1918,8 @@ def render_html_report(
     quasi_stable: Optional[Sequence[str]] = None,
     vce: Optional[str] = None,
     vce_params: Optional[Mapping[str, Any]] = None,
+    reliability_alpha: Optional[float] = None,
+    reliability_power: Optional[float] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -1906,6 +1937,8 @@ def render_html_report(
             quasi_stable=quasi_stable,
             vce=vce,
             vce_params=vce_params,
+            reliability_alpha=reliability_alpha,
+            reliability_power=reliability_power,
         )
         return str(data["html"])
 
@@ -1940,6 +1973,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="误差椭圆节的相对精度限差，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D，置信水平见 --confidence）")
     parser.add_argument("--measured-zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型")
+    parser.add_argument("--measured-reliability-alpha", type=float, default=None, metavar="A0",
+                        help="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）")
+    parser.add_argument("--measured-reliability-power", type=float, default=None, metavar="P",
+                        help="实测可靠性检验功效（默认 0.80，Baarda 1968）；设计阶段不受影响")
     parser.add_argument("--vce", choices=("none", "helmert", "forstner"), default="none",
                         help="联合平差的方差分量估计（需 --measured-model hybrid）")
     parser.add_argument("--vce-reference", choices=("distance", "angle", "leveling", "gnss3d"), default=None,
@@ -2001,6 +2038,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             vce=args.vce,
             vce_params={k: v for k, v in (("reference", args.vce_reference),
                                           ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None,
+            reliability_alpha=args.measured_reliability_alpha,
+            reliability_power=args.measured_reliability_power,
         )
     except Exception as exc:
         print(f"[error] 报告生成失败：{exc}")

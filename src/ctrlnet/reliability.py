@@ -45,6 +45,46 @@ BAARDA_DELTA0_PUBLISHED = 4.13
 BAARDA_LAMBDA0_PUBLISHED = 17.075
 
 
+
+def validate_reliability_levels(alpha: float, power: float) -> Tuple[float, float]:
+    """Check measured-path reliability α0 (two-sided) and power; return the pair as floats.
+
+    Bounds: ``0 < α0 < 0.5``, ``0.5 ≤ power < 1``. These already guarantee δ0 = z_{1-α/2}+z_{power} > 0.
+    Raises ``ValueError`` with a Chinese message. The design-stage default (0.05, 0.80) is inside the range
+    but is not applied here — design keeps its own λ0 = 7.849 and is not configured by this helper.
+    """
+    try:
+        a, p = float(alpha), float(power)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("可靠性 α0 与功效必须是数字") from exc
+    if not isfinite(a) or not isfinite(p):
+        raise ValueError("可靠性 α0 与功效必须是有限值")
+    if not (0.0 < a < 0.5):
+        raise ValueError("可靠性 α0 必须在 (0, 0.5) 内（双侧）")
+    if not (0.5 <= p < 1.0):
+        raise ValueError("可靠性功效必须在 [0.5, 1) 内")
+    return a, p
+
+
+def measured_reliability_levels(alpha: Optional[float] = None, power: Optional[float] = None
+                                ) -> Tuple[float, float]:
+    """Baarda 1968 defaults (α0=0.001, power=0.80) unless the caller passes a value; then validate."""
+    a = BAARDA_ALPHA0 if alpha is None else alpha
+    p = BAARDA_POWER if power is None else power
+    return validate_reliability_levels(a, p)
+
+
+def reliability_cache_fields(alpha: Optional[float] = None, power: Optional[float] = None
+                             ) -> Dict[str, float]:
+    """Cache-key extras: only non-default α0 / power are stored, so historical default results stay valid."""
+    a, p = measured_reliability_levels(alpha, power)
+    extra: Dict[str, float] = {}
+    if abs(a - BAARDA_ALPHA0) > 1e-15:
+        extra["reliability_alpha"] = a
+    if abs(p - BAARDA_POWER) > 1e-15:
+        extra["reliability_power"] = p
+    return extra
+
 def delta0(alpha: float = BAARDA_ALPHA0, power: float = BAARDA_POWER) -> float:
     """Baarda's non-centrality shift δ0 = z_{1-α/2} + z_{power}; λ0 = δ0².
 
@@ -379,6 +419,9 @@ def w_test_statistics(result: Any, residuals: Sequence[float]) -> np.ndarray:
 __all__ = [
     "LAMBDA0_DEFAULT",
     "BAARDA_ALPHA0",
+    "validate_reliability_levels",
+    "measured_reliability_levels",
+    "reliability_cache_fields",
     "BAARDA_POWER",
     "BAARDA_DELTA0_PUBLISHED",
     "BAARDA_LAMBDA0_PUBLISHED",
@@ -604,7 +647,9 @@ def reliability_markdown(block: Mapping[str, Any], heading: str = "##") -> List[
     if conv == "baarda-1968":
         note = f"（Baarda 1968 常用圆整值 δ0={BAARDA_DELTA0_PUBLISHED}、λ0={BAARDA_LAMBDA0_PUBLISHED}）"
     elif conv == "design-0.05":
-        note = "（设计阶段默认：α=0.05、功效 0.80，λ0=7.849）"
+        note = "（与设计阶段默认相同：α=0.05、功效 0.80，λ0=7.849）"
+    elif conv == "custom":
+        note = "（用户设定的 α0 / 功效，不是 Baarda 或设计阶段默认）"
     lines = [f"{heading} 可靠性（r_i / MDB / 外部）", "",
              f"- 双侧 α0={f(alpha, 4)}，检验功效 {f(power, 2)}；δ0={f(d0, 3)}，λ0={f(lam, 3)}{note}",
              f"- min r_i={f(block.get('min_r_i'), 4)}；最大 MDB="

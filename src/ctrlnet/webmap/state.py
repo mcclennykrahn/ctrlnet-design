@@ -570,6 +570,7 @@ class ProjectStore:
         confidence: Optional[str] = None, closures: Optional[dict] = None,
         leveling_datum: Optional[str] = None, quasi_stable: Optional[str] = None,
         vce: Optional[str] = None, vce_params: Optional[dict] = None,
+        reliability_alpha: Optional[float] = None, reliability_power: Optional[float] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -598,7 +599,9 @@ class ProjectStore:
         vce_key = None if vk["method"] is None else tuple(sorted(vk.items()))
         if vce_key is not None and measured_model != "hybrid":
             raise ValueError("方差分量估计只用于联合平差：请同时选择联合平差模型（measured_model=hybrid）")
-        key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key)
+        from ..reliability import reliability_cache_fields
+        rel_key = tuple(sorted(reliability_cache_fields(reliability_alpha, reliability_power).items()))
+        key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key, rel_key)
         with self._lock:
             if key in self._report_cache:
                 return self._report_cache[key]
@@ -620,7 +623,8 @@ class ProjectStore:
                                       measured_model=measured_model, measured_zeta=measured_zeta,
                                       measured_tolerance=tolerance, confidence=conf, closure_options=copts,
                                       leveling_datum=ld, quasi_stable=qs.split(",") if qs else None,
-                                      vce=vce, vce_params=vce_params)
+                                      vce=vce, vce_params=vce_params,
+                                      reliability_alpha=reliability_alpha, reliability_power=reliability_power)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -642,6 +646,8 @@ class ProjectStore:
                     quasi_stable=qs.split(",") if qs else None,
                     vce=vce,
                     vce_params=vce_params,
+                    reliability_alpha=reliability_alpha,
+                    reliability_power=reliability_power,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):

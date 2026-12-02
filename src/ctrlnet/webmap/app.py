@@ -484,6 +484,8 @@ def create_app(
         min_indep_ratio: Optional[float] = Query(None, ge=0, le=20, description="独立基线/必要基线倍数，默认 1.5（GB 50026，不宜）；0 不检核"),
         min_sessions: Optional[float] = Query(None, ge=0, le=100, description="每点观测时段数下限（默认 2009 表 5；2024 表 5 未核对）"),
         min_session_hours: Optional[float] = Query(None, ge=0, le=1000, description="时段长度下限（小时，默认 2009 表 5）"),
+        reliability_alpha: Optional[float] = Query(None, description="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）"),
+        reliability_power: Optional[float] = Query(None, description="实测可靠性检验功效（默认 0.80，Baarda 1968）"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
@@ -498,7 +500,8 @@ def create_app(
                                                                          "min_sessions": min_sessions,
                                                                          "min_session_hours": min_session_hours},
                                                             leveling_datum, quasi_stable, vce,
-                                                            _vce_params(vce_reference, vce_min_redundancy))
+                                                            _vce_params(vce_reference, vce_min_redundancy),
+                                                            reliability_alpha, reliability_power)
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -582,6 +585,8 @@ def create_app(
         robust_scale: Optional[str] = Query(None, pattern="^(prior|mad)$", description="稳健尺度：prior | mad"),
         robust_engine: Optional[str] = Query(None, pattern="^(irls|legacy)$", description="平面网稳健引擎：irls（默认）或 legacy"),
         alpha: float = Query(0.001, gt=0.0, lt=0.5, description="数据探测显著性"),
+        reliability_alpha: Optional[float] = Query(None, description="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）"),
+        reliability_power: Optional[float] = Query(None, description="实测可靠性检验功效（默认 0.80，Baarda 1968）"),
         format: str = Query("json", pattern="^(json|md|csv|obs-csv|ellipse-csv|geojson|dxf)$"),
         model: str = Query("separate", pattern="^(separate|hybrid)$",
                            description="separate（各网型分别平差）| hybrid（平面+水准+GNSS 三维联合）"),
@@ -611,7 +616,8 @@ def create_app(
             result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust,
                                              model=model, zeta=zeta, robust_params=rp or None,
                                              leveling_datum=leveling_datum, quasi_stable=qs,
-                                             vce=vce, vce_params=_vce_params(vce_reference, vce_min_redundancy))
+                                             vce=vce, vce_params=_vce_params(vce_reference, vce_min_redundancy),
+                                             reliability_alpha=reliability_alpha, reliability_power=reliability_power)
         except MeasuredDataError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:

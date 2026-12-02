@@ -16,6 +16,10 @@ def adjust_main(argv=None):
     parser.add_argument("--measured", action="store_true", help="用观测值做实测平差 + 整体检验 + 粗差探测（默认为设计精度）")
     parser.add_argument("--test", choices=("w", "tau"), default="w", help="粗差探测统计量：Baarda w（默认）或 Pope τ")
     parser.add_argument("--alpha", type=float, default=0.001, help="粗差探测显著性（默认 0.001，|w|>3.29）")
+    parser.add_argument("--reliability-alpha", type=float, default=None, metavar="A0",
+                        help="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）；与 --alpha（粗差探测）分开")
+    parser.add_argument("--reliability-power", type=float, default=None, metavar="P",
+                        help="实测可靠性检验功效（默认 0.80，Baarda 1968）；设计阶段不受此选项影响")
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none",
                         help="附加稳健估计（等价权迭代重加权：IGG-III / Huber；平面、水准、GNSS 三维及联合平差均支持）")
     parser.add_argument("--robust-k0", type=float, default=None, metavar="K0",
@@ -68,6 +72,8 @@ def adjust_main(argv=None):
             parser.error(str(exc))
     if args.vce != "none" and not (args.measured and args.model == "hybrid"):
         parser.error("--vce 只用于 --measured --model hybrid（联合平差）")
+    if (getattr(args, "reliability_alpha", None) is not None or getattr(args, "reliability_power", None) is not None) and not args.measured:
+        parser.error("--reliability-alpha / --reliability-power 只用于 --measured（设计阶段默认不变）")
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
@@ -88,7 +94,9 @@ def adjust_main(argv=None):
                                              leveling_datum=args.leveling_datum, quasi_stable=qs,
                                              vce=args.vce, vce_params={k: v for k, v in (
                                                  ("reference", args.vce_reference),
-                                                 ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None)
+                                                 ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None,
+                                             reliability_alpha=args.reliability_alpha,
+                                             reliability_power=args.reliability_power)
         except MeasuredDataError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -305,6 +313,10 @@ def network_main(argv=None):
     parser.add_argument("--type", choices=("leveling", "gnss3d"), help="网类型（CSV 输入必填；JSON 中可省）")
     parser.add_argument("--test", choices=("w", "tau"), default="w", help="粗差探测：Baarda w 或 Pope τ")
     parser.add_argument("--alpha", type=float, default=0.001, help="数据探测显著性（默认 0.001 → w 临界 3.29）")
+    parser.add_argument("--reliability-alpha", type=float, default=None, metavar="A0",
+                        help="可靠性 α0（双侧，默认 0.001，Baarda 1968）；与 --alpha（数据探测）分开")
+    parser.add_argument("--reliability-power", type=float, default=None, metavar="P",
+                        help="可靠性检验功效（默认 0.80，Baarda 1968）")
     parser.add_argument("--max-remove", type=int, help="最多剔除观测/基线数")
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计（IGG-III / Huber 等价权迭代）")
     parser.add_argument("--robust-k0", type=float, default=None, metavar="K0", help="IGG-III k0（默认 1.5）")
@@ -329,7 +341,9 @@ def network_main(argv=None):
                   "robust_scale": rp["scale"]}
         qs = [x.strip() for x in (args.quasi_stable or "").split(",") if x.strip()] or None
         result = adjust_network_measured(data, test=args.test, alpha=args.alpha, max_remove=args.max_remove,
-                                         datum=args.leveling_datum, quasi_stable=qs, **rk)
+                                         datum=args.leveling_datum, quasi_stable=qs,
+                                         reliability_alpha=args.reliability_alpha,
+                                         reliability_power=args.reliability_power, **rk)
     except (MeasuredNetworkError, OSError, ValueError) as exc:
         print(f"ctrlnet network: {exc}", file=sys.stderr)
         return 2
