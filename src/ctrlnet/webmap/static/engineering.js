@@ -1,5 +1,9 @@
 /* 共享工程桥接；选择仅保留在当前页面，不改变服务端地图工程。 */
-(() => {
+(async () => {
+  // 以 --no-thesis / CTRLNET_THESIS=0 启动时没有 /thesis 与共享工程桥接：不创建面板，并移除论文编辑器入口。
+  let features = {thesis: true};
+  try { const r = await fetch('/api/features'); if (r.ok) features = await r.json(); } catch (error) { /* 旧服务端：按有论文模式处理 */ }
+  if (features.thesis === false) { document.querySelectorAll('.editor-entry').forEach(e => e.remove()); return; }
   const panel = document.createElement('details');
   panel.open = location.pathname === '/thesis';
   panel.id = 'engineering-panel';

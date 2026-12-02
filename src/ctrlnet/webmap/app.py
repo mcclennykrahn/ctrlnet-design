@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from math import isfinite
@@ -19,7 +20,6 @@ from fastapi.staticfiles import StaticFiles
 
 from ..terrain import line_of_sight_height
 from .state import NoDEMError, NoRegistrationDemoError, ProjectStore, UnsolvedScenarioError, default_project_path
-from .thesis_web import ThesisService, create_thesis_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -173,9 +173,16 @@ def create_app(
     *,
     thesis_db: Optional[Path | str] = None,
     tiles_dir: Optional[Path | str] = None,
+    thesis: Optional[bool] = None,
 ) -> FastAPI:
+    """构建应用。
+
+    ``thesis``：是否挂载 ``/thesis`` 论文模式（默认 True，可用环境变量 ``CTRLNET_THESIS=0`` 关闭）。
+    关闭后主应用不加载任何论文专用模块、不创建论文 SQLite，``/api/features`` 报告 ``thesis=false``。
+    """
+    if thesis is None:
+        thesis = os.environ.get("CTRLNET_THESIS", "1").strip().lower() not in ("0", "false", "no", "off")
     store = ProjectStore(project_path)
-    thesis_service = ThesisService(thesis_db)
     app = FastAPI(
         title="CTRLNET 本地网页地图",
         description="SQLite 工程方案切换、DEM 晕渲/等高线、控制点/观测线/误差椭圆、报告下载与影像配准演示",
@@ -245,7 +252,12 @@ def create_app(
         return Response(data, media_type="image/png")
 
     app.state.store = store
-    app.state.thesis = thesis_service
+    app.state.thesis = None
+    app.state.features = {"thesis": bool(thesis)}
+
+    @app.get("/api/features")
+    def features():
+        return dict(app.state.features)
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -1121,9 +1133,9 @@ def create_app(
             headers={"Cache-Control": "public, max-age=3600"},
         )
 
-    from .project_bridge import create_bridge_router
-    app.include_router(create_bridge_router(thesis_service))
-    app.include_router(create_thesis_router(thesis_service))
+    if thesis:
+        from .thesis_mount import mount_thesis
+        mount_thesis(app, thesis_db)
 
     return app
 

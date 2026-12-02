@@ -40,6 +40,7 @@ reconciling valid known allocator counters across every base.
 import copy
 from itertools import product
 from .. import store
+from .editor_core import EDITOR_STATE_KEY
 from .project_bridge import editor_records, gnss_records
 
 
@@ -69,7 +70,7 @@ def rename(path, sid, name, version):
 
 
 def _units(s):
-    state = copy.deepcopy(s['metadata']['thesis_state'])
+    state = copy.deepcopy(s['metadata'][EDITOR_STATE_KEY])
     gnss = [{k:o[k] for k in ('from', 'to', 'sigma_E', 'sigma_N', 'correlation')}
             for o in s['observations'] if o['kind'] == 'gnss']
     return {'topology': state, 'gnss': gnss}
@@ -78,7 +79,7 @@ def _units(s):
 def _same(key, a, b):
     if key != 'topology':
         return a == b
-    from .thesis_web import _ensure_geometry, _refresh_derived
+    from .editor_core import _ensure_geometry, _refresh_derived
     def normalized(value):
         value = copy.deepcopy(value)
         for field in ('created_at', 'updated_at', 'saved_created_at', 'saved_updated_at'):
@@ -120,7 +121,7 @@ def _merge_point_coordinates(base, target, source, point_conflicts=None, choices
     overrides select a whole line, with unkept geometry recomputed afterward.
     Changed endpoint pairs make the entire authored line indivisible.
     """
-    from .thesis_web import _ensure_geometry, _refresh_derived
+    from .editor_core import _ensure_geometry, _refresh_derived
     coordinates = ('x', 'y', 'lon', 'lat')
     groups = (coordinates, ('name',), ('fixed',))
 
@@ -889,9 +890,9 @@ def merge(path, payload):
                                   (target['id'],)).fetchone()
             if parent is None:
                 raise ValueError('目标方案没有快照')
-            metadata = dict(thesis_state=state, merge_parents=[plan['target'], plan['source']],
-                            merge_base=plan['base'], merge_bases=plan['bases'], merge_versions=plan['versions'],
-                            merge_resolutions=resolutions)
+            metadata = {EDITOR_STATE_KEY: state, 'merge_parents': [plan['target'], plan['source']],
+                        'merge_base': plan['base'], 'merge_bases': plan['bases'], 'merge_versions': plan['versions'],
+                        'merge_resolutions': resolutions}
             result = store.save_editor_version(path,
                 dict(id=target['project_id'], name=name, points=points),
                 dict(name=name, observations=observations, metadata=metadata),

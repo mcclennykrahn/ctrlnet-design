@@ -1,4 +1,8 @@
-"""论文编辑器与仪表盘共用的 SQLite 工程桥接，不切换全局地图工程。"""
+"""编辑器与仪表盘共用的 SQLite 工程桥接，不切换全局地图工程。
+
+不依赖论文专用代码：``create_bridge_router(service)`` 只需要一个“草稿提供者”，
+即带 ``repository.path``、``state``、``_lock``、``replace_draft`` 的对象（可选 ``public_state``）。
+"""
 import copy
 import json
 import math
@@ -7,7 +11,7 @@ import numpy as np
 from fastapi import APIRouter, Body, HTTPException
 from .. import store
 from ..exceptions import CtrlnetError
-from .thesis_web import _grade_payload
+from .editor_core import EDITOR_STATE_KEY, _grade_payload, _public_state
 
 
 def editor_records(state):
@@ -70,7 +74,7 @@ def create_bridge_router(service):
                     s['merge_parents'] = s['metadata'].get('merge_parents', [])
                     s['merge_base'] = s['metadata'].get('merge_base')
                     s['merge_bases'] = s['metadata'].get('merge_bases', [s['merge_base']] if s['merge_base'] else [])
-                    s['editable'] = 'thesis_state' in s['metadata']
+                    s['editable'] = EDITOR_STATE_KEY in s['metadata']
                     from ..lifecycle import describe
                     s['lifecycle'] = describe(s['metadata'])
                     s.pop('metadata', None)
@@ -128,7 +132,7 @@ def create_bridge_router(service):
             points, observations = editor_records(state)
             observations += gnss_records(payload.get('gnss', []), points)
             return store.save_editor_version(path, dict(id=payload.get('project_id'), name=name, points=points),
-                dict(name=name, observations=observations, metadata={'thesis_state':state}),
+                dict(name=name, observations=observations, metadata={EDITOR_STATE_KEY: state}),
                 parent_snapshot=payload.get('parent_snapshot'))
         except (ValueError, KeyError, TypeError, OverflowError, sqlite3.IntegrityError, CtrlnetError) as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -146,10 +150,10 @@ def create_bridge_router(service):
     def open_version(sid: str):
         try:
             scenario = store.get_scenario(path, sid)
-            state = copy.deepcopy(scenario['metadata']['thesis_state'])
+            state = copy.deepcopy(scenario['metadata'][EDITOR_STATE_KEY])
             # 保存的是已校验的完整编辑状态，保留论文算例的长度与局部坐标语义。
-            from .thesis_web import _public_state
-            result = _public_state(state)
+            public_state = getattr(service, 'public_state', _public_state)
+            result = public_state(state)
             with service._lock:
                 service.replace_draft(state)
             return result

@@ -45,379 +45,53 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SAMPLE_DIR = REPO_ROOT / "data" / "sample"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_DB = Path(os.environ.get("CTRLNET_THESIS_DB", str(SAMPLE_DIR / "thesis_web.sqlite")))
-DEFAULT_CENTRAL_MERIDIAN = 117.0
-ORIGIN_LAT = 34.200
-ORIGIN_LON = 117.200
-SCHEMA = "ctrlnet.thesis.web/1"
 
 
-class ThesisError(Exception):
-    """带 HTTP 状态码的业务错误。"""
+from .editor_core import (
+    DEFAULT_CENTRAL_MERIDIAN,
+    DEFAULT_PROJECT_NAME,
+    ORIGIN_LAT,
+    ORIGIN_LON,
+    SCHEMA,
+    EditorError,
+    _empty_state as _core_empty_state,
+    _public_state as _core_public_state,
+    _now,
+    _finite,
+    _round,
+    _plane_length_azimuth,
+    _angle_at,
+    _lonlat_from_local,
+    _local_from_lonlat,
+    _projection,
+    _project_xy,
+    _inverse_xy,
+    _point_by_ref,
+    _line_by_id,
+    _angle_by_id,
+    _ids,
+    _reindex_names,
+    _next_name,
+    _touch,
+    _ensure_geometry,
+    _line_geometry,
+    _angle_value,
+    _refresh_derived,
+    _grade_payload,
+)
 
-    def __init__(self, message: str, status_code: int = 400) -> None:
-        super().__init__(message)
-        self.status_code = int(status_code)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _finite(value: Any, field: str) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ThesisError(f"{field} 必须是数值") from None
-    if not isfinite(number):
-        raise ThesisError(f"{field} 必须是有限数值")
-    return number
-
-
-def _round(value: float, digits: int) -> float:
-    return float(f"{float(value):.{int(digits)}f}")
-
-
-def _plane_length_azimuth(
-    x1: float, y1: float, x2: float, y2: float
-) -> Tuple[float, float]:
-    dx = float(x2) - float(x1)
-    dy = float(y2) - float(y1)
-    return hypot(dx, dy), degrees(atan2(dy, dx)) % 360.0
-
-
-def _angle_at(
-    backsight: Mapping[str, Any],
-    station: Mapping[str, Any],
-    foresight: Mapping[str, Any],
-) -> float:
-    _, az_back = _plane_length_azimuth(
-        float(station["x"]), float(station["y"]), float(backsight["x"]), float(backsight["y"])
-    )
-    _, az_fore = _plane_length_azimuth(
-        float(station["x"]), float(station["y"]), float(foresight["x"]), float(foresight["y"])
-    )
-    return (az_fore - az_back) % 360.0
-
-
-def _lonlat_from_local(x: float, y: float) -> Tuple[float, float]:
-    """把算例 2 的局部平面坐标放到徐州附近。
-
-    局部坐标以已知点 8 为原点；这里用高斯反算把它锚定到
-    ``ORIGIN_LAT/ORIGIN_LON`` 对应的平面位置，保证“反算经纬度 → 地图点击
-    → 正算平面坐标”能还原同一组局部坐标（往返误差 < 1e-6 m），而不是用
-    固定 110574 m/° 的近似换算引入米级缩放。
-    """
-    origin_x, origin_y = gauss_forward(
-        ORIGIN_LAT, ORIGIN_LON, central_meridian=DEFAULT_CENTRAL_MERIDIAN
-    )
-    lat, lon = gauss_inverse(
-        origin_x + float(x),
-        origin_y + float(y),
-        central_meridian=DEFAULT_CENTRAL_MERIDIAN,
-    )
-    return lon, lat
-
-
-def _local_from_lonlat(lon: float, lat: float) -> Tuple[float, float]:
-    origin_x, origin_y = gauss_forward(
-        ORIGIN_LAT, ORIGIN_LON, central_meridian=DEFAULT_CENTRAL_MERIDIAN
-    )
-    x, y = gauss_forward(
-        float(lat), float(lon), central_meridian=DEFAULT_CENTRAL_MERIDIAN
-    )
-    return x - origin_x, y - origin_y
-
-
-def _projection(state):
-    raw = state.get("projection", {})
-    cm = _finite(raw.get("central_meridian", 117), "中央子午线")
-    width = _finite(raw.get("zone_width", 3), "带宽")
-    convention = raw.get("convention", "gauss")
-    fe = _finite(raw.get("false_easting_m", 500000), "假东")
-    if not -180 <= cm <= 180 or width not in (3, 6) or convention not in ("gauss", "utm") or abs(fe) > 10000000:
-        raise ThesisError("投影参数无效：中央子午线 -180～180，带宽 3/6，约定 gauss/utm")
-    return dict(central_meridian=cm, zone_width=width, convention=convention,
-                false_easting_m=fe, zone_number=round(cm / width) if convention == "gauss" else round((cm + 183) / 6),
-                ellipsoid="CGCS2000" if convention == "gauss" else "WGS84",
-                axis="x 北 / y 东（m）", map_crs="WGS84 / EPSG:3857")
-
-
-def _project_xy(state, lat, lon):
-    p = _projection(state)
-    if abs(lon - p["central_meridian"]) > p["zone_width"] / 2 or not -85 < lat < 85:
-        raise ThesisError(f"跨带/带外坐标：超出中央子午线 {p['central_meridian']}° 的 {p['zone_width']}° 带")
-    x, y = gauss_forward(lat, lon, central_meridian=p["central_meridian"],
-                         zone_width=p["zone_width"], false_easting=0, ellipsoid=p["ellipsoid"])
-    k = .9996 if p["convention"] == "utm" else 1
-    return x * k, y * k + p["false_easting_m"]
-
-
-def _inverse_xy(state, x, y):
-    p = _projection(state)
-    k = .9996 if p["convention"] == "utm" else 1
-    return gauss_inverse(x / k, (y - p["false_easting_m"]) / k,
-                         central_meridian=p["central_meridian"], zone_width=p["zone_width"],
-                         false_easting=0, ellipsoid=p["ellipsoid"])
+# 兼容别名：旧代码与测试仍从本模块导入 ThesisError。
+ThesisError = EditorError
 
 
 def _empty_state(name: str = "未命名论文工程") -> Dict[str, Any]:
-    return {
-        "schema": SCHEMA,
-        "name": name,
-        "created_at": _now(),
-        "updated_at": _now(),
-        "points": [],
-        "lines": [],
-        "angles": [],
-        "network": {
-            "grade": "二级",
-            "observed_edges": [],
-            "observed_angles": [],
-            "added_edges": [],
-            "added_angles": [],
-            "tolerance_mm": 20.0,
-            "ellipse_scale": 2000.0,
-            "show_ellipses": True,
-        },
-        "seq": {"point": 0, "line": 0, "angle": 0},
-    }
-
-
-def _point_by_ref(state: Mapping[str, Any], ref: Any) -> Dict[str, Any]:
-    text = str(ref).strip()
-    if not text:
-        raise ThesisError("点号不能为空")
-    for point in state.get("points", []):
-        if str(point.get("id")) == text:
-            return point
-    for point in state.get("points", []):
-        if str(point.get("name")) == text:
-            return point
-    raise ThesisError(f"不存在点 {text!r}", status_code=404)
-
-
-def _line_by_id(state: Mapping[str, Any], line_id: str) -> Dict[str, Any]:
-    for line in state.get("lines", []):
-        if str(line.get("id")) == str(line_id):
-            return line
-    raise ThesisError(f"不存在线 {line_id!r}", status_code=404)
-
-
-def _angle_by_id(state: Mapping[str, Any], angle_id: str) -> Dict[str, Any]:
-    for angle in state.get("angles", []):
-        if str(angle.get("id")) == str(angle_id):
-            return angle
-    raise ThesisError(f"不存在角 {angle_id!r}", status_code=404)
-
-
-def _ids(values: Any, allowed: set[str], label: str) -> List[str]:
-    if values is None:
-        return []
-    if not isinstance(values, (list, tuple, set)):
-        raise ThesisError(f"{label} 必须是数组")
-    result: List[str] = []
-    for value in values:
-        text = str(value)
-        if text and text not in allowed:
-            raise ThesisError(f"{label} 中存在无效编号 {text!r}")
-        if text and text not in result:
-            result.append(text)
-    return result
-
-
-def _reindex_names(state: Dict[str, Any]) -> None:
-    """按当前顺序重排点名/线号/角号；引用使用稳定 id，不受影响。"""
-    for index, point in enumerate(state.get("points", []), start=1):
-        point["name"] = str(index)
-    for index, line in enumerate(state.get("lines", []), start=1):
-        line["name"] = index
-    for index, angle in enumerate(state.get("angles", []), start=1):
-        angle["name"] = index
-
-
-def _next_name(state: Mapping[str, Any], key: str) -> int:
-    existing = [
-        int(item.get("name"))
-        for item in state.get(key, [])
-        if str(item.get("name", "")).isdigit()
-    ]
-    return max([*existing, 0]) + 1
-
-
-def _touch(state: Dict[str, Any]) -> None:
-    state["updated_at"] = _now()
-
-
-def _ensure_geometry(state: Dict[str, Any]) -> None:
-    """按工程投影补齐坐标；旧工程沿用徐州默认值。"""
-    for point in state.get("points", []):
-        lon = point.get("lon")
-        lat = point.get("lat")
-        x = point.get("x")
-        y = point.get("y")
-        if (x is None or y is None) and lon is not None and lat is not None:
-            x, y = _project_xy(state, float(lat), float(lon))
-            point["x"], point["y"] = x, y
-        if (lon is None or lat is None) and x is not None and y is not None:
-            ox, oy = _project_xy(state, ORIGIN_LAT, ORIGIN_LON) if abs(float(x)) < 100000 else (0, 0)
-            lat, lon = _inverse_xy(state, float(x) + ox, float(y) + oy)
-            point["lon"], point["lat"] = lon, lat
-        if x is None or y is None or lon is None or lat is None:
-            raise ThesisError(f"点 {point.get('name')!r} 缺少坐标")
-        point["x"] = float(x)
-        point["y"] = float(y)
-        point["lon"] = float(lon)
-        point["lat"] = float(lat)
-        point["fixed"] = bool(point.get("fixed", False))
-
-
-def _line_geometry(state: Mapping[str, Any], line: Mapping[str, Any]) -> Tuple[float, float]:
-    a = _point_by_ref(state, line.get("from"))
-    b = _point_by_ref(state, line.get("to"))
-    return _plane_length_azimuth(a["x"], a["y"], b["x"], b["y"])
-
-
-def _angle_value(state: Mapping[str, Any], angle: Mapping[str, Any]) -> float:
-    b = _point_by_ref(state, angle.get("backsight"))
-    s = _point_by_ref(state, angle.get("station"))
-    f = _point_by_ref(state, angle.get("foresight"))
-    return _angle_at(b, s, f)
-
-
-def _refresh_derived(state: Dict[str, Any]) -> None:
-    for line in state.get("lines", []):
-        length, azimuth = _line_geometry(state, line)
-        if line.get("_keep_length"):
-            line["length"] = float(line.get("length", length))
-        else:
-            line["length"] = length
-        if line.get("_keep_azimuth"):
-            line["azimuth"] = float(line.get("azimuth", azimuth))
-        else:
-            line["azimuth"] = azimuth
-    for angle in state.get("angles", []):
-        angle["value"] = _angle_value(state, angle)
+    """``/thesis`` 页面的空工程（仅默认名称带“论文”字样；不含任何点位或算例）。"""
+    return _core_empty_state(name)
 
 
 def _public_state(state: Dict[str, Any]) -> Dict[str, Any]:
-    _ensure_geometry(state)
-    _refresh_derived(state)
-    network = state.get("network", {})
-    point_by_id = {str(p["id"]): p for p in state.get("points", [])}
-    lines = []
-    for line in state.get("lines", []):
-        a = point_by_id[str(line["from"])]
-        b = point_by_id[str(line["to"])]
-        lines.append(
-            {
-                "id": line["id"],
-                "name": int(line.get("name", 0)),
-                "from": line["from"],
-                "to": line["to"],
-                "from_name": a["name"],
-                "to_name": b["name"],
-                "length": _round(line["length"], 4),
-                "azimuth": _round(line["azimuth"], 4),
-                "status": (
-                    "added"
-                    if line["id"] in network.get("added_edges", [])
-                    else "observed"
-                    if line["id"] in network.get("observed_edges", [])
-                    else "graph"
-                ),
-            }
-        )
-    angles = []
-    for angle in state.get("angles", []):
-        b = point_by_id[str(angle["backsight"])]
-        s = point_by_id[str(angle["station"])]
-        f = point_by_id[str(angle["foresight"])]
-        angles.append(
-            {
-                "id": angle["id"],
-                "name": int(angle.get("name", 0)),
-                "backsight": angle["backsight"],
-                "station": angle["station"],
-                "foresight": angle["foresight"],
-                "backsight_name": b["name"],
-                "station_name": s["name"],
-                "foresight_name": f["name"],
-                "value": _round(angle["value"], 4),
-                "status": (
-                    "added"
-                    if angle["id"] in network.get("added_angles", [])
-                    else "observed"
-                    if angle["id"] in network.get("observed_angles", [])
-                    else "graph"
-                ),
-            }
-        )
-    points = []
-    for point in state.get("points", []):
-        points.append(
-            {
-                "id": point["id"],
-                "name": point["name"],
-                "lon": float(point["lon"]),
-                "lat": float(point["lat"]),
-                "x": float(point["x"]),
-                "y": float(point["y"]),
-                "fixed": bool(point.get("fixed", False)),
-            }
-        )
-    lengths = [line["length"] for line in lines]
-    mean_side = float(np.mean(lengths)) if lengths else 0.0
-    try:
-        suggested = suggest_grade(mean_side).name if mean_side > 0 else str(network.get("grade", "二级"))
-    except ValueError:
-        suggested = str(network.get("grade", "二级"))
-    payload = {
-        "projection": dict(_projection(state),
-            local=any(abs(p["x"]) < 100000 for p in points),
-            note="局部平面锚定徐州原点" if any(abs(p["x"]) < 100000 for p in points) else "工程投影；WGS84 显示未应用基准七参数"),
-        "schema": state.get("schema", SCHEMA),
-        "name": state.get("name", "未命名论文工程"),
-        "created_at": state.get("created_at"),
-        "updated_at": state.get("updated_at"),
-        "points": points,
-        "lines": lines,
-        "angles": angles,
-        "network": {
-            "grade": str(network.get("grade", "二级")),
-            "observed_edges": list(network.get("observed_edges", [])),
-            "observed_angles": list(network.get("observed_angles", [])),
-            "added_edges": list(network.get("added_edges", [])),
-            "added_angles": list(network.get("added_angles", [])),
-            "tolerance_mm": float(network.get("tolerance_mm", 20.0)),
-            "ellipse_scale": float(network.get("ellipse_scale", 200.0)),
-            "show_ellipses": bool(network.get("show_ellipses", True)),
-        },
-        "seq": dict(state.get("seq", {})),
-        "summary": {
-            "n_points": len(points),
-            "n_known": sum(1 for point in points if point["fixed"]),
-            "n_unknown": sum(1 for point in points if not point["fixed"]),
-            "n_lines": len(lines),
-            "n_angles": len(angles),
-            "avg_side_m": _round(mean_side, 4),
-            "suggested_grade": suggested,
-        },
-        "grade_table": [
-            {
-                "name": grade.name,
-                "mean_side_km": grade.mean_side_km,
-                "angle_sigma_arcsec": grade.angle_sigma_arcsec,
-                "a_mm": grade.a_mm,
-                "b_ppm": grade.b_ppm,
-                "max_relative_denominator": grade.max_relative_denominator,
-            }
-            for grade in GRADES
-        ],
-        "basemap": _basemap_payload(),
-        "basemap_preference": state.get("basemap_preference"),
-        "offline": True,
-        "server_bind": "127.0.0.1",
-    }
+    payload = _core_public_state(state)
+    payload["basemap"] = _basemap_payload()
     return payload
 
 
@@ -436,21 +110,6 @@ def _basemap_payload() -> Dict[str, Any]:
     payload["png_exists"] = png_path.exists()
     payload["png_bytes"] = png_path.stat().st_size if png_path.exists() else 0
     return payload
-
-
-def _grade_payload(name: str) -> Dict[str, Any]:
-    try:
-        grade = get_grade(name)
-    except ValueError as exc:
-        raise ThesisError(str(exc)) from exc
-    return {
-        "name": grade.name,
-        "mean_side_km": grade.mean_side_km,
-        "angle_sigma_arcsec": grade.angle_sigma_arcsec,
-        "a_mm": grade.a_mm,
-        "b_ppm": grade.b_ppm,
-        "max_relative_denominator": grade.max_relative_denominator,
-    }
 
 
 def _calculate_impl(
@@ -829,6 +488,11 @@ class ThesisService:
                 self._undo, self._redo = draft["undo"], draft["redo"]
         finally:
             conn.close()
+
+    @staticmethod
+    def public_state(state):
+        """供共享工程桥接使用的公开状态（含 /thesis 离线底图元数据）。"""
+        return _public_state(state)
 
     def _persist_draft(self):
         conn = connect(self.repository.path)

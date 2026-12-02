@@ -45,6 +45,8 @@ from .reliability import analyze_reliability
 
 SCHEMA_VERSION = "2.0"
 ENGINE_VERSION = __version__
+# Scenario-metadata key holding a full editor topology (historic value kept for saved-data compatibility).
+EDITOR_STATE_KEY = "thesis_state"
 DESIGN_REVISION = 3  # design results carry a-priori error ellipses (older cached entries are recomputed)
 
 _SCHEMA_SQL = """
@@ -1984,7 +1986,7 @@ def save_editor_version(
                 if row is None or row["project_id"] != pid:
                     raise ValueError("父快照不存在或不属于此工程")
                 parent = _fetch_scenario_dict(conn, row["scenario_id"], include_observations=True)
-                if "thesis_state" not in parent["metadata"]:
+                if EDITOR_STATE_KEY not in parent["metadata"]:
                     raise ValueError("父方案不是可编辑论文方案")
             elif conn.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
                 raise ValueError("已有工程必须从明确快照派生")
