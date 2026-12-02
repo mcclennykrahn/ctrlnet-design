@@ -214,6 +214,56 @@ def check_robust(page, base, kind):
     return rec
 
 
+def check_vce(page, base):
+    """Variance component estimation (hybrid model): the panel's method / reference group / minimum redundancy reach the
+    server, the detail block lists one row per group and per iteration, the summary row and the report links carry the
+    option, the downloaded Markdown report has the section, and the separate model refuses it (HTTP 422)."""
+    def run(method, ref='', minred=''):
+        page.select_option('#measured-vce', method)
+        page.select_option('#measured-vce-reference', ref)
+        page.fill('#measured-vce-minred', minred)
+        page.evaluate('window.ctrlnetMeasured = null')
+        page.click('#measured-run')
+        page.wait_for_function('window.ctrlnetMeasured && !document.querySelector("#measured-result").hidden', timeout=120000)
+        return page.evaluate('window.ctrlnetMeasured')
+
+    rec = {}
+    page.select_option('#measured-robust', 'none')
+    data = run('helmert')
+    v = data['vce']
+    assert v['method'] == 'helmert' and v['converged'] and [g['group'] for g in v['groups']] == ['distance', 'angle', 'leveling', 'gnss3d']
+    assert data['snooping']['removed'] == ['L34']
+    assert not page.evaluate('document.querySelector("#measured-vce-detail").hidden')
+    assert page.locator('#measured-vce-detail table.vce-groups tbody tr').count() == 4
+    assert page.locator('#measured-vce-detail table.vce-history tbody tr').count() == v['iterations']
+    vtext = page.inner_text('#measured-vce-detail')
+    assert 'Helmert 严密公式' in vtext and '多余度过小，未估计' in vtext and '顺序：' in vtext, vtext[:400]
+    assert '方差分量 Helmert' in page.inner_text('#measured-summary')
+    page.locator('#measured-vce-detail').screenshot(path=str(out / 'hybrid-vce-detail.png'))
+    rec['helmert'] = {g['group']: [round(g['factor'], 4), g['status'], round(g['redundancy'], 2)] for g in v['groups']}
+    rec['iterations'] = v['iterations']
+    ref = run('forstner', ref='gnss3d', minred='1')
+    g = {x['group']: x for x in ref['vce']['groups']}
+    assert ref['vce']['method'] == 'forstner' and ref['vce']['reference'] == 'gnss3d'
+    assert g['gnss3d']['factor'] == 1.0 and g['gnss3d']['status'] == 'reference' and g['angle']['status'] == 'estimated'
+    assert g['distance']['status'] == 'low_redundancy' and g['distance']['factor'] == 1.0  # drifts to r < 1: back to 1
+    assert ref['vce']['min_redundancy'] == 1.0
+    rec['forstner_reference'] = {k: [round(x['factor'], 4), x['status']] for k, x in g.items()}
+    links = page.evaluate('[...document.querySelectorAll("a")].map(a => a.getAttribute("href") || "").filter(h => h.includes("/api/report"))')
+    assert links and all('vce=forstner' in h and 'vce_reference=gnss3d' in h and 'vce_min_redundancy=1' in h for h in links), links
+    md = page.request.get(base + '/api/report?scenario=base&format=md&measured_model=hybrid&measured_zeta=plane&vce=helmert')
+    assert md.status == 200 and '方差分量估计（Helmert 严密公式）' in md.text(), md.status
+    plain = page.request.get(base + '/api/report?scenario=base&format=md&measured_model=hybrid&measured_zeta=plane')
+    assert plain.status == 200 and '方差分量估计' not in plain.text()
+    bad = page.request.get(base + '/api/adjust/measured?scenario=base&model=separate&vce=helmert')
+    assert bad.status == 422 and '联合平差' in bad.text(), bad.status
+    bad = page.request.get(base + '/api/report?scenario=base&format=md&measured_model=separate&vce=helmert')
+    assert bad.status == 400, bad.status
+    run('none')
+    assert page.evaluate('document.querySelector("#measured-vce-detail").hidden') and 'vce' not in page.evaluate('window.ctrlnetMeasured')
+    return rec
+
+
 def check_closures(page, base, kind):
     """Pre-adjustment closure panel: browser result == /api/closures JSON, one table row per loop / route /
     repeat, '超限' cells == n_failed, book misclosures (Ghilani 12.1: −12 / −6 / +10 mm, +40 mm in the loops
@@ -1116,6 +1166,8 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                                 'removed': gd['snooping']['removed']}
                 page.locator('#measured-panel').screenshot(path=str(out / 'hybrid-grid-measured-panel.png'))
             rec['robust'] = check_robust(page, base, kind)
+            if kind == 'hybrid':
+                rec['vce'] = check_vce(page, base)
             rec['closures'] = check_closures(page, base, kind)
             rec['china_crs'] = check_china_crs(page, base)
             rec['project_crs'] = check_project_crs(page, base)

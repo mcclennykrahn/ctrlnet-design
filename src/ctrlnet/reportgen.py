@@ -369,9 +369,23 @@ def _figure_measured(result: Mapping[str, Any], path: Path) -> None:
         plt.close(fig)
 
 
+def _vce_arg(measured: Optional[Mapping[str, Any]]) -> str:
+    """Report CLI options that reproduce the variance-component run of a hybrid measured result."""
+    v = (measured or {}).get("vce")
+    if not v:
+        return ""
+    out = f" --vce {v['method']}"
+    if v.get("reference"):
+        out += f" --vce-reference {v['reference']}"
+    if v.get("min_redundancy") is not None and abs(float(v["min_redundancy"]) - 2.0) > 1e-12:
+        out += f" --vce-min-redundancy {v['min_redundancy']:g}"
+    return out
+
+
 def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, test: str,
                          model: str = "separate", zeta: str = "none",
-                         leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None
+                         leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None,
+                         vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None
                          ) -> Tuple[Optional[Dict[str, Any]], str]:
     """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
     if mode == "off":
@@ -384,7 +398,8 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                 "网页面板「模型 → 联合」后再下载报告）。")
     try:
         return run_measured_adjustment(project_path, scenario_id, test=test, model=model, zeta=zeta,
-                                       leveling_datum=leveling_datum, quasi_stable=quasi_stable), ""
+                                       leveling_datum=leveling_datum, quasi_stable=quasi_stable,
+                                       vce=vce, vce_params=vce_params), ""
     except MeasuredDataError as exc:
         if mode == "on":
             raise
@@ -572,6 +587,8 @@ def _collect(
     closure_options: Optional[Mapping[str, Any]] = None,
     leveling_datum: Any = None,
     quasi_stable: Optional[Sequence[str]] = None,
+    vce: Optional[str] = None,
+    vce_params: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -677,7 +694,7 @@ def _collect(
             hybrid_design_note = str(exc)
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta,
-                                                          leveling_datum, quasi_stable)
+                                                          leveling_datum, quasi_stable, vce, vce_params)
     if measured_result is not None:  # ellipses at the report's confidence level, tolerance checked at that level
         from .ellipses import apply_result_ellipse_options
         measured_result = apply_result_ellipse_options(measured_result, confidence, measured_tolerance)
@@ -1256,6 +1273,7 @@ def render_markdown(data: Mapping[str, Any]) -> str:
         f"--scenario {data['scenario_id']} --out outputs/report"
         + (f" --measured-model hybrid --measured-zeta {data['measured'].get('zeta_model')}"
            if (data.get("measured") or {}).get("network_type") == "hybrid" else "")
+        + _vce_arg(data.get("measured"))
         + _tolerance_arg(data.get("measured"))
         + _closure_args(data)
         + _repro_confidence(data)
@@ -1746,6 +1764,8 @@ def build_report(
     closure_options: Optional[Mapping[str, Any]] = None,
     leveling_datum: Any = None,
     quasi_stable: Optional[Sequence[str]] = None,
+    vce: Optional[str] = None,
+    vce_params: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -1769,6 +1789,8 @@ def build_report(
         closure_options=closure_options,
         leveling_datum=leveling_datum,
         quasi_stable=quasi_stable,
+        vce=vce,
+        vce_params=vce_params,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1796,6 +1818,8 @@ def write_report(
     closure_options: Optional[Mapping[str, Any]] = None,
     leveling_datum: Any = None,
     quasi_stable: Optional[Sequence[str]] = None,
+    vce: Optional[str] = None,
+    vce_params: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -1812,6 +1836,8 @@ def write_report(
         closure_options=closure_options,
         leveling_datum=leveling_datum,
         quasi_stable=quasi_stable,
+        vce=vce,
+        vce_params=vce_params,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1853,6 +1879,8 @@ def render_html_report(
     closure_options: Optional[Mapping[str, Any]] = None,
     leveling_datum: Any = None,
     quasi_stable: Optional[Sequence[str]] = None,
+    vce: Optional[str] = None,
+    vce_params: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -1868,6 +1896,8 @@ def render_html_report(
             closure_options=closure_options,
             leveling_datum=leveling_datum,
             quasi_stable=quasi_stable,
+            vce=vce,
+            vce_params=vce_params,
         )
         return str(data["html"])
 
@@ -1902,6 +1932,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="误差椭圆节的相对精度限差，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D，置信水平见 --confidence）")
     parser.add_argument("--measured-zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型")
+    parser.add_argument("--vce", choices=("none", "helmert", "forstner"), default="none",
+                        help="联合平差的方差分量估计（需 --measured-model hybrid）")
+    parser.add_argument("--vce-reference", choices=("distance", "angle", "leveling", "gnss3d"), default=None,
+                        help="方差分量基准组（因子固定为 1）")
+    parser.add_argument("--vce-min-redundancy", type=float, default=None, help="组多余度小于该值不估计（默认 2）")
     parser.add_argument("--closure-grade", default="3", help="闭合差检核节的水准等级 2 / 3 / 4 或系数 k（mm/√km），默认 3")
     parser.add_argument("--gnss-a", type=float, default=10.0, help="闭合差检核节的 GNSS 接收机标称固定误差 a（mm），默认 10")
     parser.add_argument("--gnss-b", type=float, default=5.0, help="闭合差检核节的 GNSS 接收机标称比例误差 b（ppm），默认 5")
@@ -1914,6 +1949,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--max-async-n", type=int, default=None, help="自定义边数上限")
     parser.add_argument("--mean-length-km", type=float, default=None, help="自定义平均边长上限 km")
     args = parser.parse_args(argv)
+    if args.vce != "none" and args.measured_model != "hybrid":
+        parser.error("--vce 需要 --measured-model hybrid（联合平差）")
     from .closures import ClosureError, normalize_closure_options
     try:
         closure_options = normalize_closure_options({"grade": args.closure_grade, "a_mm": args.gnss_a, "b_ppm": args.gnss_b,
@@ -1953,6 +1990,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             measured_tolerance=args.measured_tolerance,
             closure_options=closure_options,
             pdf=args.pdf,
+            vce=args.vce,
+            vce_params={k: v for k, v in (("reference", args.vce_reference),
+                                          ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None,
         )
     except Exception as exc:
         print(f"[error] 报告生成失败：{exc}")

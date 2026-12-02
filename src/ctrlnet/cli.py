@@ -34,6 +34,13 @@ def adjust_main(argv=None):
                         help="水准基准：auto（默认：有 sigma_H 则加权，否则固定）/ fixed / weighted / free / quasi")
     parser.add_argument("--quasi-stable", default=None, metavar="NAMES",
                         help="拟稳点名，逗号分隔（与 --leveling-datum quasi 一起使用）")
+    parser.add_argument("--vce", choices=("none", "helmert", "forstner"), default="none",
+                        help="方差分量估计（仅 --measured --model hybrid）：helmert（严密公式）/ forstner（迭代比值式），"
+                             "距离 / 角度 / 水准 / GNSS 基线各一组")
+    parser.add_argument("--vce-reference", choices=("distance", "angle", "leveling", "gnss3d"), default=None,
+                        help="基准组（因子固定为 1，其余为相对值；默认各组全估计）")
+    parser.add_argument("--vce-min-redundancy", type=float, default=None, metavar="R",
+                        help="组多余度小于 R 时不估计（默认 2；软件规则，可调）")
     parser.add_argument("--format", choices=("json", "md", "csv", "obs-csv", "ellipse-csv", "geojson", "dxf"), default="json",
                         help="输出格式（md/csv/obs-csv 仅用于 --measured；设计模式下 ellipse-csv/geojson/dxf 导出先验误差椭圆）")
     parser.add_argument("--tolerance", help="相对误差椭圆限差检核，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D；设计模式按先验 χ² 椭圆）")
@@ -57,6 +64,8 @@ def adjust_main(argv=None):
             parse_tolerance(args.tolerance)
         except ValueError as exc:
             parser.error(str(exc))
+    if args.vce != "none" and not (args.measured and args.model == "hybrid"):
+        parser.error("--vce 只用于 --measured --model hybrid（联合平差）")
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
@@ -74,7 +83,10 @@ def adjust_main(argv=None):
             result = run_measured_adjustment(args.project, args.scenario, test=args.test, alpha=args.alpha,
                                              robust=args.robust, force=args.force, model=args.model, zeta=args.zeta,
                                              robust_params=rp or None,
-                                             leveling_datum=args.leveling_datum, quasi_stable=qs)
+                                             leveling_datum=args.leveling_datum, quasi_stable=qs,
+                                             vce=args.vce, vce_params={k: v for k, v in (
+                                                 ("reference", args.vce_reference),
+                                                 ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None)
         except MeasuredDataError as exc:
             print(str(exc), file=sys.stderr)
             return 2

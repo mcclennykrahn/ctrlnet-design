@@ -911,6 +911,13 @@
     if (ldat && ldat.value && ldat.value !== "auto") query += "&leveling_datum=" + encodeURIComponent(ldat.value);
     const qst = document.getElementById("measured-quasi-stable");
     if (qst && qst.value.trim()) query += "&quasi_stable=" + encodeURIComponent(qst.value.trim());
+    const vq = document.getElementById("measured-vce");  // variance components of the report's hybrid section
+    if (vq && model && model.value === "hybrid" && vq.value !== "none") {
+      query += "&vce=" + encodeURIComponent(vq.value);
+      const vr = document.getElementById("measured-vce-reference"), vm = document.getElementById("measured-vce-minred");
+      if (vr && vr.value) query += "&vce_reference=" + encodeURIComponent(vr.value);
+      if (vm && String(vm.value).trim() !== "") query += "&vce_min_redundancy=" + encodeURIComponent(String(vm.value).trim());
+    }
     const tol = document.getElementById("measured-tolerance");  // the report's ellipse section checks the same tolerance
     if (tol && tol.value.trim()) query += "&tolerance=" + encodeURIComponent(tol.value.trim());
     const conf = document.getElementById("measured-confidence");  // …at the same ellipse confidence level
@@ -1406,7 +1413,7 @@
     setupGeoid();
     setupGridshift();
     const run = document.getElementById("measured-run");
-    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence"].forEach(id => {
+    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", updateReportLinks);
     });
@@ -1433,7 +1440,7 @@
     function query(extra) {
       return "/api/adjust/measured?scenario=" + encodeURIComponent(state.selectedScenario) +
         "&test=" + encodeURIComponent(document.getElementById("measured-test").value) +
-        "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) + robustParams() +
+        "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) + robustParams() + vceQuery() +
         "&model=" + encodeURIComponent(document.getElementById("measured-model").value) +
         "&zeta=" + encodeURIComponent(document.getElementById("measured-zeta").value) +
         (function(){ const d=document.getElementById("measured-leveling-datum");
@@ -1443,6 +1450,65 @@
         (document.getElementById("measured-tolerance").value.trim()
           ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") +
         confQuery() + (extra || "");
+    }
+    // variance component estimation (hybrid model only): method, reference group, minimum group redundancy
+    function vceQuery() {
+      const m = document.getElementById("measured-vce"), mod = document.getElementById("measured-model");
+      if (!m || m.value === "none" || !mod || mod.value !== "hybrid") return "";
+      const ref = document.getElementById("measured-vce-reference"), mr = document.getElementById("measured-vce-minred");
+      let s = "&vce=" + encodeURIComponent(m.value);
+      if (ref && ref.value) s += "&vce_reference=" + encodeURIComponent(ref.value);
+      if (mr && String(mr.value).trim() !== "") s += "&vce_min_redundancy=" + encodeURIComponent(String(mr.value).trim());
+      return s;
+    }
+    function renderVce(data) {
+      const host = document.getElementById("measured-vce-detail");
+      host.textContent = "";
+      const v = data && data.vce;
+      host.hidden = !v;
+      if (!v) return;
+      const status = {estimated: "已估计", reference: "基准组", low_redundancy: "多余度过小，未估计", negative: "负方差，取下限", floor: "低于下限，取下限", cap: "超过上限，取上限"};
+      const det = document.createElement("details"); det.className = "measured-vce-block"; det.open = true;
+      const sum = document.createElement("summary");
+      sum.textContent = "方差分量估计 · " + (v.method === "helmert" ? "Helmert 严密公式" : "Förstner 迭代式") + "：迭代 " + v.iterations + " 次，" + (v.converged ? "收敛" : "未收敛") +
+        (v.reference ? "，基准组 " + (({distance: "距离", angle: "角度", leveling: "水准", gnss3d: "GNSS 基线"})[v.reference] || v.reference) : "，各组全部估计");
+      det.append(sum);
+      const add = (text, cls) => { const p = document.createElement("p"); p.className = "measured-hint" + (cls ? " " + cls : ""); p.textContent = text; det.append(p); };
+      if (v.prior) add("估计前（先验随机模型）：σ̂0 = " + fmt(v.prior.sigma0_hat, 3) + "，χ² " + (v.prior.passed ? "通过" : "拒绝") + "；Baarda 剔除 " + ((v.prior.removed || []).join(", ") || "无"), v.prior.passed ? "pass" : "fail");
+      add("因子 f 乘以该组先验方差（f = 1 表示先验精度合适）；σ 因子 = √f。" + (v.reference ? "" : "各组全估计时总 vᵀPv 等于自由度，整体 χ² 必然通过，请看下表各组检验。"));
+      const tbl = document.createElement("table"); tbl.className = "measured-table vce-groups";
+      const thead = document.createElement("thead"), hr = document.createElement("tr");
+      ["组", "行数", "多余度 r（先验权 / 终）", "方差因子 f", "σ 因子", "f 的置信区间", "先验模型组内 χ²", "状态"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.append(th); });
+      thead.append(hr); tbl.append(thead);
+      const tb = document.createElement("tbody");
+      (v.groups || []).forEach(g => {
+        const tr = document.createElement("tr"); tr.dataset.group = g.group; tr.className = g.status === "estimated" || g.status === "reference" ? "ok" : "flagged";
+        const iv = g.factor_interval, gt = g.group_test_initial;
+        [g.label, g.n_rows, fmt(g.redundancy_prior, 2) + " / " + fmt(g.redundancy, 2), fmt(g.factor, 4), fmt(g.sigma_factor, 4),
+         iv ? "[" + fmt(iv.lower, 3) + ", " + fmt(iv.upper, 3) + "]" : "—",
+         gt ? fmt(gt.statistic, 2) + " ∈ [" + fmt(gt.lower, 2) + ", " + fmt(gt.upper, 2) + "] " + (gt.passed ? "通过" : "不通过") : "—",
+         status[g.status] || g.status].forEach(text => { const td = document.createElement("td"); td.textContent = text; tr.append(td); });
+        tb.append(tr);
+      });
+      tbl.append(tb);
+      const w1 = document.createElement("div"); w1.className = "measured-table-wrap"; w1.append(tbl); det.append(w1);
+      const t2 = document.createElement("table"); t2.className = "measured-table vce-history";
+      const h2 = document.createElement("thead"), hr2 = document.createElement("tr");
+      ["迭代"].concat((v.groups || []).map(g => g.label.split("（")[0] + " f"), ["max|ŝ−1|"]).forEach(h => { const th = document.createElement("th"); th.textContent = h; hr2.append(th); });
+      h2.append(hr2); t2.append(h2);
+      const b2 = document.createElement("tbody");
+      (v.history || []).forEach(h => {
+        const tr = document.createElement("tr");
+        [h.iteration].concat((v.groups || []).map(g => fmt(h.factors[g.group], 4)), [fmt(h.max_change, 5)])
+          .forEach(text => { const td = document.createElement("td"); td.textContent = text; tr.append(td); });
+        b2.append(tr);
+      });
+      t2.append(b2);
+      const w2 = document.createElement("div"); w2.className = "measured-table-wrap"; w2.append(t2); det.append(w2);
+      (v.rounds || []).forEach(r => add("Baarda 轮 " + r.round + "：估计所用剔除集 " + ((r.removed_before || []).join(", ") || "无") + " → 按缩放协方差重新探测 " + ((r.removed_after || []).join(", ") || "无")));
+      (v.notes || []).forEach(n => add(n, "fail"));
+      add("顺序：" + (v.order || ""));
+      host.append(det);
     }
     function robustParams() {
       let out = "";
@@ -1697,6 +1763,8 @@
       row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
       row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
       if (data.robust) row(dl, "稳健 " + data.robust.method, "淘汰 " + ((data.robust.rejected || []).join(", ") || "无") + "；降权 " + ((data.robust.downweighted || []).join(", ") || "无") + "（明细见下方）");
+      if (data.vce) row(dl, "方差分量 " + (data.vce.method === "helmert" ? "Helmert" : "Förstner"),
+        (data.vce.groups || []).map(g => g.label.split("（")[0] + " f=" + fmt(g.factor, 3)).join("；") + "（明细见下方）", data.vce.converged ? "pass" : "fail");
       (sn.history || []).filter(x => (x.tied_with || []).length).forEach(x =>
         row(dl, "无法区分", x.removed + " 与 " + x.tied_with.join(", ") + " 的 |w| 相同，剔除对象为任选", "fail"));
       row(dl, "CRS / ζ 模型", (data.crs || "—") + " / " + data.zeta_model);
@@ -1741,6 +1809,7 @@
         if (data.network_type === "hybrid") {
           renderHybrid(data, dl, body, labels);
           renderRobust([["hybrid", data]], labels);
+          renderVce(data);
           finish(data, ["hybrid"], labels);
           return;
         }
@@ -1785,6 +1854,7 @@
           });
         });
         renderRobust(sections, labels);
+        renderVce(null);
         finish(data, types, labels);
       } catch (err) {
         status.className = "error"; status.textContent = "实测平差失败：" + err.message;

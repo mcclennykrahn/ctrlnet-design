@@ -24,6 +24,12 @@ from .thesis_web import ThesisService, create_thesis_router
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+def _vce_params(reference: Optional[str], min_redundancy: Optional[float]) -> Optional[Dict[str, Any]]:
+    """Query values of the variance-component options as the ``vce_params`` mapping (None when unset)."""
+    out = {k: v for k, v in (("reference", reference), ("min_redundancy", min_redundancy)) if v is not None}
+    return out or None
+
+
 def _clean(value: Any, digits: int = 3) -> Optional[float]:
     try:
         number = float(value)
@@ -460,6 +466,9 @@ def create_app(
         measured_zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差高程异常模型"),
         leveling_datum: Optional[str] = Query(None, max_length=40, description="水准基准：auto / fixed / weighted / free / quasi"),
         quasi_stable: Optional[str] = Query(None, max_length=200, description="拟稳点名，逗号分隔，如 A,B"),
+        vce: str = Query("none", pattern="^(none|helmert|forstner)$", description="方差分量估计（仅联合平差）：helmert 严密公式 / forstner 迭代式"),
+        vce_reference: Optional[str] = Query(None, pattern="^(distance|angle|leveling|gnss3d)$", description="方差分量基准组（因子固定为 1）"),
+        vce_min_redundancy: Optional[float] = Query(None, ge=0.0, le=1e6, description="组多余度小于此值则不估计（默认 2）"),
         tolerance: Optional[str] = Query(None, max_length=40, description="误差椭圆节的相对精度限差，如 20mm+50ppm"),
         confidence: Optional[str] = Query(None, max_length=8, description="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95"),
         closure_grade: str = Query("3", max_length=12, description="闭合差检核节的水准等级 2 / 3 / 4 或系数 k"),
@@ -488,7 +497,8 @@ def create_app(
                                                                          "min_indep_ratio": min_indep_ratio,
                                                                          "min_sessions": min_sessions,
                                                                          "min_session_hours": min_session_hours},
-                                                            leveling_datum, quasi_stable)
+                                                            leveling_datum, quasi_stable, vce,
+                                                            _vce_params(vce_reference, vce_min_redundancy))
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -577,6 +587,9 @@ def create_app(
         zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差的高程异常模型"),
         leveling_datum: Optional[str] = Query(None, max_length=40, description="水准基准：auto / fixed / weighted / free / quasi"),
         quasi_stable: Optional[str] = Query(None, max_length=200, description="拟稳点名，逗号分隔"),
+        vce: str = Query("none", pattern="^(none|helmert|forstner)$", description="方差分量估计（仅联合平差）：helmert 严密公式 / forstner 迭代式"),
+        vce_reference: Optional[str] = Query(None, pattern="^(distance|angle|leveling|gnss3d)$", description="方差分量基准组（因子固定为 1）"),
+        vce_min_redundancy: Optional[float] = Query(None, ge=0.0, le=1e6, description="组多余度小于此值则不估计（默认 2）"),
         tolerance: Optional[str] = Query(None, max_length=40,
                                          description="相对误差椭圆限差，如 20mm+50ppm（置信长半轴 ≤ c + ppm·D）"),
         confidence: Optional[str] = Query(None, max_length=8, description="误差椭圆置信水平：90 / 95 / 99（或 0.9 / 0.95 / 0.99），默认 95；验后按 F(α; k, dof)"),
@@ -596,7 +609,8 @@ def create_app(
             qs = [x.strip() for x in (quasi_stable or "").split(",") if x.strip()] or None
             result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust,
                                              model=model, zeta=zeta, robust_params=rp or None,
-                                             leveling_datum=leveling_datum, quasi_stable=qs)
+                                             leveling_datum=leveling_datum, quasi_stable=qs,
+                                             vce=vce, vce_params=_vce_params(vce_reference, vce_min_redundancy))
         except MeasuredDataError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:

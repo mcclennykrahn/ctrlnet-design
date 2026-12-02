@@ -391,8 +391,13 @@ def run_measured_adjustment(
     robust_params: Optional[Mapping[str, Any]] = None,
     leveling_datum: Any = None,
     quasi_stable: Optional[Sequence[str]] = None,
+    vce: Optional[str] = None,
+    vce_params: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Adjust a project scenario's measured values; cached by input hash like design results.
+
+    ``vce`` = ``helmert`` | ``forstner`` (hybrid model only) adds variance component estimation per observation
+    group (:mod:`ctrlnet.varcomp`); ``vce_params``: ``reference`` group, ``min_redundancy``, ``tol``, ``max_iter``.
 
     ``model="separate"`` (default) adjusts each network type on its own; ``model="hybrid"`` runs the
     combined planar + levelling + 3-D GNSS adjustment of :mod:`ctrlnet.hybrid` with height-anomaly model
@@ -410,12 +415,23 @@ def run_measured_adjustment(
     if robust not in (None, "none"):  # keys of runs without robust estimation do not move
         rp = robust_kwargs(robust_params)
         options.update(robust_params=rp, robust_v=2)
+    from .varcomp import VarCompError, vce_kwargs
+
+    try:
+        vk = vce_kwargs(vce, vce_params)
+    except VarCompError as exc:
+        raise MeasuredDataError(str(exc)) from exc
+    if vk["method"] is not None and model != "hybrid":
+        raise MeasuredDataError("方差分量估计只用于联合平差（model = hybrid）；分网平差各网独立，没有跨观测类型的随机模型")
     if model == "hybrid":
         options.update(model="hybrid", zeta=zeta, ellipses=2)
+        if vk["method"] is not None:  # keys of runs without VCE do not move
+            options.update(vce={k: v for k, v in vk.items()}, vce_v=1)
         return get_or_compute_result(path, scenario_id, options=options, force=force,
                                      compute=lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
                                                                                    alpha=alpha, robust=robust,
-                                                                                   robust_params=rp or None))
+                                                                                   robust_params=rp or None,
+                                                                                   vce=vce, vce_params=vce_params))
     options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
     # Only non-default levelling datums enter the cache key, so historical fixed-datum results stay valid.
     if leveling_datum not in (None, "", "auto", "fixed"):
@@ -453,7 +469,8 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
 
 def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", test: str = "w",
                           alpha: float = DEFAULT_ALPHA, robust: Optional[str] = None,
-                          robust_params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                          robust_params: Optional[Mapping[str, Any]] = None, vce: Optional[str] = None,
+                          vce_params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Combined adjustment of a snapshot payload (:func:`ctrlnet.hybrid.adjust_hybrid`)."""
     from .hybrid import HybridError, adjust_hybrid, hybrid_inputs_from_payload
 
@@ -465,7 +482,7 @@ def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", tes
               "robust_scale": rp["scale"]}
     try:
         result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha,
-                               geoid=_payload_geoid(payload, zeta), **rk)
+                               geoid=_payload_geoid(payload, zeta), vce=vce, vce_params=vce_params, **rk)
     except HybridError as exc:
         raise MeasuredDataError(str(exc)) from exc
     return _finite_or_none(result)

@@ -119,6 +119,9 @@
         <label>高程异常 <select id="measured-zeta" title="联合平差 H = h − ζ"><option value="none">ζ=0</option><option value="given">点给定 zeta_m</option><option value="constant">常数（估计）</option><option value="plane">平面（估计）</option><option value="grid">格网模型</option><option value="grid_offset">格网 + 常数（估计）</option></select></label>
         <label title="分网水准基准。auto：有加权高程则加权，否则固定。自由网为最小范数（ΣδH=0）；拟稳须填写稳定点。">水准基准 <select id="measured-leveling-datum"><option value="auto">自动</option><option value="fixed">固定</option><option value="weighted">加权</option><option value="free">自由网</option><option value="quasi">拟稳</option></select></label>
         <label title="拟稳点名，逗号分隔，如 A,B。仅水准拟稳基准使用。">拟稳点 <input id="measured-quasi-stable" type="text" size="8" placeholder="A,B" autocomplete="off"></label>
+        <label title="联合平差：按观测类型（距离 / 角度 / 水准 / GNSS 基线）估计方差因子。Helmert 为严密公式，Förstner 为迭代比值式；先 Baarda、再方差分量、再 Baarda、最后稳健。">方差分量 <select id="measured-vce"><option value="none">不估计</option><option value="helmert">Helmert 严密</option><option value="forstner">Förstner 迭代</option></select></label>
+        <label title="基准组的方差因子固定为 1，其余各组为相对值；不选则各组全部估计（整体 χ² 因此必然通过）。">基准组 <select id="measured-vce-reference"><option value="">无</option><option value="distance">距离</option><option value="angle">角度</option><option value="leveling">水准</option><option value="gnss3d">GNSS 基线</option></select></label>
+        <label title="多余度小于该值的组不估计，因子保持 1（软件规则，可改）。">最小组多余度 <input id="measured-vce-minred" type="number" min="0" step="0.5" value="" placeholder="2" style="width:3.5em"></label>
         <label title="相对误差椭圆限差：置信长半轴 ≤ c + ppm·D，如 20mm+50ppm；留空不检核">相对限差 <input id="measured-tolerance" type="text" size="11" placeholder="20mm+50ppm" autocomplete="off"></label>
         <label title="误差椭圆置信水平（实测按 F(α; k, dof)，设计先验按 χ²(α; k)）；限差按该水平的长半轴检核">置信 <select id="measured-confidence"><option value="90">90%</option><option value="95" selected>95%</option><option value="99">99%</option></select></label>
         <label title="IGG-III 分段降权阈值：|z| ≤ k0 原权，k0 < |z| ≤ k1 降权，> k1 剔除。默认 1.5 / 3.0；文献范围 k0 1.0–1.5、k1 2.5–8.0，范围外为自定义取值">IGG-III k0 <input id="measured-robust-k0" type="number" min="0.1" max="20" step="0.1" placeholder="1.5" style="width:4em"></label>
@@ -247,7 +250,6 @@
       <div id="hybrid-design-result" class="hybrid-design" hidden>
         <dl id="hybrid-design-summary" class="measured-summary"></dl>
         <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>点</th><th>σE/σN mm</th><th>mp mm</th><th>σH mm</th></tr></thead><tbody id="hybrid-design-points"></tbody></table></div>
-        <div id="measured-robust-detail" class="measured-robust" hidden></div>
         <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>观测</th><th>σ</th><th>r_i</th><th>MDB</th></tr></thead><tbody id="hybrid-design-obs" title="GNSS 基线显示最弱分量（最大 σ / 最小 r_i / 最大 MDB），悬停看 X/Y/Z"></tbody></table></div>
         <a id="hybrid-design-md" class="report-btn" href="#" download>下载联合设计（MD）</a>
       </div>
@@ -261,6 +263,8 @@
           <span id="mell-note" class="measured-hint"></span>
         </div>
         <div id="measured-tolerance-result" class="measured-tolerance" hidden></div>
+        <div id="measured-vce-detail" class="measured-robust" hidden></div>
+        <div id="measured-robust-detail" class="measured-robust" hidden></div>
         <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>观测</th><th>残差</th><th>统计量</th><th>状态</th></tr></thead><tbody id="measured-obs"></tbody></table></div>
         <a id="measured-md" class="report-btn" href="#" download>下载实测平差报告（MD）</a>
         <div class="measured-exports" id="measured-exports">导出：

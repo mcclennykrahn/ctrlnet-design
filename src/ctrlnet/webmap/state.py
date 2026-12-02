@@ -569,6 +569,7 @@ class ProjectStore:
         measured_model: str = "separate", measured_zeta: str = "none", tolerance: Optional[str] = None,
         confidence: Optional[str] = None, closures: Optional[dict] = None,
         leveling_datum: Optional[str] = None, quasi_stable: Optional[str] = None,
+        vce: Optional[str] = None, vce_params: Optional[dict] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -589,10 +590,15 @@ class ProjectStore:
         from ..ellipses import parse_confidence
         conf = parse_confidence(confidence)  # ValueError → HTTP 400; canonical float in the cache key
         from ..closures import normalize_closure_options
+        from ..varcomp import vce_kwargs
         copts = normalize_closure_options(closures)  # ClosureError (ValueError) → HTTP 400
         ld = (leveling_datum or "").strip() or None
         qs = (quasi_stable or "").strip() or None
-        key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs)
+        vk = vce_kwargs(vce, vce_params)  # VarCompError (ValueError) -> HTTP 400; canonical cache key
+        vce_key = None if vk["method"] is None else tuple(sorted(vk.items()))
+        if vce_key is not None and measured_model != "hybrid":
+            raise ValueError("方差分量估计只用于联合平差：请同时选择联合平差模型（measured_model=hybrid）")
+        key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key)
         with self._lock:
             if key in self._report_cache:
                 return self._report_cache[key]
@@ -613,7 +619,8 @@ class ProjectStore:
             text = render_html_report(self.project_path, scenario=sid, title=title,
                                       measured_model=measured_model, measured_zeta=measured_zeta,
                                       measured_tolerance=tolerance, confidence=conf, closure_options=copts,
-                                      leveling_datum=ld, quasi_stable=qs.split(",") if qs else None)
+                                      leveling_datum=ld, quasi_stable=qs.split(",") if qs else None,
+                                      vce=vce, vce_params=vce_params)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -633,6 +640,8 @@ class ProjectStore:
                     closure_options=copts,
                     leveling_datum=ld,
                     quasi_stable=qs.split(",") if qs else None,
+                    vce=vce,
+                    vce_params=vce_params,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):

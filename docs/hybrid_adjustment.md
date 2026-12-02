@@ -165,3 +165,89 @@ least-squares solution by 0.36 mm (least squares with the blunder: 6.1 mm); Hube
 2.8 mm from the blunder-free solution. +60 mm on G45-Z and +15″ on angle A643 are also located (blunder-free solution
 2.2 mm / 0.4 mm away, least squares 16.8 mm / 2.0 mm). A +50 mm distance error D46 on P6 (three distances fix its
 position) cannot be separated: IGG-III falls back to Huber and says so.
+
+
+## Variance component estimation (Helmert / Förstner)
+
+`vce=helmert` or `vce=forstner` (CLI `--vce`, API `vce=`, panel 「方差分量」) estimates one **variance factor** per
+observation type: distances, angles (angle / direction / azimuth together), levelling height differences, GNSS
+baselines. The covariance is `C = V0 + Σ f_g Q_g`: `Q_g` is the nominal (a priori) covariance of group g as it comes from
+the observation sigmas, `f_g` its factor (`f = 1`: the a priori precision is right; σ factor = √f), `V0` the part that is
+not estimated (reference group, groups with too little redundancy, the `fixed_h` datum pseudo-observations). The module is
+`ctrlnet.varcomp`; the older `ctrlnet.vce.estimate` (independent groups of a fixed linear model) is unchanged.
+
+**Formulas.** With `P = C⁻¹`, `N = AᵀPA`, `W = P − PAN⁻¹AᵀP`, `V_g = f_g Q_g`:
+
+- *Helmert, rigorous* (Helmert 1907; Grafarend & Schaffrin 1979; Teunissen & Amiri-Simkooei 2008, the form used here):
+  `h_gh = tr(W V_g W V_h)`, `q_g = vᵀP V_g P v − tr(W V_g W V_0)`, solve `H s = q`, update `f_g ← f_g·s_g`, repeat until
+  every `s_g = 1` (tolerance `1e-4`). `D{s} = 2 H⁻¹` gives the standard deviation of each factor. For block-diagonal `C` this
+  is exactly the textbook system `h_kk = n_k − 2tr(N⁻¹N_k) + tr((N⁻¹N_k)²)`, `h_kj = tr(N⁻¹N_jN⁻¹N_k)`, `c_k = v_kᵀP_kv_k`
+  (Şahin et al. 1992; Yavuz 2011, Int. J. Phys. Sci. 6(6)); the test evaluates that literal form independently.
+- *Förstner, iterative*: `s_g = vᵀP V_g P v / tr(W V_g) = v_gᵀP_gv_g / r_g` with the **group redundancy**
+  `r_g = n_g − tr(N⁻¹N_g)` (`Σ r_g = n − u`). Its fixed point is the REML solution (iterated MINQUE = REML); the test
+  maximises the REML likelihood numerically and gets the same factors (relative difference < 1e-4). I did not find the
+  Chinese textbook name 「简化公式」 for this form confirmed, so it is only called Förstner / iterative ratio form.
+- The rigorous estimator is unbiased for the factors at one step (simulation, 1500 draws, within 4 standard errors); the
+  Förstner ratio form is not exactly unbiased but is preferred when redundancy is small because it cannot go negative.
+
+**Handling (software rules, all adjustable, not standard coefficients).**
+
+- A group whose redundancy (at the current weights) is below `min_redundancy` (default **2**) is not estimated: its factor goes
+  back to the start value 1 and it is flagged `low_redundancy`; a group whose own estimate makes its redundancy collapse
+  (the factor runs to 0 and the group acts as exact) is treated the same way.
+- A non-positive Helmert estimate: the factor is set to the floor (`floor = 0.01`), frozen, flagged `negative`; the
+  other groups continue. A factor above `cap = 1e4` is clamped and flagged. Use `forstner` if negative estimates keep occurring.
+- `reference` (e.g. GNSS): that group stays at 1 and the others are relative to it (`ratio_to_reference`). Without a
+  reference all factors are estimated and `vᵀPv` equals the degrees of freedom by construction, so the **overall χ² test is
+  trivially passed** and σ̂0 = 1; the group tests carry the information.
+
+**Tests per group** (`groups[*]`): (1) the *a priori* model, `T0_g = vᵀP V_g P v` at factor 1 against the two-sided
+`χ²(r_g)` interval (`group_test_initial`; approximate, with fractional degrees of freedom `r_g`); (2) the interval of the
+estimated factor, `[f r/χ²₁₋α/₂(r), f r/χ²α/₂(r)]` (`factor_interval`), and `prior_consistent` = whether 1 lies inside.
+With the final weights `T_g = r_g` trivially, so that is not shown as a test.
+
+**Order with outlier handling** (`result["vce"]["order"]`, also in the report):
+
+1. Baarda data snooping with the a priori stochastic model gives the first removed set.
+2. VCE on the kept observations, **without** robust weights (a blunder would inflate the factor of its group).
+3. Baarda again with the covariance scaled by the factors; if the removed set changes, back to step 2 (at most 4 rounds,
+   `rounds[*]` list the sets; `stable = false` if it still moves).
+4. Robust estimation (IGG-III / Huber) last, on the scaled covariance; robust weights never feed back into the factors.
+
+Why: a wrong a priori sigma makes Baarda reject good observations, and blunders make the variance factors too large, so
+neither can be done once and for all. Known effect, measured below: when the a priori model is badly wrong, the first Baarda
+removals still bias the factor of the removed group a little downwards (levelling −10 %); `max_remove 0` (no removals)
+removes that bias but then blunders enter the factors.
+
+**Output** (`result["vce"]`): method, reference, converged, iterations, tolerance, `groups` (label, rows, status,
+factor, σ factor, standard deviation from `2H⁻¹`, redundancy before / after, interval, group test), `history` (factors,
+`ŝ`, redundancies, frozen groups per iteration), `rounds`, `prior` (σ̂0, χ², removed set of the a priori run), `notes`,
+`order`. Coordinates, σ̂0 and error ellipses of the final result use the scaled covariance. Only for `model = hybrid`;
+the separate-model adjustment returns an error (HTTP 422, report 400) because the networks do not share a stochastic model.
+Cache keys of runs without VCE do not change.
+
+**Validation** (`tests/test_varcomp.py`; `scripts/run_vce_montecarlo.py`): synthetic 4×4 network, 42 distances, 32 angles,
+23 levelling, 72 GNSS rows, nominal sigmas fixed, noise drawn with true factors distance 4, angle 0.25, levelling 2.25,
+GNSS 1 (so the a priori precision is wrong for three groups). 100 seeds each:
+
+| run | distance (4) | angle (0.25) | levelling (2.25) | GNSS (1) |
+|---|---|---|---|---|
+| Helmert, Baarda rounds on | 3.97 ± 0.11 | 0.240 ± 0.010 | 2.02 ± 0.09 | 0.992 ± 0.023 |
+| Förstner, Baarda rounds on | 3.95 ± 0.11 | 0.246 ± 0.009 | 2.02 ± 0.09 | 0.983 ± 0.022 |
+| Helmert, no removals | 4.10 ± 0.11 | 0.240 ± 0.010 | 2.25 ± 0.09 | 1.006 ± 0.022 |
+| Helmert, reference GNSS | 3.98 ± 0.11 | 0.236 ± 0.010 | 2.06 ± 0.09 | 1 (fixed) |
+
+(mean ± standard error of the mean; 95 % intervals cover the true factor in 85–95 % of runs, a little below nominal
+because the interval uses `χ²(r)` and ignores the estimation noise of the weights). With a correct a priori model the
+factors average 1.0 and the group tests pass in ≥ 85 % of 40 cases.
+
+**Textbook example not reproduced.** 崔希璋《广义测量平差》(chapter 3: 赫尔墨特方差分量估计、二次无偏估计) numeric
+examples were not available here, and the raw data of the published Istanbul triangulation example (Yavuz 2011:
+448 directions + 208 distances, 7 iterations, weights 0.2575835929 / 0.1689553333) is not public, so neither is
+reproduced; the tests use the literal published equations on random systems, a hand-solvable two-group case, a REML
+check and simulation instead. If you have a book example, its data go into `tests/test_varcomp.py` as a new case.
+
+Limits: groups are by observation type only (no per-instrument or per-session groups); groups are uncorrelated with each
+other; GNSS rows share one factor for all three components; datum pseudo-observations and the ζ model are not estimated;
+the least-squares estimate of a group with few rows is very noisy (levelling with 23 rows: sd 40 %).
+

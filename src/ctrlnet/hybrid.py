@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from .gnss import ecef_to_geodetic, geodetic_to_ecef
+from .varcomp import GROUP_LABEL, KIND_GROUP
 from .tmcrs import tm_forward, tm_inverse, tm_params
 
 ARCSEC = pi / (180.0 * 3600.0)
@@ -331,9 +332,13 @@ class _Model:
         size = sum(b.shape[0] for b in blocks)
         Q = np.zeros((size, size))
         i = 0
+        gs = getattr(self, "group_scale", None) or {}
         for b in blocks:
             m = b.shape[0]
-            Q[i:i + m, i:i + m] = b
+            fac = 1.0
+            if gs and owner[i] >= 0:
+                fac = float(gs.get(KIND_GROUP.get(self.rows[owner[i]]["kind"]), 1.0))
+            Q[i:i + m, i:i + m] = b * fac
             i += m
         return A, np.array(l_rows), Q, owner, comp
 
@@ -480,12 +485,16 @@ def _robust_block(model: _Model, rows: Sequence[Mapping[str, Any]], *, method: s
     }
 
 
-def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
-                  crs: Optional[str] = None, zeta: str = "none", test: str = "w", alpha: float = 0.001,
-                  global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30,
-                  geoid: Any = None, robust: Optional[str] = None, robust_k0: float = 1.5,
-                  robust_k1: float = 3.0, robust_c: float = 1.345, robust_scale: str = "prior") -> Dict[str, Any]:
+def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
+                        crs: Optional[str] = None, zeta: str = "none", test: str = "w", alpha: float = 0.001,
+                        global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30,
+                        geoid: Any = None, robust: Optional[str] = None, robust_k0: float = 1.5,
+                        robust_k1: float = 3.0, robust_c: float = 1.345, robust_scale: str = "prior",
+                        group_scale: Optional[Mapping[str, float]] = None) -> Dict[str, Any]:
     """Combined measured adjustment; see the module docstring for the model.
+
+    ``group_scale`` multiplies the nominal covariance of the observation groups (:data:`ctrlnet.varcomp.KIND_GROUP`)
+    by the given variance factors (used by the variance-component rounds of :func:`adjust_hybrid`).
 
     ``robust`` = ``igg3`` | ``huber`` additionally runs the equivalent-weight IRLS of :mod:`ctrlnet.robust_irls` on
     all observations and reports it under ``result["robust"]`` (per-iteration factors, down-weighted / rejected
@@ -514,6 +523,7 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     if problems:
         raise HybridError("联合平差输入不完整：\n" + "\n".join(problems))
     model = _Model(points, rows, crs, zeta, geoid)
+    model.group_scale = dict(group_scale or {})
     active = list(range(len(rows)))
     crit = float(norm.ppf(1.0 - alpha / 2.0))
     history: List[Dict[str, Any]] = []
@@ -571,7 +581,8 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
         "n_observations": len(rows), "n_active": len(active), "n_rows": int(n), "n_unknowns": int(u), "dof": int(dof),
         "sigma0_prior": 1.0, "sigma0_hat": s0, "vtpv": vtpv, "global_test_initial": g0, "global_test": gt,
         "snooping": {"test": "w", "alpha": alpha, "critical_value": crit,
-                     "removed": [str(rows[k].get("id")) for k in removed], "history": history,
+                     "removed": [str(rows[k].get("id")) for k in removed], "removed_index": list(removed),
+                     "history": history,
                      "stopped_by_limit": len(removed) >= limit and worst[0] > crit},
         "datum": "fixed",
     })
@@ -584,6 +595,95 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
         except RobustError as exc:
             raise HybridError(str(exc)) from exc
     return result
+
+VCE_ROUNDS = 4
+
+VCE_ORDER_NOTE = ("① 先验随机模型下做 Baarda 数据探测，得到初始剔除集；② 在保留的观测上做方差分量估计"
+                  "（此时不带稳健权，避免粗差抬高某一组的方差因子）；③ 用估计出的因子缩放各组协方差，再做 Baarda，"
+                  "剔除集有变化则回到②（最多 {n} 轮）；④ 最后才做稳健估计（IGG-III / Huber），稳健权作用在已按方差因子缩放的"
+                  "协方差上。粗差在方差分量估计之前先剔除，方差分量又反过来决定下一轮 Baarda 的判据，所以两者交替而不是同时估计。")
+
+
+def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
+                  crs: Optional[str] = None, zeta: str = "none", test: str = "w", alpha: float = 0.001,
+                  global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30,
+                  geoid: Any = None, robust: Optional[str] = None, robust_k0: float = 1.5,
+                  robust_k1: float = 3.0, robust_c: float = 1.345, robust_scale: str = "prior",
+                  vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Combined measured adjustment (:func:`_adjust_hybrid_core`), optionally with variance component estimation.
+
+    ``vce`` = ``helmert`` | ``forstner`` estimates one variance factor per observation group (distance, angle /
+    direction / azimuth, levelling, GNSS baseline; :mod:`ctrlnet.varcomp`) and reports it under ``result["vce"]``.
+    ``vce_params``: ``reference`` (group held at factor 1), ``min_redundancy``, ``tol``, ``max_iter``, ``floor``,
+    ``cap``.  Order with outlier handling: Baarda (a priori model) -> VCE on the kept rows -> Baarda with the scaled
+    covariance (repeat while the removed set changes, at most 4 rounds) -> robust IGG-III / Huber last.
+    Everything else is described at :func:`_adjust_hybrid_core`."""
+    from .varcomp import VarCompError, estimate_variance_components, vce_kwargs
+
+    try:
+        spec = vce_kwargs(vce, vce_params)
+    except VarCompError as exc:
+        raise HybridError(str(exc)) from exc
+    base = dict(crs=crs, zeta=zeta, test=test, alpha=alpha, global_alpha=global_alpha, max_remove=max_remove,
+                max_iter=max_iter, geoid=geoid)
+    robust_kw = dict(robust=robust, robust_k0=robust_k0, robust_k1=robust_k1, robust_c=robust_c,
+                     robust_scale=robust_scale)
+    if spec["method"] is None:
+        return _adjust_hybrid_core(points, observations, **base, **robust_kw)
+    res = _adjust_hybrid_core(points, observations, **base)  # (1) a priori model + Baarda
+    rows = [dict(r) for r in observations if r.get("enabled", True)]
+    model = _Model(points, rows, crs, zeta, geoid)
+    ids = [str(r.get("id")) for r in rows]
+    prior = {"sigma0_hat": res["sigma0_hat"], "statistic": res["global_test"]["statistic"],
+             "critical_value": res["global_test"]["critical_value"], "passed": res["global_test"]["passed"],
+             "dof": res["dof"], "removed": list(res["snooping"]["removed"])}
+    removed = list(res["snooping"]["removed_index"])
+    rounds: List[Dict[str, Any]] = []
+    block: Dict[str, Any] = {}
+    f: Dict[str, float] = {}
+    stable = False
+    for rnd in range(1, VCE_ROUNDS + 1):
+        active = [k for k in range(len(rows)) if k not in removed]
+        groups = [g for g in GROUP_LABEL if any(KIND_GROUP[rows[k]["kind"]] == g for k in active)]
+
+        def solve(fac: Mapping[str, float], active=active):
+            model.group_scale = dict(fac)
+            _, A, v, Q, _, _, owner, _, _, _ = _solve(model, active, max_iter)
+            own = np.array([KIND_GROUP[rows[k]["kind"]] if k >= 0 else "" for k in owner])
+            scale = np.array([float(fac.get(g, 1.0)) if g else 1.0 for g in own])
+            return {"A": A, "v": v, "Q0": Q / scale[:, None], "masks": {g: own == g for g in groups}}
+
+        try:
+            block = estimate_variance_components(
+                solve, groups, method=spec["method"], reference=spec["reference"],
+                min_redundancy=spec["min_redundancy"], tol=spec["tol"], max_iter=spec["max_iter"],
+                floor=spec["floor"], cap=spec["cap"], alpha=global_alpha)
+        except VarCompError as exc:
+            raise HybridError(str(exc)) from exc
+        f = dict(block["factors"])
+        res = _adjust_hybrid_core(points, observations, **base, group_scale=f)  # (3) Baarda with scaled covariance
+        new_removed = list(res["snooping"]["removed_index"])
+        rounds.append({"round": rnd, "removed_before": [ids[k] for k in removed], "removed_after": [ids[k] for k in new_removed],
+                       "factors": dict(f)})
+        if set(new_removed) == set(removed):
+            stable = True
+            break
+        removed = new_removed
+    model.group_scale = {}
+    if robust not in (None, "none"):
+        res = _adjust_hybrid_core(points, observations, **base, **robust_kw, group_scale=f)  # (4) robust last
+    notes = []
+    if not stable:
+        notes.append(f"{VCE_ROUNDS} 轮后 Baarda 剔除集仍在变化：因子取自最后一轮估计所用的保留观测集，请检查粗差与分组。")
+    if any(g["status"] == "low_redundancy" for g in block["groups"]):
+        notes.append("多余度过小的组没有估计（因子保持 1）：该组观测几乎无多余观测，其精度只能由先验给出。")
+    if any(g["status"] in ("negative", "floor") for g in block["groups"]):
+        notes.append("出现非正的 Helmert 估计，该组因子取下限并冻结（常见原因：该组先验精度过保守、多余观测过少或模型不适合）。")
+    block.update(order=VCE_ORDER_NOTE.format(n=VCE_ROUNDS), rounds=rounds, stable=stable, prior=prior, notes=notes,
+                 min_redundancy=spec["min_redundancy"])
+    res["vce"] = block
+    res["sigma0_prior"] = 1.0
+    return res
 
 
 def _global(vtpv: float, dof: int, alpha: float, chi2) -> Dict[str, Any]:
@@ -802,6 +902,10 @@ def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差
             st = f(o.get("statistic", o.get("statistic_at_removal")))
             rr = f(o.get("redundancy"), 3)
         lines.append(f"| {o['id']} {o['label']} | {o['kind']} | {res} | {st} | {rr} | {o['status']} |")
+    if result.get("vce"):
+        from .varcomp import vce_markdown
+        lines.append("")
+        lines += vce_markdown(result["vce"], "##")
     if result.get("robust"):
         from .robust_irls import robust_markdown
         lines.append("")
