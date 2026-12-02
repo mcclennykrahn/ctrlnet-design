@@ -596,6 +596,7 @@ class ProjectStore:
         reliability_alpha: Optional[float] = None, reliability_power: Optional[float] = None,
         joint_snooping: Optional[str] = None,
         repeats: Optional[dict] = None,
+        max_remove: Optional[int] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -633,7 +634,9 @@ class ProjectStore:
             raise ValueError("joint_snooping 只能是 chi2 / f 或不设（关）")
         if js is not None and measured_model == "hybrid":
             raise ValueError("整条基线联合探测只用于分网平差：请选择 measured_model=separate")
-        key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key, rel_key)
+        if max_remove is not None and (isinstance(max_remove, bool) or not isinstance(max_remove, int) or max_remove < 0):
+            raise ValueError("max_remove 必须是非负整数或 None")
+        key = (max_remove, sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key, rel_key)
         if js is not None:  # default keys do not move
             key += (("joint_snooping", js),)
         from ..repeats import normalize_settings, settings_key
@@ -662,7 +665,7 @@ class ProjectStore:
                                       measured_tolerance=tolerance, confidence=conf, closure_options=copts,
                                       leveling_datum=ld, quasi_stable=qs.split(",") if qs else None,
                                       vce=vce, vce_params=vce_params,
-                                      reliability_alpha=reliability_alpha, reliability_power=reliability_power)
+                                      reliability_alpha=reliability_alpha, max_remove=max_remove, reliability_power=reliability_power)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -685,7 +688,7 @@ class ProjectStore:
                     vce=vce,
                     vce_params=vce_params,
                     reliability_alpha=reliability_alpha,
-                    reliability_power=reliability_power,
+                    max_remove=max_remove, reliability_power=reliability_power,
                     joint_snooping=js,
                     repeats=rep,
                 )

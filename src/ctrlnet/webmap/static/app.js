@@ -949,6 +949,8 @@
       const zeta = document.getElementById("measured-zeta");
       query += "&measured_model=hybrid&measured_zeta=" + encodeURIComponent(zeta ? zeta.value : "none");
     }
+    const cap = document.getElementById("measured-max-remove");
+    if (cap && cap.value.trim() !== "") query += "&max_remove=" + encodeURIComponent(cap.value.trim());
     const ldat = document.getElementById("measured-leveling-datum");
     if (ldat && ldat.value && ldat.value !== "auto") query += "&leveling_datum=" + encodeURIComponent(ldat.value);
     const qst = document.getElementById("measured-quasi-stable");
@@ -1476,7 +1478,7 @@
     setupGeoid();
     setupGridshift();
     const run = document.getElementById("measured-run");
-    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred", "measured-reliab-alpha", "measured-reliab-power", "measured-joint-snooping", "measured-repeats", "measured-repeats-rho", "measured-repeats-lev", "measured-repeats-dist", "measured-repeats-instr", "measured-repeats-trig", "measured-repeats-zen", "measured-repeats-trig-grade"].forEach(id => {
+    ["measured-max-remove", "measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred", "measured-reliab-alpha", "measured-reliab-power", "measured-joint-snooping", "measured-repeats", "measured-repeats-rho", "measured-repeats-lev", "measured-repeats-dist", "measured-repeats-instr", "measured-repeats-trig", "measured-repeats-zen", "measured-repeats-trig-grade"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", updateReportLinks);
     });

@@ -438,7 +438,7 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                          reliability_alpha: Optional[float] = None,
                          reliability_power: Optional[float] = None,
                          joint_snooping: Optional[str] = None,
-                         repeats: Optional[Mapping[str, Any]] = None
+                         repeats: Optional[Mapping[str, Any]] = None, max_remove: Optional[int] = None
                          ) -> Tuple[Optional[Dict[str, Any]], str]:
     """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
     if mode == "off":
@@ -454,7 +454,7 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                                        leveling_datum=leveling_datum, quasi_stable=quasi_stable,
                                        vce=vce, vce_params=vce_params,
                                        reliability_alpha=reliability_alpha,
-                                       reliability_power=reliability_power,
+                                       reliability_power=reliability_power, max_remove=max_remove,
                                        joint_snooping=joint_snooping, repeats=repeats), ""
     except MeasuredDataError as exc:
         if mode == "on" or joint_snooping or repeats or (model == "hybrid" and test != "w"):  # an explicitly requested option must not vanish into the "no values" note
@@ -652,7 +652,10 @@ def _collect(
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
     repeats: Optional[Mapping[str, Any]] = None,
+    max_remove: Optional[int] = None,
 ) -> Dict[str, Any]:
+    if max_remove is not None and (isinstance(max_remove, bool) or not isinstance(max_remove, int) or max_remove < 0):
+        raise ValueError("max_remove 必须是非负整数或 None")
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
     options = {"confidence": float(confidence)}
@@ -758,7 +761,7 @@ def _collect(
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta,
                                                           leveling_datum, quasi_stable, vce, vce_params,
-                                                          reliability_alpha, reliability_power, joint_snooping, repeats)
+                                                          reliability_alpha, reliability_power, joint_snooping, repeats, max_remove)
     if measured_result is not None:  # ellipses at the report's confidence level, tolerance checked at that level
         from .ellipses import apply_result_ellipse_options
         measured_result = apply_result_ellipse_options(measured_result, confidence, measured_tolerance)
@@ -992,7 +995,7 @@ def _collect(
         "generated_at": now,
         # options that change the report content but are not visible in the measured result (for §13)
         "repro_options": {"title": title, "measured_model": measured_model, "measured_zeta": measured_zeta,
-                          "measured": measured, "measured_test": measured_test,
+                          "measured": measured, "measured_test": measured_test, "max_remove": max_remove,
                           "leveling_datum": leveling_datum,
                           "quasi_stable": [str(x) for x in quasi_stable or []]},
     }
@@ -1492,6 +1495,8 @@ def _repro_basic_args(data: Mapping[str, Any]) -> str:
         out += f" --measured {o['measured']}"
     if o.get("measured_test") not in (None, "w"):
         out += f" --measured-test {o['measured_test']}"
+    if o.get("max_remove") is not None:
+        out += f" --measured-max-remove {o['max_remove']}"
     if o.get("leveling_datum"):
         out += f" --leveling-datum {shlex.quote(str(o['leveling_datum']))}"
     if o.get("quasi_stable"):
@@ -1677,7 +1682,7 @@ def _planar_measured_lines(result: Mapping[str, Any]) -> List[str]:
     removed = ", ".join(sn["removed"]) if sn["removed"] else "无"
     lines.append(
         f"- 数据探测：{test_name}，α = {sn['alpha']}，临界值 {_fmt(sn['critical_value'], 2)}；剔除：{removed}"
-        + ("（达到剔除上限）" if sn.get("stopped_by_limit") else "") + "。"
+        + ("（探测因剔除上限或可解性保护停止）" if sn.get("stopped_by_limit") else "") + "。"
     )
     if result.get("robust"):
         rb = result["robust"]
@@ -1980,6 +1985,7 @@ def build_report(
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
     repeats: Optional[Mapping[str, Any]] = None,
+    max_remove: Optional[int] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -2006,7 +2012,7 @@ def build_report(
         vce=vce,
         vce_params=vce_params,
         reliability_alpha=reliability_alpha,
-        reliability_power=reliability_power,
+        reliability_power=reliability_power, max_remove=max_remove,
         joint_snooping=joint_snooping,
         repeats=repeats,
     )
@@ -2042,6 +2048,7 @@ def write_report(
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
     repeats: Optional[Mapping[str, Any]] = None,
+    max_remove: Optional[int] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -2061,7 +2068,7 @@ def write_report(
         vce=vce,
         vce_params=vce_params,
         reliability_alpha=reliability_alpha,
-        reliability_power=reliability_power,
+        reliability_power=reliability_power, max_remove=max_remove,
         joint_snooping=joint_snooping,
         repeats=repeats,
     )
@@ -2111,6 +2118,7 @@ def render_html_report(
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
     repeats: Optional[Mapping[str, Any]] = None,
+    max_remove: Optional[int] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -2129,7 +2137,7 @@ def render_html_report(
             vce=vce,
             vce_params=vce_params,
             reliability_alpha=reliability_alpha,
-            reliability_power=reliability_power,
+            reliability_power=reliability_power, max_remove=max_remove,
             joint_snooping=joint_snooping,
             repeats=repeats,
         )
@@ -2164,6 +2172,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--basename", default="design_report", help="输出文件基名")
     parser.add_argument("--measured", choices=("auto", "on", "off"), default="auto",
                         help="实测平差节：auto（观测值齐全时加入，默认）/ on（失败即报错）/ off")
+    parser.add_argument("--measured-max-remove", type=int, default=None, help="实测探测剔除上限；0 只标记")
     parser.add_argument("--measured-test", choices=("w", "tau"), default="w", help="实测平差数据探测统计量")
     parser.add_argument("--measured-model", choices=("separate", "hybrid"), default="separate",
                         help="实测平差模型：separate（各网型分别，默认）/ hybrid（平面+水准+GNSS 联合）")
@@ -2259,7 +2268,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             vce_params={k: v for k, v in (("reference", args.vce_reference),
                                           ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None,
             reliability_alpha=args.measured_reliability_alpha,
-            reliability_power=args.measured_reliability_power,
+            reliability_power=args.measured_reliability_power, max_remove=args.measured_max_remove,
             joint_snooping=args.measured_joint_snooping,
             repeats=_repeats_from_args(args.measured_repeats, args.measured_repeats_config),
         )

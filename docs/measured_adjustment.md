@@ -326,8 +326,11 @@ The limit applies per network in separate mode and to the combined network in hy
 mode (per snooping pass when VCE is enabled). Optional robust estimation can still independently downweight/reject observations;
 select **稳健：无** to inspect the ordinary least-squares solution without robust weighting.
 The measured panel's Markdown, coordinate CSV, residual CSV, ellipse CSV, GeoJSON and
-DXF links carry the selected limit. The separate design report downloads (`/api/report`)
-do not yet accept this setting; use the measured panel's Markdown for this workflow.
+DXF links carry the selected limit. Full report downloads (HTML/Markdown/DOCX/PDF)
+also carry it through `/api/report?max_remove=N`, with separate cached policies.
+The report CLI accepts `--measured-max-remove N`; Python report functions accept
+`max_remove=N`. Invalid negative or noninteger limits are rejected. Full reports
+retain their own test and robust defaults; the cap alone does not synchronize all settings.
 
 ### Repeated / round-trip / reciprocal observations (off by default)
 

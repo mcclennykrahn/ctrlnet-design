@@ -39,6 +39,12 @@ try:
             page.fill('#measured-max-remove', value)
             with page.expect_response(lambda r: '/api/adjust/measured?' in r.url and r.request.resource_type == 'fetch') as pending:
                 page.click('#measured-run')
+            page.locator('#measured-max-remove').dispatch_event('change')
+            links = page.locator('a[href*="/api/report?"]')
+            assert links.count() > 0
+            for link in links.all():
+                href = link.get_attribute('href')
+                assert ('max_remove=' + value in href) if value else ('max_remove=' not in href)
             response = pending.value
             assert response.ok
             data = response.json()
