@@ -674,7 +674,7 @@ class ProjectStore:
                                       leveling_datum=ld, quasi_stable=qs.split(",") if qs else None,
                                       vce=vce, vce_params=vce_params,
                                       reliability_alpha=reliability_alpha, max_remove=max_remove, reliability_power=reliability_power,
-                                      basemap=basemap)
+                                      joint_snooping=js, repeats=rep, basemap=basemap)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"

@@ -86,6 +86,17 @@ def run_dashboard():
             assert 'repeats=' in rl, rl
             report = page.request.get(base + rl)
             assert report.ok and '--measured-repeats mean' in report.text() and '往返 / 对向 / 重复观测' in report.text()
+            # HTML full-report download must use the same measured policy too.
+            html_url = page.get_attribute('#report-html', 'href')
+            assert 'repeats=' in html_url, html_url
+            html_report = page.request.get(base + html_url)
+            assert html_report.ok and '--measured-repeats mean' in html_report.text()
+            assert '往返 / 对向 / 重复观测' in html_report.text()
+            report_page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+            report_page.set_content(html_report.text(), wait_until='load')
+            report_page.get_by_text('往返 / 对向 / 重复观测', exact=False).last.scroll_into_view_if_needed()
+            report_page.screenshot(path=str(out / 'html_report_repeats.png'))
+            report_page.close()
             # statistics only
             page.click('#measured-repeats-run')
             page.wait_for_function('document.querySelector("#measured-repeats-detail").innerText.includes("仅识别统计")')
