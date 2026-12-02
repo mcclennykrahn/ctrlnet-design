@@ -175,6 +175,7 @@ def create_app(
     tiles_dir: Optional[Path | str] = None,
     thesis: Optional[bool] = None,
     editor_db: Optional[Path | str] = None,
+    library: Optional[Path | str] = None,
 ) -> FastAPI:
     """构建应用。
 
@@ -204,9 +205,11 @@ def create_app(
         return JSONResponse({"detail": str(exc)}, status_code=404)
 
     from ..tiles import MBTiles, render_native_overlay, raster_tile_format
-    tile_root = Path(tiles_dir).resolve() if tiles_dir else store.project_path.parent.resolve()
+    def _tile_root() -> Path:  # follows the project being served (library "open" switches it)
+        return Path(tiles_dir).resolve() if tiles_dir else store.project_path.parent.resolve()
 
     def tile_path(name):
+        tile_root = _tile_root()
         if not name or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in name):
             raise HTTPException(404, "未知瓦片资源")
         path = (tile_root / (name + ".mbtiles")).resolve()
@@ -223,7 +226,7 @@ def create_app(
     @app.get("/api/tiles")
     def tile_resources():
         resources = []
-        for path in sorted(tile_root.glob("*.mbtiles")):
+        for path in sorted(_tile_root().glob("*.mbtiles")):
             try:
                 tile_path(path.stem)
                 with MBTiles(path, readonly=True) as db:
@@ -1222,6 +1225,9 @@ def create_app(
             media_type="image/png",
             headers={"Cache-Control": "public, max-age=3600"},
         )
+
+    from .library_routes import mount_library
+    mount_library(app, store, library)
 
     from .editor_mount import mount_editor
     mount_editor(app, editor_db, store.project_path)

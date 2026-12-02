@@ -121,6 +121,29 @@ class ProjectStore:
         self._result_cache: dict[tuple[str, float], dict] = {}
         self._report_cache: dict[tuple[str, str], tuple[bytes, str, str]] = {}
 
+    def switch(self, project_path: Path | str) -> None:
+        """Serve another project file: validate and load it first, then replace the project and drop every cache.
+
+        Nothing is written to either file. Requests already running keep the objects they hold; requests that start
+        after the switch see the new project only (the swap happens under the store lock)."""
+        path = Path(project_path).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"工程文件不存在：{path}")
+        if path.suffix.lower() not in (".sqlite", ".sqlite3", ".db"):
+            raise ValueError("网页地图需要 SQLite 工程（.sqlite/.db）")
+        project = load_project(path)  # raises for files that are not CtrlNet projects; nothing has changed yet
+        with self._lock:
+            self.project_path = path
+            self.project = project
+            self._dem = None
+            self._layers.clear()
+            self._hillshade = None
+            self._registration = None
+            self._registration_overlay = None
+            self._scenario_cache.clear()
+            self._result_cache.clear()
+            self._report_cache.clear()
+
     def reload(self) -> None:
         """Re-read the project after an external write (e.g. observation import) and drop caches."""
         with self._lock:

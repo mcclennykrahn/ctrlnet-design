@@ -54,6 +54,20 @@
       </div>
       <div id="dashboard-basemap-status" role="status">工程 EPSG:32650 · DEM / CRS.Simple</div>
       <div id="dashboard-basemap-licence" class="basemap-licence" hidden></div>
+      <details class="crs-block project-manager" id="project-manager" data-mode="library">
+        <summary>工程库 · 多工程管理</summary>
+        <div class="pm-tools">
+          <input class="pm-q" type="search" placeholder="搜索名称 / CRS" aria-label="搜索工程">
+          <select class="pm-sort" aria-label="排序"><option value="updated">修改时间</option><option value="created">创建时间</option><option value="name">名称</option><option value="crs">CRS</option><option value="points">点数</option><option value="observations">观测数</option><option value="opened">最近打开</option></select>
+          <button type="button" class="btn btn-gray pm-btn pm-order" data-order="">默认顺序</button>
+          <label><input type="checkbox" class="pm-archived"> 显示归档</label>
+        </div>
+        <div class="pm-create"><input class="pm-new-name" type="text" placeholder="新工程名" aria-label="新工程名"><input class="pm-new-crs" type="text" placeholder="CRS（可空，如 EPSG:4547）" aria-label="CRS"><button type="button" class="btn pm-btn pm-new">新建并打开</button></div>
+        <div class="pm-recent" aria-label="最近打开" hidden></div>
+        <table class="pm-table"><thead><tr><th>名称</th><th>CRS</th><th>点</th><th>观测</th><th>修改时间</th><th>最近打开</th><th></th></tr></thead><tbody class="pm-list"></tbody></table>
+        <div class="pm-status measured-hint" role="status"></div>
+        <div class="pm-root"></div>
+      </details>
       <details class="crs-block" id="project-crs-block">
         <summary>工程设置 · 坐标系</summary>
         <p class="measured-hint" id="crs-current-info">读取中…</p>
@@ -379,5 +393,6 @@
   <script src="/static/basemaps.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/engineering.js"></script>
+  <script src="/static/projects_panel.js"></script>
 </body>
 </html>

@@ -890,3 +890,19 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .measured-robust .measured-hint.fail { color: #fca5a5; }
 .measured-robust table.robust-iterations { display: block; max-height: 240px; overflow: auto; }
 .measured-robust table.robust-iterations td:last-child { text-align: left; white-space: normal; min-width: 14em; word-break: break-word; }
+
+/* 多工程管理面板（projects_panel.js） */
+.project-manager .pm-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.project-manager .pm-q { flex: 1 1 140px; min-width: 100px; }
+.project-manager .pm-create { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.project-manager .pm-recent { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.project-manager .pm-chip { padding: 2px 8px; font-size: 12px; }
+.project-manager table.pm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.project-manager .pm-table th, .project-manager .pm-table td { padding: 3px 5px; border-bottom: 1px solid #ddd; text-align: left; vertical-align: top; }
+.project-manager .pm-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.project-manager .pm-actions { min-width: 120px; }
+.project-manager .pm-btn { padding: 1px 6px; font-size: 12px; margin-right: 2px; }
+.project-manager tr.pm-current td.pm-name { font-weight: 600; }
+.project-manager tr.pm-bad td { color: #a33; }
+.project-manager .pm-status.error { color: #b00020; }
+.project-manager .pm-root { color: #666; font-size: 11px; word-break: break-all; }

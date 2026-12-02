@@ -713,9 +713,99 @@ def geoid_main(argv=None):
     return 0
 
 
+def projects_main(argv=None):
+    """``ctrlnet projects``：工程库（多个工程文件）的列表、新建、复制、重命名、归档/恢复/永久删除、最近打开。"""
+    from .library import SORT_KEYS, Library, LibraryError
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--library", type=Path, help="工程库目录（默认 CTRLNET_LIBRARY 或用户数据目录下 ctrlnet/projects）")
+    common.add_argument("--json", action="store_true", help="输出 JSON")
+    parser = argparse.ArgumentParser(prog="ctrlnet projects", description="工程库：多工程管理（每个 .sqlite 是一个独立工程）")
+    sub = parser.add_subparsers(dest="action", required=True)
+    ls = sub.add_parser("list", help="列出工程（搜索/排序/元数据）", parents=[common])
+    ls.add_argument("--q", help="按名称/标识/CRS/说明搜索")
+    ls.add_argument("--sort", choices=SORT_KEYS, default="updated")
+    ls.add_argument("--order", choices=("asc", "desc"))
+    ls.add_argument("--archived", action="store_true", help="列出归档里的工程")
+    nw = sub.add_parser("new", help="新建空工程", parents=[common])
+    nw.add_argument("name")
+    nw.add_argument("--crs")
+    nw.add_argument("--description")
+    cp = sub.add_parser("copy", help="复制工程（副本独立，一致性在线备份）", parents=[common])
+    cp.add_argument("key")
+    cp.add_argument("name", help="副本的工程名")
+    rn = sub.add_parser("rename", help="改工程显示名（文件名和标识不变）", parents=[common])
+    rn.add_argument("key")
+    rn.add_argument("name")
+    ar = sub.add_parser("archive", help="归档（可恢复；需 --yes）", parents=[common])
+    ar.add_argument("key")
+    ar.add_argument("--yes", action="store_true", help="确认归档")
+    rs = sub.add_parser("restore", help="从归档恢复", parents=[common])
+    rs.add_argument("key", help="归档项标识（projects list --archived 里的 key）")
+    pg = sub.add_parser("purge", help="永久删除已归档的工程（需 --confirm-name 逐字写工程名）", parents=[common])
+    pg.add_argument("key")
+    pg.add_argument("--confirm-name", required=True)
+    rc = sub.add_parser("recent", help="最近打开的工程", parents=[common])
+    rc.add_argument("--limit", type=int, default=10)
+    inf = sub.add_parser("info", help="一个工程的元数据", parents=[common])
+    inf.add_argument("key")
+    op = sub.add_parser("opened", help="把一个工程文件记为最近打开（库内标识或文件路径）", parents=[common])
+    op.add_argument("target")
+    args = parser.parse_args(argv)
+    lib = Library(args.library)
+
+    def show(rows):
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return
+        if isinstance(rows, dict):
+            rows = [rows]
+        if not rows:
+            print("（没有工程）")
+            return
+        print(f"{'标识':<24} {'名称':<22} {'CRS':<14} {'点':>5} {'观测':>6} {'修改时间 (UTC)':<20} 状态")
+        for r in rows:
+            flag = "归档" if r.get("archived") else ("库外" if r.get("external") else "")
+            if r.get("status") != "ok":
+                flag += " 不可读：" + str(r.get("error"))
+            print(f"{r['key']:<24} {str(r.get('name') or ''):<22} {str(r.get('crs') or '-'):<14} "
+                  f"{r['n_points'] if r.get('n_points') is not None else '-':>5} "
+                  f"{r['n_observations'] if r.get('n_observations') is not None else '-':>6} "
+                  f"{str(r.get('updated_at') or '-')[:19]:<20} {flag}")
+
+    try:
+        if args.action == "list":
+            show(lib.list(q=args.q, sort=args.sort, order=args.order, archived=args.archived))
+        elif args.action == "new":
+            show(lib.create(args.name, crs=args.crs, description=args.description))
+        elif args.action == "copy":
+            show(lib.copy(args.key, args.name))
+        elif args.action == "rename":
+            show(lib.rename(args.key, args.name))
+        elif args.action == "archive":
+            show(lib.archive(args.key, confirm=bool(args.yes)))
+        elif args.action == "restore":
+            show(lib.restore(args.key))
+        elif args.action == "purge":
+            print(json.dumps(lib.purge(args.key, confirm_name=args.confirm_name), ensure_ascii=False))
+        elif args.action == "recent":
+            show(lib.recent(args.limit))
+        elif args.action == "info":
+            show(lib.get(args.key))
+        elif args.action == "opened":
+            path = Path(args.target)
+            if not path.is_file():
+                path = lib.resolve(args.target)
+            lib.record_open(path)
+            print(f"已记入最近打开：{path.resolve()}")
+    except LibraryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "plan": "外业观测计划 / 极坐标放样表", "crs": "坐标系（中国 EPSG / 已有横轴墨卡托 / 自定义 TM）参数、投影正反算、写入工程、转换参数有无", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "plan": "外业观测计划 / 极坐标放样表", "crs": "坐标系（中国 EPSG / 已有横轴墨卡托 / 自定义 TM）参数、投影正反算、写入工程、转换参数有无", "report": "生成设计报告", "package": "导出、检查与导入工程包", "projects": "工程库：多工程列表/新建/复制/重命名/归档/恢复/删除/最近打开", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -750,6 +840,8 @@ def main(argv=None):
         return plan_main(argv[1:])
     if args.command == "crs":
         return crs_main(argv[1:])
+    if args.command == "projects":
+        return projects_main(argv[1:])
     if args.command == "report":
         from .report import main as run
     elif args.command == "package":

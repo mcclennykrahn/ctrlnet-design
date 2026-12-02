@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 
 from .editor_core import EditorError
@@ -181,9 +181,69 @@ def create_editor_router(
         except EditorError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    @router.get(prefix + "/projects")
-    def projects() -> JSONResponse:
-        return JSONResponse({"projects": service.repository.list()})
+    if not neutral_options:
+        @router.get(prefix + "/projects")
+        def projects() -> JSONResponse:
+            return JSONResponse({"projects": service.repository.list()})
+    else:  # 仅中性编辑器：多工程管理（搜索/排序/元数据、复制、重命名、归档/恢复/永久删除、最近打开）；论文接口集合不变
+        def _fail(exc: Exception) -> HTTPException:
+            return HTTPException(status_code=getattr(exc, "status_code", 400), detail=str(exc))
+
+        @router.get(prefix + "/projects")
+        def projects(q: Optional[str] = Query(None, max_length=200), sort: str = "updated",
+                     order: Optional[str] = None, archived: bool = False) -> JSONResponse:
+            try:
+                return JSONResponse({"projects": service.repository.list_managed(q=q, sort=sort, order=order, archived=archived)},
+                                    headers={"Cache-Control": "no-store"})
+            except EditorError as exc:
+                raise _fail(exc) from exc
+
+        @router.get(prefix + "/projects/recent")
+        def recent_projects(limit: int = Query(10, ge=1, le=20)) -> JSONResponse:
+            return JSONResponse({"recent": service.repository.recent(limit)}, headers={"Cache-Control": "no-store"})
+
+        @router.post(prefix + "/projects/rename")
+        def rename_project(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+            try:
+                with service._lock:
+                    rec = service.repository.rename(str(payload.get("name") or ""), payload.get("new_name"))
+                    if service.state.get("name") == payload.get("name"):
+                        service.state["name"] = rec["saved_name"]
+                return JSONResponse({"ok": True, "project": rec, "projects": service.repository.list()})
+            except EditorError as exc:
+                raise _fail(exc) from exc
+
+        @router.post(prefix + "/projects/copy")
+        def copy_project(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+            try:
+                rec = service.repository.copy(str(payload.get("name") or ""), payload.get("new_name"))
+                return JSONResponse({"ok": True, "project": rec, "projects": service.repository.list()}, status_code=201)
+            except EditorError as exc:
+                raise _fail(exc) from exc
+
+        @router.post(prefix + "/projects/archive")
+        def archive_project(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+            try:
+                out = service.repository.archive(str(payload.get("name") or ""), confirm=payload.get("confirm") is True)
+                return JSONResponse({"ok": True, **out, "projects": service.repository.list()})
+            except EditorError as exc:
+                raise _fail(exc) from exc
+
+        @router.post(prefix + "/projects/restore")
+        def restore_project(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+            try:
+                out = service.repository.restore(str(payload.get("name") or ""))
+                return JSONResponse({"ok": True, **out, "projects": service.repository.list()})
+            except EditorError as exc:
+                raise _fail(exc) from exc
+
+        @router.post(prefix + "/projects/purge")
+        def purge_project(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+            try:
+                out = service.repository.purge(str(payload.get("name") or ""), confirm_name=payload.get("confirm_name"))
+                return JSONResponse({"ok": True, **out, "projects": service.repository.list()})
+            except EditorError as exc:
+                raise _fail(exc) from exc
 
     @router.put(prefix + "/basemap")
     def save_basemap(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
@@ -196,6 +256,8 @@ def create_editor_router(
     def save_project(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         name = str(payload.get("name") or "")
         try:
+            if neutral_options and service.repository.is_archived(name.strip()):
+                raise EditorError("同名工程在归档里：先恢复它，或换一个名字", status_code=409)
             with service._lock:
                 saved = service.save_named(name)
             return JSONResponse(
@@ -214,9 +276,14 @@ def create_editor_router(
         name = str(payload.get("name") or "")
         try:
             state = service.repository.get(name)
+            if neutral_options and service.repository.is_archived(name):
+                raise EditorError("这个工程已归档：先恢复再读取", status_code=409)
             with service._lock:
                 state.setdefault("seq", {"point": 0, "line": 0, "angle": 0})
-                return JSONResponse(service.replace_draft(state))
+                result = service.replace_draft(state)
+            if neutral_options:
+                service.repository.mark_opened(name)
+            return JSONResponse(result)
         except EditorError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 

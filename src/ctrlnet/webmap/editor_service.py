@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import sqlite3
 import threading
 from functools import wraps
 from math import hypot, isfinite
@@ -652,9 +653,10 @@ class EditorRepository:
     def list(self) -> List[Dict[str, Any]]:
         conn = connect(self.path)
         try:
+            where = " WHERE archived_at IS NULL" if "archived_at" in self._columns(conn) else ""
             rows = conn.execute(
-                "SELECT name, created_at, updated_at, state_json FROM thesis_projects "
-                "ORDER BY updated_at DESC, name"
+                "SELECT name, created_at, updated_at, state_json FROM thesis_projects" + where +
+                " ORDER BY updated_at DESC, name"
             ).fetchall()
         finally:
             conn.close()
@@ -677,6 +679,200 @@ class EditorRepository:
             )
         return records
 
+
+    # ------------------------------------------------------------------ 多工程管理（中性编辑器；论文模式不调用）
+    @staticmethod
+    def _columns(conn) -> set:
+        return {r[1] for r in conn.execute("PRAGMA table_info(thesis_projects)")}
+
+    def _ensure_managed(self) -> None:
+        """Add the nullable ``archived_at`` / ``opened_at`` columns on first use (old databases stay readable)."""
+        conn = connect(self.path)
+        try:
+            have = self._columns(conn)
+            for col in ("archived_at", "opened_at"):
+                if col not in have:
+                    try:
+                        with conn:
+                            conn.execute(f"ALTER TABLE thesis_projects ADD COLUMN {col} TEXT")
+                    except sqlite3.OperationalError:
+                        if col not in self._columns(conn):  # another connection added it first: fine
+                            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _crs_label(state: Mapping[str, Any]) -> str:
+        pr = state.get("projection")
+        if not isinstance(pr, Mapping):
+            return "高斯 3° 带 CM 117°E（默认）"
+        conv = "UTM" if pr.get("convention") == "utm" else "高斯"
+        cm = pr.get("central_meridian", 117)
+        return f"{conv} {pr.get('zone_width', 3)}° 带 CM {cm:g}°E" if isinstance(cm, (int, float)) else conv
+
+    def list_managed(self, *, q: Optional[str] = None, sort: str = "updated", order: Optional[str] = None,
+                     archived: bool = False) -> List[Dict[str, Any]]:
+        keys = ("name", "created", "updated", "crs", "points", "observations", "opened")
+        if sort not in keys:
+            raise EditorError(f"排序键须为 {'/'.join(keys)}")
+        if order not in (None, "asc", "desc"):
+            raise EditorError("order 须为 asc 或 desc")
+        self._ensure_managed()
+        conn = connect(self.path)
+        try:
+            rows = conn.execute(
+                "SELECT name, created_at, updated_at, opened_at, archived_at, state_json FROM thesis_projects "
+                "WHERE archived_at IS " + ("NOT NULL" if archived else "NULL")).fetchall()
+        finally:
+            conn.close()
+        out = []
+        for row in rows:
+            try:
+                state = json.loads(row["state_json"])
+            except ValueError:
+                state = {}
+            net = state.get("network") or {}
+            out.append({
+                "name": str(row["name"]), "key": str(row["name"]), "created_at": str(row["created_at"]),
+                "updated_at": str(row["updated_at"]), "last_opened_at": row["opened_at"],
+                "archived_at": row["archived_at"], "archived": bool(archived),
+                "crs": self._crs_label(state), "n_points": len(state.get("points", [])),
+                "n_lines": len(state.get("lines", [])), "n_angles": len(state.get("angles", [])),
+                "n_observations": len(net.get("observed_edges", [])) + len(net.get("added_edges", []))
+                + len(net.get("observed_angles", [])) + len(net.get("added_angles", [])),
+                "grade": net.get("grade", "二级"), "status": "ok",
+            })
+        if q:
+            needle = q.strip().casefold()
+            out = [r for r in out if needle in f"{r['name']} {r['crs']} {r['grade']}".casefold()]
+        field = {"name": "name", "created": "created_at", "updated": "updated_at", "crs": "crs", "points": "n_points",
+                 "observations": "n_observations", "opened": "last_opened_at"}[sort]
+        blank = "" if sort in ("name", "crs", "created", "updated", "opened") else -1
+
+        def keyf(r):
+            v = r.get(field)
+            v = blank if v is None else v
+            return v.casefold() if isinstance(v, str) else v
+        default = "asc" if sort in ("name", "crs") else "desc"
+        out.sort(key=lambda r: (keyf(r), r["name"].casefold()), reverse=(order or default) == "desc")
+        return out
+
+    def _require(self, conn, name: str):
+        row = conn.execute("SELECT * FROM thesis_projects WHERE name=?", (name,)).fetchone()
+        if row is None:
+            raise EditorError(f"不存在{self.MISSING_LABEL} {name!r}", status_code=404)
+        return row
+
+    @staticmethod
+    def _valid_name(name: Any) -> str:
+        text = str(name or "").strip()
+        if not text or len(text) > 120 or any(ord(c) < 32 for c in text):
+            raise EditorError("工程名须为 1–120 个字符，不能含控制字符")
+        return text
+
+    def is_archived(self, name: str) -> bool:
+        self._ensure_managed()
+        conn = connect(self.path)
+        try:
+            row = conn.execute("SELECT archived_at FROM thesis_projects WHERE name=?", (str(name).strip(),)).fetchone()
+            return bool(row and row["archived_at"])
+        finally:
+            conn.close()
+
+    def rename(self, old: str, new: str) -> Dict[str, Any]:
+        new = self._valid_name(new)
+        self._ensure_managed()
+        conn = connect(self.path)
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE") if not conn.in_transaction else None
+                row = self._require(conn, str(old))
+                if new != old and conn.execute(
+                        "SELECT 1 FROM thesis_projects WHERE name=? COLLATE NOCASE AND name<>?", (new, str(old))).fetchone():
+                    raise EditorError(f"已有同名工程 {new!r}（含归档里的）", status_code=409)
+                state = json.loads(row["state_json"])
+                if state.get("name") == old:
+                    state["name"] = new
+                conn.execute("UPDATE thesis_projects SET name=?, state_json=?, updated_at=? WHERE name=?",
+                             (new, json.dumps(state, ensure_ascii=False, separators=(",", ":")), _now(), str(old)))
+        finally:
+            conn.close()
+        return self.get(new)
+
+    def copy(self, old: str, new: str) -> Dict[str, Any]:
+        new = self._valid_name(new)
+        self._ensure_managed()
+        conn = connect(self.path)
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE") if not conn.in_transaction else None
+                row = self._require(conn, str(old))
+                if row["archived_at"]:
+                    raise EditorError("归档里的工程不能复制，先恢复", status_code=409)
+                if conn.execute("SELECT 1 FROM thesis_projects WHERE name=? COLLATE NOCASE", (new,)).fetchone():
+                    raise EditorError(f"已有同名工程 {new!r}（含归档里的）", status_code=409)
+                state = json.loads(row["state_json"])
+                state["name"] = new
+                now = _now()
+                conn.execute("INSERT INTO thesis_projects(name, state_json, created_at, updated_at) VALUES (?,?,?,?)",
+                             (new, json.dumps(state, ensure_ascii=False, separators=(",", ":")), now, now))
+        finally:
+            conn.close()
+        return self.get(new)
+
+    def archive(self, name: str, *, confirm: bool = False) -> Dict[str, Any]:
+        if confirm is not True:
+            raise EditorError("归档需要确认（confirm=true）")
+        self._ensure_managed()
+        conn = connect(self.path)
+        try:
+            with conn:
+                self._require(conn, str(name))
+                conn.execute("UPDATE thesis_projects SET archived_at=? WHERE name=? AND archived_at IS NULL", (_now(), str(name)))
+        finally:
+            conn.close()
+        return {"archived": str(name)}
+
+    def restore(self, name: str) -> Dict[str, Any]:
+        self._ensure_managed()
+        conn = connect(self.path)
+        try:
+            with conn:
+                row = self._require(conn, str(name))
+                if not row["archived_at"]:
+                    raise EditorError("这个工程没有被归档", status_code=409)
+                conn.execute("UPDATE thesis_projects SET archived_at=NULL WHERE name=?", (str(name),))
+        finally:
+            conn.close()
+        return {"restored": str(name)}
+
+    def purge(self, name: str, *, confirm_name: Any = None) -> Dict[str, Any]:
+        self._ensure_managed()
+        conn = connect(self.path)
+        try:
+            with conn:
+                row = self._require(conn, str(name))
+                if not row["archived_at"]:
+                    raise EditorError("只能永久删除已归档的工程：先归档")
+                if confirm_name != str(name):
+                    raise EditorError("永久删除需要逐字输入工程名确认（confirm_name）")
+                conn.execute("DELETE FROM thesis_projects WHERE name=? AND archived_at IS NOT NULL", (str(name),))
+        finally:
+            conn.close()
+        return {"purged": str(name)}
+
+    def mark_opened(self, name: str) -> None:
+        self._ensure_managed()
+        conn = connect(self.path)
+        try:
+            with conn:
+                conn.execute("UPDATE thesis_projects SET opened_at=? WHERE name=?", (_now(), str(name)))
+        finally:
+            conn.close()
+
+    def recent(self, limit: int = 10) -> List[Dict[str, Any]]:
+        rows = [r for r in self.list_managed(sort="opened") if r["last_opened_at"]]
+        return rows[:max(1, min(int(limit), 20))]
 
 
 def _durable_edit(method):

@@ -91,6 +91,7 @@ ctrlnet package --help                                     # 工程包导出 / �
 | 中国坐标系、EPSG 有无公布转换参数、公共点解算流程（`ctrlnet crs`） | [docs/helmert.md](docs/helmert.md#中国常用坐标系cgcs2000--xian-1980--beijing-1954) |
 | 底图（DEM / 影像 / OSM / MBTiles） | [docs/basemaps.md](docs/basemaps.md) |
 | 方案生命周期 | [docs/scenario-lifecycle.md](docs/scenario-lifecycle.md) |
+| 多工程管理（工程库：列表/搜索/新建/复制/重命名/归档/恢复/删除/最近打开，CLI + 仪表盘 + 编辑器） | [docs/project_management.md](docs/project_management.md) |
 | 完整参考手册：全部模块、设计 / 优化 / DEM / 配准 / 工程包 / 论文模式 | [docs/reference.md](docs/reference.md) |
 
 ## 约定与限制
