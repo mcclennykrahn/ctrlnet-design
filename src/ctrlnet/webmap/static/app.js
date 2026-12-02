@@ -54,14 +54,18 @@
     const bad = (j.flagged || []);
     const mdb = j.max_mdb === null || j.max_mdb === undefined ? "∞" : fmt(j.max_mdb, 1) + " " + (j.max_mdb_unit || "mm");
     return {text: "q 维 T_q（α=" + fmt(j.alpha, 4) + "）：" + (j.has_statistic ? (bad.length ? "超限 " + bad.join("、") : "全部通过") : "未计算统计量") +
-      "；最弱方向最大 MDB " + mdb + "（" + j.n_tested + " 条基线）", cls: bad.length ? "fail" : ""};
+      "；最弱方向最大 MDB " + mdb + "（" + j.n_tested + " 条基线）" +
+      (j.has_f_test ? "；σ0 未知的 F 检验：" + ((j.f_flagged || []).length ? "超限 " + j.f_flagged.join("、") : "全部通过") : ""),
+      cls: (bad.length || (j.f_flagged || []).length) ? "fail" : ""};
   }
   function jointTip(o) {
     const j = o && o.joint;
     if (!j || j.critical_value === null || j.critical_value === undefined) return "";
     const u = " " + (j.unit || "mm");
     return "整条基线联合检验 q=" + j.q_eff + "：T_q=" + fmt(j.statistic, 2) + "，χ²临界值 " + fmt(j.critical_value, 2) + "，λ0=" + fmt(j.lambda0, 2) +
-      "；MDB 最强方向 " + fmt(j.mdb_min, 1) + u + "，最弱方向 " + (j.mdb_max === null ? "∞" : fmt(j.mdb_max, 1) + u);
+      "；MDB 最强方向 " + fmt(j.mdb_min, 1) + u + "，最弱方向 " + (j.mdb_max === null ? "∞" : fmt(j.mdb_max, 1) + u) +
+      (j.f_test ? "；σ0 未知的 F 检验：F=" + fmt(j.f_test.statistic, 2) + "（" + j.f_test.df1 + "," + j.f_test.df2 + "），临界值 " +
+        fmt(j.f_test.critical_value, 2) + (j.f_test.flagged ? "，超限" : "，通过") : "");
   }
   function fmtInt(value) {
     if (value === null || value === undefined) return "—";
@@ -1446,7 +1450,7 @@
     setupGeoid();
     setupGridshift();
     const run = document.getElementById("measured-run");
-    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred", "measured-reliab-alpha", "measured-reliab-power"].forEach(id => {
+    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred", "measured-reliab-alpha", "measured-reliab-power", "measured-joint-snooping"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", updateReportLinks);
     });
@@ -1484,8 +1488,12 @@
           if (q && q.value.trim()) s+="&quasi_stable="+encodeURIComponent(q.value.trim()); return s; })() +
         (document.getElementById("measured-tolerance").value.trim()
           ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") +
-        reliabQuery() +
+        reliabQuery() + jointQuery() +
         confQuery() + (extra || "");
+    }
+    function jointQuery() {
+      const j = document.getElementById("measured-joint-snooping");
+      return j && j.value && document.getElementById("measured-model").value !== "hybrid" ? "&joint_snooping=" + encodeURIComponent(j.value) : "";
     }
     function reliabQuery() {
       const a = document.getElementById("measured-reliab-alpha"), p = document.getElementById("measured-reliab-power");

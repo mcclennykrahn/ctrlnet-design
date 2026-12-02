@@ -596,7 +596,42 @@ def _solve_gnss_lsq(unknown: List[str], ctrl: Mapping[str, np.ndarray], base: Li
     testable = (red > REDUNDANCY_EPS) & (denom > 0.0)  # r ~ 0 (e.g. a spur baseline): untestable
     w = np.full(m, np.nan)
     w[testable] = Pv[testable] / denom[testable]
-    return {"x": x, "Q": Q, "A": A, "P": P, "v": v, "w": w, "dof": dof, "vtpv": vtpv, "red": red, "active": list(active)}
+    return {"x": x, "Q": Q, "A": A, "P": P, "v": v, "w": w, "dof": dof, "vtpv": vtpv, "red": red, "active": list(active),
+            "Qv": Qv}
+
+
+JOINT_SNOOPING_MODES = ("chi2", "f")
+
+
+def _joint_tests(sol: Mapping[str, Any], mode: str, alpha: float) -> List[Dict[str, Any]]:
+    """Whole-baseline test of every active baseline of ``sol`` (``chi2``: T_q ~ χ²(q); ``f``: Studentized F, σ0 unknown).
+
+    Returns one dict per baseline with a usable statistic: position ``r`` in ``sol["active"]``, statistic, critical value,
+    p-value, ``flagged``.  Baselines whose three directions are all unobservable (or, for ``f``, ``r − q < 1``) are left out.
+    """
+    from scipy.stats import chi2 as chi2_dist
+
+    from .joint_test import joint_group_test
+
+    out: List[Dict[str, Any]] = []
+    for r, k in enumerate(sol["active"]):
+        jt = joint_group_test(sol["P"], sol["Qv"], range(3 * r, 3 * r + 3), alpha=alpha, power=0.80, residuals=sol["v"],
+                              vtpv=float(sol["vtpv"]), dof=int(sol["dof"]))
+        stat = jt.get("statistic")
+        if stat is None or jt.get("critical_value") is None:
+            continue
+        if mode == "chi2":
+            rec = {"statistic": float(stat), "critical_value": float(jt["critical_value"]),
+                   "p_value": float(chi2_dist.sf(stat, jt["q_eff"])), "df": (int(jt["q_eff"]),)}
+        else:
+            ft = jt.get("f_test")
+            if not ft:
+                continue
+            rec = {"statistic": float(ft["statistic"]), "critical_value": float(ft["critical_value"]),
+                   "p_value": float(ft["p_value"]), "df": (int(ft["df1"]), int(ft["df2"]))}
+        rec.update(r=r, k=k, flagged=bool(rec["p_value"] < alpha))
+        out.append(rec)
+    return out
 
 
 def adjust_gnss3d_measured(
@@ -614,12 +649,21 @@ def adjust_gnss3d_measured(
     robust_scale: str = "prior",
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
+    joint_snooping: Optional[str] = None,
 ) -> Dict[str, Any]:
     """3-D ECEF baseline network adjustment (full covariance) + global test + data snooping.
+
+    ``joint_snooping`` (default ``None`` = off, results unchanged) replaces the component-wise w snooping by an iterative
+    whole-baseline test: ``"chi2"`` (T_q ~ χ²(q), σ0 known, Teunissen 2024 eq. 3.51) or ``"f"`` (Studentized F, σ0 unknown,
+    Kok 1984).  Each round removes the baseline with the smallest p-value if it is below ``alpha``.
 
     ``robust`` = ``igg3`` | ``huber`` adds the equivalent-weight IRLS of :mod:`ctrlnet.robust_irls` as ``result["robust"]``
     (one factor per baseline, from its largest standardized component)."""
     test = _check_test(test)
+    if joint_snooping in ("", "none", "off"):
+        joint_snooping = None
+    if joint_snooping is not None and joint_snooping not in JOINT_SNOOPING_MODES:
+        raise MeasuredNetworkError(f"joint_snooping 只能是 {' / '.join(JOINT_SNOOPING_MODES)} 或不设（关）")
     names = [str(p.get("name") or p.get("id") or "") for p in points]
     if not names or any(not n for n in names):
         raise MeasuredNetworkError("每个点都需要 name")
@@ -671,17 +715,31 @@ def adjust_gnss3d_measured(
     sol, rounds, removed = sol0, [], []
     while True:
         s0 = sqrt(sol["vtpv"] / sol["dof"]) if sol["dof"] > 0 else float("nan")
-        stat = sol["w"] if test == "w" else sol["w"] / s0
-        crit = critical_w if test == "w" else (tau_critical(sol["dof"], alpha) if sol["dof"] > 1 else float("inf"))
-        absstat = np.abs(np.nan_to_num(stat, nan=0.0))
-        j = int(np.argmax(absstat)) if absstat.size else -1
-        worst = float(absstat[j]) if j >= 0 else 0.0
-        bl = sol["active"][j // 3] if j >= 0 else None
-        rnd = {"round": len(rounds) + 1, "critical_value": float(crit), "max_abs_statistic": worst,
-               "candidate": base[bl]["id"] if bl is not None else None,
-               "component": "XYZ"[j % 3] if j >= 0 else None, "removed": None, "stopped_by_limit": False}
+        if joint_snooping is None:
+            stat = sol["w"] if test == "w" else sol["w"] / s0
+            crit = critical_w if test == "w" else (tau_critical(sol["dof"], alpha) if sol["dof"] > 1 else float("inf"))
+            absstat = np.abs(np.nan_to_num(stat, nan=0.0))
+            j = int(np.argmax(absstat)) if absstat.size else -1
+            worst = float(absstat[j]) if j >= 0 else 0.0
+            bl = sol["active"][j // 3] if j >= 0 else None
+            rnd = {"round": len(rounds) + 1, "critical_value": float(crit), "max_abs_statistic": worst,
+                   "candidate": base[bl]["id"] if bl is not None else None,
+                   "component": "XYZ"[j % 3] if j >= 0 else None, "removed": None, "stopped_by_limit": False}
+            hit = bool(j >= 0 and worst > crit)
+        else:
+            tests = _joint_tests(sol, joint_snooping, alpha)
+            top = min(tests, key=lambda t: (t["p_value"], -t["statistic"])) if tests else None
+            bl = top["k"] if top is not None else None
+            hit = bool(top is not None and top["flagged"])
+            rnd = {"round": len(rounds) + 1,
+                   "critical_value": float(top["critical_value"]) if top else float("inf"),
+                   "max_abs_statistic": float(top["statistic"]) if top else 0.0,
+                   "candidate": base[bl]["id"] if bl is not None else None, "component": None, "removed": None,
+                   "stopped_by_limit": False, "joint_test": joint_snooping,
+                   "p_value": top["p_value"] if top else None, "df": list(top["df"]) if top else None,
+                   "n_tested": len(tests), "n_flagged": sum(1 for t in tests if t["flagged"])}
         rounds.append(rnd)
-        if j < 0 or worst <= crit:
+        if not hit:
             break
         if len(removed) >= max_remove or sol["dof"] - 3 <= 0:
             rnd["stopped_by_limit"] = True
@@ -701,6 +759,7 @@ def adjust_gnss3d_measured(
     crit_final = rounds[-1]["critical_value"]
     pos = {k: r for r, k in enumerate(sol["active"])}
     pos0 = {k: r for r, k in enumerate(sol0["active"])}
+    final_joint = {t["k"]: t for t in _joint_tests(sol, joint_snooping, alpha)} if joint_snooping is not None else {}
 
     obs_out = []
     for k, b in enumerate(base):
@@ -719,7 +778,10 @@ def adjust_gnss3d_measured(
             item["residual_mm"] = [float(sol["v"][3 * r + c]) * 1000.0 for c in range(3)]
             item["statistic"] = [float(final_stats[3 * r + c]) for c in range(3)]
             item["redundancy"] = [float(sol["red"][3 * r + c]) for c in range(3)]
-            if any(isfinite(s) and abs(s) > crit_final for s in item["statistic"]):
+            if joint_snooping is not None:
+                if final_joint.get(k, {}).get("flagged"):
+                    item["status"] = "flagged"
+            elif any(isfinite(s) and abs(s) > crit_final for s in item["statistic"]):
                 item["status"] = "flagged"
         obs_out.append(item)
 
@@ -807,7 +869,8 @@ def adjust_gnss3d_measured(
     names = [f"{c}_{n}" for n in unknown for c in "XYZ"]
     Qobs = np.linalg.inv(sol["P"]) if sol["P"].size else sol["P"]
     rel = reliability_of_system(sol["A"], Qobs, sol["Q"], labels=labels, kinds=kinds, param_names=names,
-                                alpha=ra, power=rp, residuals=sol["v"])
+                                alpha=ra, power=rp, residuals=sol["v"],
+                                vtpv=float(sol["vtpv"]), dof=int(sol["dof"]))
     merge_reliability(obs_out, rel)
     out = _finite_or_none({
         "mode": "measured", "network_type": "gnss3d", "engine": "ctrlnet.measured_networks linear LS (full baseline covariance)",
@@ -818,6 +881,7 @@ def adjust_gnss3d_measured(
         "global_test_initial": _global(sol0["vtpv"], sol0["dof"], global_alpha),
         "global_test": _global(sol["vtpv"], sol["dof"], global_alpha),
         "snooping": {"test": test, "alpha": float(alpha), "critical_value": float(crit_final),
+                     **({"joint_snooping": joint_snooping} if joint_snooping is not None else {}),
                      "removed": [base[k]["id"] for k in removed], "rounds": len(rounds),
                      "stopped_by_limit": bool(rounds[-1]["stopped_by_limit"]), "history": rounds},
         "points": pts_out, "observations": obs_out, "ellipses": ellipses, "reliability": rel,
@@ -885,6 +949,15 @@ def _md_row(cells: Sequence[Any]) -> str:
     return "| " + " | ".join(str(c) for c in cells) + " |"
 
 
+def _snooping_label(sn: Mapping[str, Any]) -> str:
+    js = sn.get("joint_snooping")
+    if js == "chi2":
+        return "整条基线 T_q（χ²，σ0 已知；逐轮剔除 p 值最小者）"
+    if js == "f":
+        return "整条基线 F（σ0 未知，Kok 1984；逐轮剔除 p 值最小者）"
+    return "Baarda w" if sn.get("test") == "w" else "Pope τ"
+
+
 def component_markdown(result: Mapping[str, Any], heading: str = "##") -> List[str]:
     """Markdown lines (statistics + tables) for one levelling / 3-D GNSS result; ``heading`` sets the level."""
     kind = result.get("network_type")
@@ -895,7 +968,7 @@ def component_markdown(result: Mapping[str, Any], heading: str = "##") -> List[s
            f"- 验后单位权中误差 σ̂0 = {_n(result.get('sigma0_hat'), 4)}（先验 1），vᵀPv = {_n(result.get('vtpv'), 5)}",
            f"- 整体检验（初始）χ² = {_n(g0.get('statistic'), 3)}，临界 {_n(g0.get('critical_value'), 3)}，"
            f"{'通过' if g0.get('passed') else '未通过'}；最终 χ² = {_n(g.get('statistic'), 3)}，{'通过' if g.get('passed') else '未通过'}",
-           f"- 数据探测：{'Baarda w' if sn.get('test') == 'w' else 'Pope τ'} 检验，临界值 {_n(sn.get('critical_value'), 2)}，剔除 "
+           f"- 数据探测：{_snooping_label(sn)} 检验，临界值 {_n(sn.get('critical_value'), 2)}，剔除 "
            f"{', '.join(sn.get('removed') or []) or '无'}" + ("（达到剔除上限）" if sn.get("stopped_by_limit") else ""), ""]
     status = {"ok": "正常", "removed": "已剔除", "flagged": "超限"}
     if kind == "leveling":

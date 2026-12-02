@@ -617,6 +617,8 @@ def create_app(
         alpha: float = Query(0.001, gt=0.0, lt=0.5, description="数据探测显著性"),
         reliability_alpha: Optional[float] = Query(None, description="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）"),
         reliability_power: Optional[float] = Query(None, description="实测可靠性检验功效（默认 0.80，Baarda 1968）"),
+        joint_snooping: str = Query("none", pattern="^(none|chi2|f)$",
+                                    description="整条基线联合探测（仅分网、仅 GNSS 三维，默认关）：chi2（T_q，σ0 已知）| f（Studentized F，σ0 未知，Kok 1984）"),
         format: str = Query("json", pattern="^(json|md|csv|obs-csv|ellipse-csv|geojson|dxf)$"),
         model: str = Query("separate", pattern="^(separate|hybrid)$",
                            description="separate（各网型分别平差）| hybrid（平面+水准+GNSS 三维联合）"),
@@ -647,7 +649,8 @@ def create_app(
                                              model=model, zeta=zeta, robust_params=rp or None, max_remove=max_remove,
                                              leveling_datum=leveling_datum, quasi_stable=qs,
                                              vce=vce, vce_params=_vce_params(vce_reference, vce_min_redundancy),
-                                             reliability_alpha=reliability_alpha, reliability_power=reliability_power)
+                                             reliability_alpha=reliability_alpha, reliability_power=reliability_power,
+                                             joint_snooping=None if joint_snooping == "none" else joint_snooping)
         except MeasuredDataError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:

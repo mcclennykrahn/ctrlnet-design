@@ -438,6 +438,7 @@ __all__ = [
     "analyze_reliability",
     "reliability_of_system",
     "reliability_markdown",
+    "joint_markdown",
     "redundancy_numbers",
     "mdb_values",
     "w_test",
@@ -493,6 +494,8 @@ def reliability_of_system(
     lambda0_value: Optional[float] = None,
     residuals: Optional[Sequence[float]] = None,
     joint: bool = True,
+    vtpv: Optional[float] = None,
+    dof: Optional[int] = None,
 ) -> Dict[str, Any]:
     """r_i, internal reliability (MDB) and external reliability from A, Q, Qx (σ0 = 1).
 
@@ -511,7 +514,8 @@ def reliability_of_system(
     A GNSS baseline (``kind`` ``gnss`` / ``gnss3d``, two or three rows) additionally gets ``item["joint"]``: the
     q-dimensional whole-baseline test and MDB of :mod:`ctrlnet.joint_test` (χ²(q, α) critical value, numerically
     solved λ0(q, α, γ), MDB along the weakest/strongest direction and along each axis; the statistic ``T_q`` and the
-    flag when ``residuals`` (observed − adjusted, one per row of A) are given).  The component r_i / MDB above are
+    flag when ``residuals`` (observed − adjusted, one per row of A) are given; with ``vtpv`` = v̂ᵀPv̂ and ``dof`` too, the F statistic
+    for unknown σ0, ``joint["f_test"]``).  The component r_i / MDB above are
     unchanged.  ``joint=False`` switches it off.
     """
     A = np.asarray(A, dtype=float)
@@ -613,7 +617,7 @@ def reliability_of_system(
             if res_vec is not None and res_vec.size != n:
                 raise ValueError(f"残差长度应为 {n}，收到 {res_vec.size}")
             item["joint"] = joint_group_test(P, Qv, idx, alpha=alpha, power=power, residuals=res_vec,
-                                             scale=scale, unit=unit, lambda0_equal=lam)
+                                             scale=scale, unit=unit, lambda0_equal=lam, vtpv=vtpv, dof=dof)
         rows_out.append(item)
     mdb_vals = [r["mdb"] for r in rows_out if r["mdb"] is not None]
     ext_vals = [r["external_max_norm_mm"] for r in rows_out if r["external_max_norm_mm"] is not None]
@@ -626,6 +630,8 @@ def reliability_of_system(
         joint_summary = {
             "n_tested": len(joint_items), "alpha": alpha, "power": power,
             "flagged": [r["id"] for r in joint_items if r["joint"].get("flagged")],
+            "f_flagged": [r["id"] for r in joint_items if (r["joint"].get("f_test") or {}).get("flagged")],
+            "has_f_test": any(r["joint"].get("f_test") for r in joint_items),
             "has_statistic": any(r["joint"].get("statistic") is not None for r in joint_items),
             "max_mdb": (max(jm) if jm else None), "max_mdb_unit": joint_items[0]["joint"].get("unit"),
             "reference": JOINT_REFERENCE,
@@ -663,6 +669,9 @@ def merge_reliability(observations: Sequence[Mapping[str, Any]], block: Mapping[
             if rec["joint"].get("statistic") is not None:
                 o["joint_statistic"] = rec["joint"]["statistic"]
                 o["joint_flagged"] = bool(rec["joint"].get("flagged"))
+            if rec["joint"].get("f_test"):
+                o["joint_f_statistic"] = rec["joint"]["f_test"]["statistic"]
+                o["joint_f_flagged"] = bool(rec["joint"]["f_test"]["flagged"])
         if len(rec.get("r_components") or []) > 1:
             o["r_components"] = list(rec["r_components"])
             o["mdb_components"] = list(rec["mdb_components"])
@@ -725,8 +734,20 @@ def _joint_markdown(block: Mapping[str, Any], heading: str, f: Any) -> List[str]
              "MDB(d)=√(λ0/dᵀCᵀQy⁻¹QêQy⁻¹Cd)，d 为单位方向，列出最强/最弱方向（分量指标见上表，未改动）。",
              f"- 来源：{summ.get('reference') or JOINT_REFERENCE}",
              "",
-             "| 基线 | q | χ²临界值 | λ0 | 同 λ0 的 α_q | T_q | 判定 | MDB 最强方向 | MDB 最弱方向 |",
-             "|---|---:|---:|---:|---:|---:|---|---:|---:|"]
+             ]
+    has_f = bool(summ.get("has_f_test"))
+    has_stat = any((o["joint"].get("statistic") is not None) for o in rows)
+    if not has_stat:
+        lines.insert(-1, "- 设计阶段没有观测值，只给 χ²(q,α) 临界值、λ0 和 MDB；T_q 统计量与 F 检验需要观测值。")
+    if has_f:
+        lines.insert(-1, "- σ0 未知时的 F 检验（Kok 1984，NOAA Tech. Rep. NOS NGS 30 式 24 / 34）："
+                         "F=[T_q/q]/[(v̂ᵀPv̂−T_q)/(r−q)] ~ F(q, r−q)，与 σ0 无关；该检验没有可用的 MDB 理论（Kok），上面的 MDB 仍按 σ0 已知给出。")
+    head = "| 基线 | q | χ²临界值 | λ0 | 同 λ0 的 α_q | T_q | 判定 | MDB 最强方向 | MDB 最弱方向 |"
+    sep = "|---|---:|---:|---:|---:|---:|---|---:|---:|"
+    if has_f:
+        head += " F | F 临界值 | F 判定 |"
+        sep += "---:|---:|---|"
+    lines += [head, sep]
     for o in rows:
         j = o["joint"]
         unit = j.get("unit") or ""
@@ -735,10 +756,27 @@ def _joint_markdown(block: Mapping[str, Any], heading: str, f: Any) -> List[str]
         else:
             verdict = "超限" if j.get("flagged") else "通过"
         weak = "∞" if j.get("mdb_max") is None else f"{f(j['mdb_max'], 2)} {unit}"
-        lines.append(f"| {o.get('id')} | {j.get('q_eff')} | {f(j.get('critical_value'), 3)} | {f(j.get('lambda0'), 3)} | "
-                     f"{f(j.get('alpha_q_equal_lambda'), 4)} | {f(j.get('statistic'), 3)} | {verdict} | "
-                     f"{f(j.get('mdb_min'), 2)} {unit} | {weak} |")
+        row = (f"| {o.get('id')} | {j.get('q_eff')} | {f(j.get('critical_value'), 3)} | {f(j.get('lambda0'), 3)} | "
+               f"{f(j.get('alpha_q_equal_lambda'), 4)} | {f(j.get('statistic'), 3)} | {verdict} | "
+               f"{f(j.get('mdb_min'), 2)} {unit} | {weak} |")
+        if has_f:
+            ft = j.get("f_test")
+            row += (" — | — | — |" if not ft else
+                    f" {f(ft['statistic'], 3)} | {f(ft['critical_value'], 3)} | {'超限' if ft['flagged'] else '通过'} |")
+        lines.append(row)
     return lines
+
+
+def joint_markdown(block: Mapping[str, Any], heading: str = "##") -> List[str]:
+    """Public wrapper: the whole-baseline q-dimensional test table of a reliability block (empty if none)."""
+    def f(v: Any, d: int = 3) -> str:
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return "—"
+        return f"{x:.{d}f}" if isfinite(x) else "—"
+
+    return _joint_markdown(block, heading, f)
 
 # 常用别名
 analyze = analyze_reliability

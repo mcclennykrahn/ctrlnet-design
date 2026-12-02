@@ -19,7 +19,15 @@ Baarda (1968), *A testing procedure for use in geodetic networks*, Publ. on Geod
   bound ``λ0`` as the one-dimensional w-test (e.g. α0 = 0.001, γ = 0.80, λ0 = 17.075) its significance level
   ``α_q`` has to depend on q; :func:`equal_lambda_alpha` returns it.
 
-σ0 = 1 (a priori covariance) is assumed, as in the rest of the measured-adjustment path.
+σ0 = 1 (a priori covariance) is assumed for the χ² test and the MDB, as in the rest of the measured-adjustment path.
+
+Unknown variance factor (Studentized test).  Teunissen (2024) assumes Qy known and does not treat it, so the F-type
+statistic follows Kok (1984), *On data snooping and multiple outlier testing*, NOAA Tech. Rep. NOS NGS 30, eqs. (24)/(34):
+``F = [T_q / q] / [(v̂ᵀPv̂ − T_q) / (r − q)]  ~  F(q, r − q)`` under H0, with ``T_q = v̄_cᵀ (I_cᵀ Q_v̄ I_c)⁻¹ v̄_c``
+(v̄ = P v̂, Q_v̄ = P Q_v̂ P — the same quantity as the T_q above) and r the redundancy of the nominal adjustment; it does
+not depend on σ0.  Pope's form (Kok eqs. 25/35/26) is ``T2 = (T_q / v̂ᵀPv̂)·(r/q) = r F / ((r − q) + q F)``, the same
+test.  Kok states that the reliability (power / MDB) theory is not available in operational form for Studentized
+tests, so no Studentized MDB is computed here: the MDB above keeps its known-σ0 meaning.
 """
 
 from __future__ import annotations
@@ -136,6 +144,32 @@ def _equal_lambda_alpha_solve(q: int, lambda0: float, power: float) -> float:
     return float(brentq(g, lo, hi, xtol=1e-14, rtol=1e-12, maxiter=500))
 
 
+def studentized_f_test(t_q: float, q: int, vtpv: float, dof: int, alpha: float) -> Optional[Dict[str, Any]]:
+    """F-type test of a q-dimensional outlier hypothesis when σ0 is unknown (Kok 1984, eqs. 24/34; Pope's T2 as ``tau``).
+
+    ``t_q`` = the quadratic form T_q (σ0 = 1 scale), ``vtpv`` = v̂ᵀPv̂, ``dof`` = r.  Returns ``None`` when the
+    alternative model has no redundancy left (``r − q < 1``).
+    """
+    from scipy.stats import f as f_dist
+
+    q, dof = int(q), int(dof)
+    df2 = dof - q
+    if q < 1 or df2 < 1 or not (0.0 < alpha < 1.0):
+        return None
+    rest = float(vtpv) - float(t_q)
+    if rest <= 0.0:
+        stat = float("inf")
+    else:
+        stat = (float(t_q) / q) / (rest / df2)
+    crit = float(f_dist.isf(alpha, q, df2))
+    tau = float(t_q) / float(vtpv) * dof / q if vtpv > 0 else float("inf")
+    return {"statistic": stat, "df1": q, "df2": df2, "critical_value": crit,
+            "p_value": float(f_dist.sf(stat, q, df2)) if np.isfinite(stat) else 0.0, "flagged": bool(stat > crit),
+            "tau_statistic": tau, "sigma0_hat_sq": float(vtpv) / dof,
+            "sigma0_hat_sq_alt": (rest / df2) if rest > 0 else 0.0, "alpha": float(alpha),
+            "reference": "Kok 1984, NOAA Tech. Rep. NOS NGS 30, eq. 24/34 (F), 25/35 (Pope T2)"}
+
+
 def joint_group_test(
     P: np.ndarray,
     Qv: np.ndarray,
@@ -147,6 +181,8 @@ def joint_group_test(
     scale: float = 1000.0,
     unit: str = "mm",
     lambda0_equal: Optional[float] = None,
+    vtpv: Optional[float] = None,
+    dof: Optional[int] = None,
 ) -> Dict[str, Any]:
     """q-dimensional test and MDB of the observation rows ``rows`` (a whole baseline).
 
@@ -157,6 +193,9 @@ def joint_group_test(
 
     ``alpha`` is the level of the χ² test itself.  ``lambda0_equal`` (optional) is the one-dimensional bound
     (e.g. 17.075); when given, Baarda's α_q with the same λ0 is returned as ``alpha_q_equal_lambda``.
+
+    ``vtpv`` (v̂ᵀ P v̂ of the whole adjustment) and ``dof`` (its redundancy r), together with ``residuals``, add
+    ``f_test``: the Studentized F statistic for unknown σ0 (module docstring), only when ``r − q_eff ≥ 1``.
     """
     idx = [int(i) for i in rows]
     q = len(idx)
@@ -231,6 +270,8 @@ def joint_group_test(
         out["p_value"] = float(chi2.sf(stat, q_eff))
         out["flagged"] = bool(stat > crit)
         out["statistic_over_critical"] = float(stat / crit) if crit > 0 else None
+        if vtpv is not None and dof is not None:
+            out["f_test"] = studentized_f_test(stat, q_eff, float(vtpv), int(dof), alpha)
     return out
 
 
@@ -241,4 +282,5 @@ __all__ = [
     "joint_power",
     "equal_lambda_alpha",
     "joint_group_test",
+    "studentized_f_test",
 ]

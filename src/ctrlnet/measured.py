@@ -165,8 +165,12 @@ def adjust_measured_payload(
     quasi_stable: Optional[Sequence[str]] = None,
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
+    joint_snooping: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run LS + global test + data snooping (+ optional robust) on a snapshot payload; JSON result.
+
+    ``joint_snooping`` (``chi2`` | ``f``; default off) makes the 3-D GNSS component use whole-baseline snooping
+    (:func:`ctrlnet.measured_networks.adjust_gnss3d_measured`); it needs 3-D GNSS baselines.
 
     ``robust_params``: optional ``k0``, ``k1`` (IGG-III), ``c`` (Huber), ``scale`` (``prior`` | ``mad``),
     ``engine`` (``irls`` default, exact residual covariance; ``legacy`` keeps the original planar MAD / prior-Qv
@@ -180,11 +184,14 @@ def adjust_measured_payload(
 
     enabled_rows = [r for r in payload["observations"] if bool(r.get("enabled", True))]
     extra = [k for k in NON_PLANAR_KINDS if any(_observation_kind(r) == k for r in enabled_rows)]
+    if joint_snooping is not None and "gnss3d" not in extra:
+        raise ValueError("整条基线联合探测（joint_snooping）只用于三维 GNSS 基线；该方案没有启用的 gnss3d 观测")
     if extra:
         return _adjust_mixed_payload(payload, extra, test=test, alpha=alpha, global_alpha=global_alpha,
                                      robust=robust, max_remove=max_remove, robust_params=robust_params,
                                      leveling_datum=leveling_datum, quasi_stable=quasi_stable,
-                                     reliability_alpha=reliability_alpha, reliability_power=reliability_power)
+                                     reliability_alpha=reliability_alpha, reliability_power=reliability_power,
+                                     joint_snooping=joint_snooping)
     dataset = build_measured_dataset(payload)
     datum = _datum_of(payload)
     approx = dict(dataset.true_coordinates)
@@ -391,7 +398,8 @@ def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, t
                           robust_params: Optional[Mapping[str, Any]] = None,
                           leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None,
                           reliability_alpha: Optional[float] = None,
-                          reliability_power: Optional[float] = None) -> Dict[str, Any]:
+                          reliability_power: Optional[float] = None,
+                          joint_snooping: Optional[str] = None) -> Dict[str, Any]:
     """Scenario with levelling and/or 3-D GNSS observations: each network type adjusted separately.
 
     Planar observations (if any) keep the planar result at the top level; the levelling / GNSS
@@ -421,7 +429,8 @@ def _adjust_mixed_payload(payload: Mapping[str, Any], extra: Sequence[str], *, t
                 comp = adjust_gnss3d_measured(points, rows, test=test, alpha=alpha, global_alpha=global_alpha,
                                               max_remove=max_remove,
                                               reliability_alpha=reliability_alpha,
-                                              reliability_power=reliability_power, **rk)
+                                              reliability_power=reliability_power,
+                                              joint_snooping=joint_snooping, **rk)
         except MeasuredNetworkError as exc:
             raise MeasuredDataError(str(exc)) from exc
         components.append(comp)
@@ -454,6 +463,10 @@ def _finite_or_none(value: Any) -> Any:
     return value
 
 
+# 2: whole-baseline q-dimensional test (1) plus the Studentized F test and the hybrid / design coverage (2)
+JOINT_RESULT_VERSION = 2
+
+
 def run_measured_adjustment(
     path: Path | str,
     scenario_id: Optional[str] = None,
@@ -472,8 +485,13 @@ def run_measured_adjustment(
     vce_params: Optional[Mapping[str, Any]] = None,
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
+    joint_snooping: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Adjust a project scenario's measured values; cached by input hash like design results.
+
+    ``joint_snooping`` = ``chi2`` | ``f`` (default off; the default result and cache key do not change) replaces the
+    component-wise snooping of the 3-D GNSS baselines by an iterative whole-baseline test (T_q ~ χ²(q), σ0 known /
+    Studentized F, σ0 unknown).  Separate model only.
 
     ``max_remove`` caps automatic snooping removals per network; 0 retains all observations.
     Optional robust reweighting is independent of this cap.
@@ -492,6 +510,17 @@ def run_measured_adjustment(
         raise MeasuredDataError("max_remove 必须是非负整数或 None")
     if model not in ("separate", "hybrid"):
         raise MeasuredDataError("model 只能是 separate 或 hybrid")
+    if joint_snooping in ("", "none", "off"):
+        joint_snooping = None
+    if joint_snooping is not None:
+        if joint_snooping not in ("chi2", "f"):
+            raise MeasuredDataError("joint_snooping 只能是 chi2 / f，或不设（关）")
+        if model == "hybrid":
+            raise MeasuredDataError("整条基线联合探测目前只用于分网平差（model = separate）；联合平差仍按分量 w 探测，"
+                                    "q 维检验结果在其可靠性里照常给出")
+        from .store import scenario_has_kind as _gnss_check
+        if not _gnss_check(path, scenario_id, "gnss3d"):
+            raise MeasuredDataError("整条基线联合探测只用于三维 GNSS 基线；该方案没有 gnss3d 观测")
     if robust not in (None, "none", "huber", "igg3"):
         raise MeasuredDataError("robust 只能是 none / huber / igg3")
     from .reliability import reliability_cache_fields
@@ -522,6 +551,9 @@ def run_measured_adjustment(
         raise MeasuredDataError("方差分量估计只用于联合平差（model = hybrid）；分网平差各网独立，没有跨观测类型的随机模型")
     if model == "hybrid":
         options.update(model="hybrid", zeta=zeta, ellipses=2)
+        from .store import scenario_has_kind as _has_kind
+        if _has_kind(path, scenario_id, "gnss3d"):
+            options["joint_v"] = JOINT_RESULT_VERSION
         # only non-default levelling datums enter the cache key (same rule as the separate model)
         if leveling_datum not in (None, "", "auto", "fixed"):
             options["leveling_datum"] = str(leveling_datum)
@@ -541,7 +573,9 @@ def run_measured_adjustment(
     options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
     from .store import scenario_has_kind
     if scenario_has_kind(path, scenario_id, "gnss3d"):
-        options["joint_v"] = 1  # GNSS results gained the whole-baseline q-dimensional test; other keys do not move
+        options["joint_v"] = JOINT_RESULT_VERSION  # GNSS results gained the q-dimensional test; other keys do not move
+    if joint_snooping is not None:  # runs without it keep their keys
+        options["joint_snooping"] = joint_snooping
     # Only non-default levelling datums enter the cache key, so historical fixed-datum results stay valid.
     if leveling_datum not in (None, "", "auto", "fixed"):
         options["leveling_datum"] = str(leveling_datum)
@@ -553,7 +587,8 @@ def run_measured_adjustment(
                                                         robust_params=rp or None,
                                                         leveling_datum=leveling_datum, quasi_stable=quasi_stable,
                                                         reliability_alpha=reliability_alpha,
-                                                        reliability_power=reliability_power),
+                                                        reliability_power=reliability_power,
+                                                        joint_snooping=joint_snooping),
     )
 
 
@@ -566,6 +601,9 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
 
     options = {"mode": "design-hybrid", "zeta": zeta, "confidence": float(confidence), "ellipses": 1,
                "reliability_v": 1}
+    from .store import scenario_has_kind
+    if scenario_has_kind(path, scenario_id, "gnss3d"):
+        options["joint_v"] = JOINT_RESULT_VERSION
     if leveling_datum not in (None, "", "auto", "fixed"):
         options["leveling_datum"] = str(leveling_datum)
     if quasi_stable:

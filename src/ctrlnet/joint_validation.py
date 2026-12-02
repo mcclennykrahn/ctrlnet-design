@@ -266,4 +266,141 @@ def validate(seeds: Sequence[int], *, alpha: float = 0.001, power: float = 0.80,
             "cases": ha_cases, "per_seed": per_seed}
 
 
-__all__ = ["lambda_table_comparison", "build_network", "system_matrices", "validate", "wilson"]
+def validate_unknown_sigma(seeds: Sequence[int], *, alpha: float = 0.001, scales: Sequence[float] = (0.5, 1.0, 2.0),
+                           trials: int = 20000, ks: Sequence[float] = (1.0, 2.0)) -> Dict[str, Any]:
+    """Studentized F test (σ0 unknown) vs the χ² test (σ0 = 1 assumed) when the true noise level is ``scale``·σ.
+
+    H0: false-alarm rate of T_q > χ²_α(3) and of F > F_α(3, r−3).  The χ² test is only right at scale = 1;
+    the F test must keep α at every scale (it does not use σ0).  HA: whole-baseline error of ``k·MDB(d)`` (MDB of the
+    σ0 = 1 theory, weakest direction), noise ``scale``·σ: empirical detection rates of both tests.
+    """
+    from scipy.stats import f as f_dist
+
+    out: Dict[str, Any] = {"alpha": alpha, "seeds": [int(s) for s in seeds], "trials": trials, "by_scale": {}}
+    for scale in scales:
+        acc = {"chi2": [], "f": []}
+        det: Dict[str, Dict[str, List[float]]] = {str(k): {"chi2": [], "f": []} for k in ks}
+        for seed in seeds:
+            net = build_network(int(seed))
+            sysm = system_matrices(net)
+            rng = np.random.default_rng(50_000 + int(seed))
+            L = np.linalg.cholesky(sysm["Q"])
+            nb, r = len(net["baselines"]), int(sysm["dof"])
+            E = (rng.standard_normal((trials, sysm["m"])) @ L.T) * scale
+            V0 = E @ sysm["Rv"].T
+            vtpv0 = np.einsum("ti,ij,tj->t", V0, sysm["P"], V0)
+            crit_c = chi2_critical_value(3, alpha)
+            crit_f = float(f_dist.isf(alpha, 3, r - 3))
+            cnt_c = np.zeros(trials)
+            cnt_f = np.zeros(trials)
+            for b in range(nb):
+                st = _block_stats(sysm, b, alpha, 0.8)
+                T = _statistic(sysm, st["M"], st["rows"], V0)
+                Fs = (T / 3.0) / np.clip((vtpv0 - T) / (r - 3), 1e-300, None)
+                cnt_c += T > crit_c
+                cnt_f += Fs > crit_f
+                lam0 = st["info"]["lambda0"]
+                ew, EV = np.linalg.eigh(st["M"])
+                d = EV[:, 0]
+                mdb = sqrt(lam0 / float(d @ st["M"] @ d))
+                for k in ks:
+                    bias = np.zeros(sysm["m"])
+                    bias[st["rows"]] = k * mdb * d
+                    Vh = V0 + bias @ sysm["Rv"].T
+                    Th = _statistic(sysm, st["M"], st["rows"], Vh)
+                    vh = np.einsum("ti,ij,tj->t", Vh, sysm["P"], Vh)
+                    Fh = (Th / 3.0) / np.clip((vh - Th) / (r - 3), 1e-300, None)
+                    det[str(k)]["chi2"].append(float(np.mean(Th > crit_c)))
+                    det[str(k)]["f"].append(float(np.mean(Fh > crit_f)))
+            acc["chi2"].append(cnt_c / nb)
+            acc["f"].append(cnt_f / nb)
+        rec: Dict[str, Any] = {}
+        for name in ("chi2", "f"):
+            pt = np.concatenate(acc[name])
+            rate = float(np.mean(pt))
+            se = float(np.std(pt, ddof=1) / sqrt(pt.size))
+            rec[name] = {"rate": rate, "ratio": rate / alpha, "ci95": [rate - 1.96 * se, rate + 1.96 * se],
+                         "covers_alpha": bool(rate - 1.96 * se <= alpha <= rate + 1.96 * se)}
+        rec["detection"] = {k: {"chi2": float(np.mean(v["chi2"])), "f": float(np.mean(v["f"]))} for k, v in det.items()}
+        out["by_scale"][str(scale)] = rec
+    return out
+
+
+def validate_snooping(seeds: Sequence[int], *, alpha: float = 0.001, trials: int = 40, ks: Sequence[float] = (2.0, 4.0),
+                      scales: Sequence[float] = (1.0, 2.0)) -> Dict[str, Any]:
+    """Iterative snooping on simulated networks: component-wise Baarda w (default) vs whole-baseline ``chi2`` / ``f``.
+
+    For each seed (random network) and ``trials`` noise draws, the baselines are simulated as truth + noise
+    (``scale``·σ), the adjustment runs with each method (``adjust_gnss3d_measured``, α = ``alpha``, default removal limit).
+    H0: no blunder → share of runs in which any baseline is removed (family false-removal rate).  HA: one random baseline
+    gets a whole-baseline error of ``k·MDB(d)`` (d random direction, MDB of the q-dimensional test at α, power 0.80)
+    → share of runs in which exactly that baseline is removed ("identified"), in which another baseline is removed
+    ("wrong", alone or beside it) and in which nothing is removed ("missed").  Rates are means over seeds with
+    cluster-robust 95 % intervals over the seeds.
+    """
+    from .measured_networks import adjust_gnss3d_measured
+
+    methods = {"w": None, "chi2": "chi2", "f": "f"}
+    out: Dict[str, Any] = {"alpha": alpha, "seeds": [int(x) for x in seeds], "trials_per_seed": trials,
+                           "ks": [float(k) for k in ks], "by_scale": {}}
+
+    def interval(vals: Sequence[float]) -> Dict[str, Any]:
+        a = np.asarray(vals, dtype=float)
+        m = float(a.mean())
+        se = float(a.std(ddof=1) / sqrt(a.size)) if a.size > 1 else float("nan")
+        return {"rate": m, "ci95": [m - 1.96 * se, m + 1.96 * se]}
+
+    for scale in scales:
+        h0 = {m: [] for m in methods}
+        ha = {str(k): {m: {"identified": [], "wrong": [], "missed": []} for m in methods} for k in ks}
+        for seed in seeds:
+            net = build_network(int(seed))
+            sysm = system_matrices(net)
+            rng = np.random.default_rng(90_000 + int(seed))
+            L = np.linalg.cholesky(sysm["Q"])
+            nb = len(net["baselines"])
+            points = [{"name": n, "fixed": n in net["fixed"], "X": float(c[0]), "Y": float(c[1]), "Z": float(c[2])}
+                      for n, c in zip(net["names"], net["xyz"])]
+            truth = np.concatenate([b["delta"] for b in net["baselines"]])
+            stats = [_block_stats(sysm, b, alpha, 0.8) for b in range(nb)]
+
+            def run(y: np.ndarray, method: Optional[str]) -> List[str]:
+                rows = [{"id": b["id"], "from": b["from"], "to": b["to"], "dX": float(y[3 * i]), "dY": float(y[3 * i + 1]),
+                         "dZ": float(y[3 * i + 2]), "covariance": (b["cov"]).tolist()}
+                        for i, b in enumerate(net["baselines"])]
+                res = adjust_gnss3d_measured(points, rows, alpha=alpha, joint_snooping=method)
+                return list(res["snooping"]["removed"])
+
+            cnt0 = {m: 0 for m in methods}
+            cnta = {str(k): {m: {"identified": 0, "wrong": 0, "missed": 0} for m in methods} for k in ks}
+            for _ in range(trials):
+                noise = (L @ rng.standard_normal(sysm["m"])) * scale
+                for m, meth in methods.items():
+                    cnt0[m] += bool(run(truth + noise, meth))
+                b = int(rng.integers(nb))
+                d = rng.standard_normal(3)
+                d /= np.linalg.norm(d)
+                st = stats[b]
+                mdb = sqrt(st["info"]["lambda0"] / float(d @ st["M"] @ d))
+                for k in ks:
+                    y = truth + noise
+                    y[3 * b:3 * b + 3] += k * mdb * d
+                    for m, meth in methods.items():
+                        rem = run(y, meth)
+                        tgt = net["baselines"][b]["id"]
+                        c = cnta[str(k)][m]
+                        c["identified"] += rem == [tgt]
+                        c["wrong"] += any(r != tgt for r in rem)
+                        c["missed"] += not rem
+            for m in methods:
+                h0[m].append(cnt0[m] / trials)
+                for k in ks:
+                    for key in ("identified", "wrong", "missed"):
+                        ha[str(k)][m][key].append(cnta[str(k)][m][key] / trials)
+        out["by_scale"][str(scale)] = {
+            "h0_any_removal": {m: interval(v) for m, v in h0.items()},
+            "ha": {k: {m: {key: interval(v) for key, v in d.items()} for m, d in dd.items()} for k, dd in ha.items()}}
+    return out
+
+
+__all__ = ["lambda_table_comparison", "build_network", "system_matrices", "validate", "validate_unknown_sigma", "validate_snooping", "wilson"]

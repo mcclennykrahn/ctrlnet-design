@@ -698,7 +698,8 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
             labels.append(str(r.get("id")))
             kinds.append(str(r["kind"]))
     rel = reliability_of_system(A, Q, Qx, labels=labels, kinds=kinds, owner=owner,
-                                param_names=list(model.names), alpha=ra, power=rp)
+                                param_names=list(model.names), alpha=ra, power=rp,
+                                residuals=v, vtpv=vtpv, dof=int(dof))
     merge_reliability(result["observations"], rel)
     result["ellipses"] = _hybrid_ellipses(model, rows, active, x, Qx * s0 ** 2, int(dof), dof > 0, result["points"])
     result.update({
@@ -1262,4 +1263,6 @@ def hybrid_design_markdown(result: Mapping[str, Any], heading: str = "##") -> Li
             sig, rr, mdb = f(o["sigma"]) + u, f(o["r_i"], 3), (f(o["mdb"], 1) + u) if o["mdb"] is not None else "—"
         ext = f(o.get("external_max_norm_mm") if o.get("external_max_norm_mm") is not None else o.get("external_max_mm"))
         lines.append(f"| {o['id']} {o['label']} | {o['kind']} | {sig} | {rr} | {mdb} | {ext} | {o.get('external_point') or '—'} |")
+    from .reliability import joint_markdown
+    lines += joint_markdown(result.get("reliability") or {}, "##")
     return lines + [""]

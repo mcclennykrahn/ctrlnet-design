@@ -22,7 +22,7 @@ coordinates, a priori and a posteriori standard deviations, residuals (mm / arcs
 test statistics, redundancy numbers r_i, internal reliability (MDB) and external reliability
 (the largest point displacement caused by an undetected MDB, and the corresponding λ0),
 removed/flagged observations. Results are cached in the project database by input hash, like
-design results. The cache key includes `reliability_v=1` (and `joint_v=1` for scenarios with 3-D GNSS baselines, which gained the whole-baseline q-dimensional test) so older cached JSON without these
+design results. The cache key includes `reliability_v=1` (and `joint_v=2` for scenarios with 3-D GNSS baselines, which gained the whole-baseline q-dimensional test) so older cached JSON without these
 fields is recomputed; least-squares / Baarda numbers themselves are unchanged.
 
 ```bash
@@ -189,6 +189,55 @@ numeric λ0 against Ferguson (1996, Table 3: 7.849 / 9.635 / 10.903 / 11.935 for
 Teunissen's 17.075 and Baarda's nomogram extracts (Ogundare 2019, App. A, Table A.2); Monte-Carlo on random synthetic
 3-D networks (false-alarm rate = α, detection rate of an injected whole-baseline error of size k·MDB(d) = theoretical
 power, 0.80 at k = 1).
+
+#### σ0 unknown: Studentized F test
+
+The χ² test above assumes the stochastic model (σ0 = 1) is right. With an unknown variance factor, the whole-baseline
+test is replaced by the Studentized form (Kok, J. J., 1984, *On data snooping and multiple outlier testing*, NOAA Tech.
+Rep. NOS NGS 30, eq. 24 / 34; Pope's τ-type form T2 = (T_q / v̂ᵀPv̂)(r / q) of eq. 25 / 35 is the same test, a monotone
+function of F):
+
+    F = [T_q / q] / [(v̂ᵀ P v̂ − T_q) / (r − q)]  ~  F(q, r − q)      (H0; r = redundancy of the adjustment)
+
+`joint["f_test"]` (and `joint_f_statistic`, `joint_f_flagged`, the F columns of the table 「整条基线联合检验」, the
+summary line and tooltip) gives F, `F_α(q, r−q)`, the p-value, T2 and the two variance estimates; it is present only for
+adjustments that have residuals (not in the design stage) and when `r − q ≥ 1`. **There is no Studentized MDB:** Kok states
+that reliability of the Studentized tests has no operational form, and Teunissen (2024) treats Qy as known, so the MDB
+columns stay the σ0-known quantities. The validation (`ctrlnet.joint_validation.validate_unknown_sigma`) shows what that
+means in practice (`scripts/validate_gnss_joint_extensions.py`, 20 random 6-point networks × 20 000 noise draws, seeds
+7001–7020, α = 0.001, per-baseline false-alarm rates): with the true noise at 1σ both tests give 0.00099 / 0.00102; at 2σ the
+χ² test false-alarms at 0.254 (254 × α) while F stays at 0.00102; at 0.5σ the χ² test never fires (0.0) while F stays at
+0.00102. The price of not knowing σ0: an error of exactly the σ0-known MDB (weakest direction) is detected with probability
+0.800 by χ² but only 0.321 by F (0.993 at twice the MDB) — the MDB of the σ0-known theory is not valid for F.
+
+#### Design stage and combined (hybrid) adjustment
+
+The q-dimensional test and MDB come from the same function (`reliability_of_system`) in every path: the stand-alone GNSS
+adjustment, the **design stage** (`design_gnss3d`, `design_hybrid`: α = 0.05, power 0.80, so `λ0(3) = 10.903`, Ferguson 1996
+Table 3; no observations → critical value, `λ0`, MDB strongest / weakest direction, no `T_q`/F) and the **combined
+planar + levelling + GNSS adjustment** (`adjust_hybrid`, residuals, `v̂ᵀPv̂` and redundancy passed, so `T_q` and F appear;
+the design MDB equals the adjustment MDB at the same levels — tested). The combined-design Markdown (「联合设计」) lists
+the table too. Cache keys of GNSS scenarios carry `joint_v = 2` (separate, hybrid and hybrid-design); other scenario types
+keep their keys. Known gap: the stand-alone *design* result cached before this version keeps its old content until its
+inputs change (no cache-version bump, because that would also rewrite the committed demo sample).
+
+#### Optional iterative whole-baseline snooping (off by default)
+
+`joint_snooping = "chi2" | "f"` (API `joint_snooping=chi2|f`, CLI `--joint-snooping`, measured panel 「联合探测」) replaces the
+component-wise w snooping of the **3-D GNSS baselines of the separate model** by an iteration over whole baselines: each
+round computes `T_q` (σ0 known) or `F` (σ0 unknown) for every active baseline, the baseline with the smallest p-value is
+removed if p < α (the snooping α, default 0.001, **per baseline test** — a different error-rate convention from the
+per-component w test), and the adjustment is repeated until no baseline is flagged, the removal limit is reached or a point
+would be disconnected. Rounds are in `snooping.history` (`joint_test`, `p_value`, `df`, `n_tested`, `n_flagged`;
+`component` is null). Without the option nothing changes (results, cache keys). Not available for `model=hybrid` or for
+projects without GNSS baselines (clear error). Validation on 10 new random networks × 200 draws (seeds 7001–7010,
+one random whole-baseline error of k·MDB in a random direction, default removal limit; same script): without a blunder any
+removal happens in 1.90 % of the runs for the default w snooping (three component tests per baseline) and 0.80 % / 0.85 %
+for chi2 / f; with a blunder of 2·MDB the correct baseline is the only one removed in 85.7 % (w), 87.0 % (chi2), 86.4 % (f), and
+85.1 % / 86.3 % / 86.6 % at 4·MDB — the remaining ≈ 14 % are mainly runs in which another baseline (a neighbour sharing the error
+through low redundancy) is removed first; the joint modes do **not** fix that identification limit. If the true noise is 2σ
+the σ0-known tests (w and chi2) remove something in 83 % of the clean runs, f in 0.85 %, but f then also misses most small
+errors (2·MDB: 67.5 % missed; 4·MDB identified 86 %).
 
 **Design-stage default is deliberately different.** Pre-analysis (including report §7 and the
 combined design) keeps `α = 0.05`, `power = 0.80`, `λ0 = 7.849` (`δ0 = √7.849 ≈ 2.8016`), which

@@ -22,6 +22,8 @@ def adjust_main(argv=None):
                         help="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）；与 --alpha（粗差探测）分开")
     parser.add_argument("--reliability-power", type=float, default=None, metavar="P",
                         help="实测可靠性检验功效（默认 0.80，Baarda 1968）；设计阶段不受此选项影响")
+    parser.add_argument("--joint-snooping", choices=("chi2", "f"), default=None,
+                        help="整条基线联合探测（仅 GNSS 三维基线，默认关＝分量 Baarda w）：chi2（T_q，σ0 已知，Teunissen 2024）或 f（Studentized F，σ0 未知，Kok 1984）；逐轮剔除 p 值最小者")
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none",
                         help="附加稳健估计（等价权迭代重加权：IGG-III / Huber；平面、水准、GNSS 三维及联合平差均支持）")
     parser.add_argument("--robust-k0", type=float, default=None, metavar="K0",
@@ -81,6 +83,8 @@ def adjust_main(argv=None):
             parser.error("--max-remove 必须是非负整数")
     if (getattr(args, "reliability_alpha", None) is not None or getattr(args, "reliability_power", None) is not None) and not args.measured:
         parser.error("--reliability-alpha / --reliability-power 只用于 --measured（设计阶段默认不变）")
+    if getattr(args, "joint_snooping", None) and not args.measured:
+        parser.error("--joint-snooping 只用于 --measured")
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
@@ -103,7 +107,8 @@ def adjust_main(argv=None):
                                                  ("reference", args.vce_reference),
                                                  ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None,
                                              reliability_alpha=args.reliability_alpha,
-                                             reliability_power=args.reliability_power)
+                                             reliability_power=args.reliability_power,
+                                             joint_snooping=args.joint_snooping)
         except MeasuredDataError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -326,6 +331,8 @@ def network_main(argv=None):
                         help="可靠性 α0（双侧，默认 0.001，Baarda 1968）；与 --alpha（数据探测）分开")
     parser.add_argument("--reliability-power", type=float, default=None, metavar="P",
                         help="可靠性检验功效（默认 0.80，Baarda 1968）")
+    parser.add_argument("--joint-snooping", choices=("chi2", "f"), default=None,
+                        help="整条基线联合探测（仅 GNSS 三维基线，默认关＝分量 Baarda w）：chi2（T_q，σ0 已知，Teunissen 2024）或 f（Studentized F，σ0 未知，Kok 1984）；逐轮剔除 p 值最小者")
     parser.add_argument("--max-remove", type=int, help="最多剔除观测/基线数")
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none", help="附加稳健估计（IGG-III / Huber 等价权迭代）")
     parser.add_argument("--robust-k0", type=float, default=None, metavar="K0", help="IGG-III k0（默认 1.5）")
@@ -349,6 +356,10 @@ def network_main(argv=None):
             rk = {"robust": args.robust, "robust_k0": rp["k0"], "robust_k1": rp["k1"], "robust_c": rp["c"],
                   "robust_scale": rp["scale"]}
         qs = [x.strip() for x in (args.quasi_stable or "").split(",") if x.strip()] or None
+        if args.joint_snooping:
+            if str(data.get("type") or data.get("network_type") or "").lower() not in ("gnss3d", "gnss", "gps"):
+                raise MeasuredNetworkError("--joint-snooping 只用于 gnss3d 网")
+            rk["joint_snooping"] = args.joint_snooping
         result = adjust_network_measured(data, test=args.test, alpha=args.alpha, max_remove=args.max_remove,
                                          datum=args.leveling_datum, quasi_stable=qs,
                                          reliability_alpha=args.reliability_alpha,

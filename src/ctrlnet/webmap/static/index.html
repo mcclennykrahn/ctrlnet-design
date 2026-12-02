@@ -132,6 +132,7 @@
         <label title="平面网稳健引擎。irls：精确残差协方差，与水准 / GNSS / 联合相同。legacy：保留原先「先验权 Qv + MAD」的实现，用于复现已有工程。">平面引擎 <select id="measured-robust-engine"><option value="">irls（默认）</option><option value="legacy">旧引擎（legacy）</option></select></label>
         <label title="实测内部/外部可靠性所用的双侧显著性 α0。默认 0.001（Baarda 1968）。与粗差探测的显著性（--alpha）分开。设计阶段不受此设置影响。">可靠性 α0 <input id="measured-reliab-alpha" type="number" min="0.0001" max="0.49" step="0.001" placeholder="0.001" style="width:5em"></label>
         <label title="检验功效 1−β，默认 0.80（Baarda 1968）。设计阶段默认仍是 α=0.05、λ0=7.849。">功效 <input id="measured-reliab-power" type="number" min="0.5" max="0.999" step="0.01" placeholder="0.80" style="width:4.5em"></label>
+        <label title="整条基线联合探测（仅分网平差的 GNSS 三维基线）：逐轮对每条基线做整体 q 维检验并剔除 p 值最小者。T_q：χ²，σ0 已知（Teunissen 2024）；F：Studentized，σ0 未知（Kok 1984）。默认关＝分量 Baarda w。">联合探测 <select id="measured-joint-snooping"><option value="">关（分量 w）</option><option value="chi2">T_q（χ²）</option><option value="f">F（σ0 未知）</option></select></label>
         <button id="measured-run" class="btn" type="button">运行实测平差</button>
         <button id="hybrid-design-run" class="btn btn-secondary" type="button" title="平面 + 水准 + GNSS 同一法方程的先验精度与可靠性；不需要观测值，用当前 ζ 模型">联合设计精度</button>
         <button id="design-ellipse-run" class="btn btn-secondary" type="button" title="设计（先验）误差椭圆：σ0 = 1、χ² 置信系数（95% 点位 2.4477），按上面的模型 / ζ / 相对限差；不需要观测值">设计（先验）椭圆</button>
