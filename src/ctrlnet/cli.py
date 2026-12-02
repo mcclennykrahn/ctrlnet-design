@@ -248,7 +248,7 @@ def new_main(argv=None):
 
 
 def tiles_main(argv=None):
-    parser = argparse.ArgumentParser(prog="ctrlnet tiles", description="检查离线 MBTiles 或导出 XYZ PNG 目录（需要 tiles extra）")
+    parser = argparse.ArgumentParser(prog="ctrlnet tiles", description="检查离线 MBTiles 或导出 XYZ PNG/JPEG 目录（需要 tiles extra）")
     parser.add_argument("path", type=Path, help="MBTiles 文件")
     parser.add_argument("--out", type=Path, help="可选 XYZ 导出目录")
     args = parser.parse_args(argv)

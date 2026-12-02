@@ -186,7 +186,7 @@ def create_app(
     async def _no_registration(_request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=404)
 
-    from ..tiles import MBTiles, render_native_overlay
+    from ..tiles import MBTiles, render_native_overlay, raster_tile_format
     tile_root = Path(tiles_dir).resolve() if tiles_dir else store.project_path.parent.resolve()
 
     def tile_path(name):
@@ -226,7 +226,11 @@ def create_app(
             raise HTTPException(404, "非法瓦片坐标")
         if data is None:
             raise HTTPException(404, "瓦片不存在")
-        return Response(data, media_type="image/png")
+        try:
+            tile_format = raster_tile_format(data)
+        except (ValueError, OSError):
+            raise HTTPException(422, "不支持或损坏的栅格瓦片（需要 PNG/JPEG）")
+        return Response(data, media_type="image/jpeg" if tile_format == "jpg" else "image/png")
 
     @app.get("/api/tiles/{name}/overlay.png")
     def tile_overlay(name: str):

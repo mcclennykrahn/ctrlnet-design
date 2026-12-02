@@ -1,4 +1,4 @@
-"""离线 PNG MBTiles：公共 API 使用 XYZ，数据库使用 TMS 行号。"""
+"""离线 PNG/JPEG MBTiles：公共 API 使用 XYZ，数据库使用 TMS 行号。"""
 import io
 import math
 import sqlite3
@@ -16,6 +16,17 @@ def xyz_to_tms(z, y):
 
 
 tms_to_xyz = xyz_to_tms
+
+
+def raster_tile_format(data, *, require_256=False):
+    """Identify supported raster payloads independently of cache metadata."""
+    with Image.open(io.BytesIO(data)) as image:
+        if image.format not in ('PNG', 'JPEG'):
+            raise ValueError('需要 PNG/JPEG')
+        if require_256 and image.size != (256, 256):
+            raise ValueError('需要 256px PNG/JPEG')
+        image.load()
+        return 'jpg' if image.format == 'JPEG' else 'png'
 
 
 class MBTiles:
@@ -47,9 +58,14 @@ class MBTiles:
         row = xyz_to_tms(z, y)
         if not 0 <= x < 2**z:
             raise ValueError('非法 x')
-        with Image.open(io.BytesIO(data)) as im:
-            if im.format != 'PNG' or im.size != (256, 256):
-                raise ValueError('需要 256px PNG')
+        tile_format = raster_tile_format(data, require_256=True)
+        existing_format = self.metadata.get('format', 'png')
+        if existing_format == 'jpeg':
+            existing_format = 'jpg'
+        if existing_format != tile_format:
+            if self.connection.execute('SELECT 1 FROM tiles LIMIT 1').fetchone():
+                raise ValueError('不能混用 PNG/JPEG 瓦片')
+            self.set_metadata({'format': tile_format})
         self.connection.execute('INSERT OR REPLACE INTO tiles VALUES (?,?,?,?)', (z, x, row, data))
 
     def get_tile(self, z, x, y):
@@ -63,7 +79,8 @@ class MBTiles:
         root = Path(directory)
         count = 0
         for z, x, row, data in self.connection.execute('SELECT * FROM tiles ORDER BY zoom_level,tile_column,tile_row'):
-            path = root/str(z)/str(x)/f'{tms_to_xyz(z, row)}.png'
+            extension = raster_tile_format(data)
+            path = root/str(z)/str(x)/f'{tms_to_xyz(z, row)}.{extension}'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             count += 1

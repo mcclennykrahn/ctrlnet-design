@@ -65,3 +65,18 @@ Rules: `https://` only, `{z}`, `{x}`, `{y}` required (`{s}` allowed in the host)
 id not clashing with built-ins, attribution mandatory (rendered as escaped plain text),
 at most 20 entries; invalid entries are skipped. Note that a key placed in a tile URL is
 visible to the browser, as with any client-side tile service.
+
+## Local PNG/JPEG imagery caches
+
+Use a legally obtained raster MBTiles archive next to the project database (or in
+`tiles_dir`), with a filename containing only letters, digits, `_` or `-`.
+Select **离线 MBTiles · name** on either map. PNG and JPEG payloads are supported;
+the server detects the image format even when external metadata is stale. The
+compatible `/tiles/name/z/x/y.png` URL returns `image/jpeg` for JPEG bytes. Unsupported
+or corrupt payloads return HTTP 422 and enter the existing tile-failure handling.
+External 512px raster tiles remain supported. The Python cache writer accepts
+256px PNG/JPEG and prevents mixing formats within a cache.
+
+`ctrlnet tiles imagery.mbtiles --out xyz` exports original bytes with `.png` or `.jpg`
+extensions according to the payload. This does not download public-service imagery
+or import orthophoto GeoTIFFs; orthophoto import remains a separate roadmap gap.
