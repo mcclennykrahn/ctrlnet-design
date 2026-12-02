@@ -128,6 +128,7 @@ class ThesisService(EditorService):
     ANGLE_FORMAT = "论文角度拓扑文本（(测站,后视,前视)；已知点记 -1,-2…）"
     Q_UNIT = THESIS_Q_UNIT
     CALC_NOTE = THESIS_CALC_NOTE
+    ENGINE = "legacy"  # 论文模式：旧核、旧口径不变
     REPOSITORY = ThesisRepository
     GRADE_OPTIONS = False  # 论文模式：只用表 3-1，不提供标准表 / 自定义等级 / 局部原点设置
     AUTO_ZONE = False

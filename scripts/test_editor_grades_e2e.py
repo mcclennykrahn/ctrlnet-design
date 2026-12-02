@@ -92,7 +92,7 @@ try:
         assert '18/25' in page.inner_text('#grade-verify-count')
         page.click('#calculate')
         page.wait_for_selector('#result-box:not(.hidden)', timeout=20000)
-        base_mp = page.evaluate('window.ctrlnetThesis.state.lastResult.mp_paper_mm')
+        base_mp = page.evaluate('window.ctrlnetThesis.state.lastResult.mp_mm')
         assert page.evaluate('window.ctrlnetThesis.state.lastResult.grade_params.b_ppm') == 10
 
         # 2) switch to the verified GB 50026-2020 table: 一级 b = 20 mm/km, calculation changes
@@ -104,7 +104,7 @@ try:
         page.click('#calculate')
         page.wait_for_function("window.ctrlnetThesis.state.lastResult && window.ctrlnetThesis.state.lastResult.grade_params.source === 'gb50026-2020'", timeout=20000)
         assert page.evaluate('window.ctrlnetThesis.state.lastResult.grade_params.b_ppm') == 20
-        assert page.evaluate('window.ctrlnetThesis.state.lastResult.mp_paper_mm') != base_mp
+        assert page.evaluate('window.ctrlnetThesis.state.lastResult.mp_mm') != base_mp
         shot('#grade-config', path=str(shots / 'editor_grade_standard_table.png'))
 
         # 3) custom grade: invalid input is refused with a message, valid input is stored and used

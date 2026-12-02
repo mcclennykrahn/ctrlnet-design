@@ -148,16 +148,18 @@ def test_editor_is_also_available_alongside_thesis_and_keeps_separate_drafts(tmp
         assert len(client.get("/api/thesis/state").json()["points"]) == 9
 
 
-def test_neutral_and_thesis_services_calculate_identically(tmp_path):
-    """同一拓扑在中性服务与论文服务上的平差数值逐项相同，只有措辞（q_unit / note）不同。"""
+def test_neutral_and_thesis_services_use_different_cores_with_consistent_numbers(tmp_path):
+    """中性服务走新平差引擎（严格单位），论文服务仍是旧核（论文数值口径）；同一拓扑换算后一致（详见 tests/test_editor_engine.py）。"""
     with TestClient(create_app(DEMO_DB, thesis_db=tmp_path / "t.sqlite", editor_db=tmp_path / "e.sqlite")) as client:
         build_square(client)
         state = client.get("/api/editor/state").json()
         assert client.post("/api/thesis/import/json", json=state).status_code == 200
         neutral = client.post("/api/editor/calculate").json()
         thesis = client.post("/api/thesis/calculate").json()
-    assert {k for k in neutral if neutral[k] != thesis[k]} == {"q_unit", "note"}
-    assert thesis["q_unit"].startswith("论文数值口径") and "论文" not in neutral["q_unit"]
+    assert neutral["engine"] == "adjustment" and neutral["units"] == "strict" and "engine" not in thesis
+    assert neutral["mp_mm"] == pytest.approx(thesis["mp_mm"], rel=2e-6) and neutral["mp_mm"] == pytest.approx(thesis["mp_paper_mm"] * 10.0, rel=1e-5)
+    assert neutral["qxx"] == pytest.approx(thesis["qxx_mm2"], rel=3e-6)
+    assert "mp_paper_mm" not in neutral and thesis["q_unit"].startswith("论文数值口径") and "论文" not in neutral["q_unit"]
 
 
 def test_thesis_wording_and_fixed_zone_are_unchanged(tmp_path):

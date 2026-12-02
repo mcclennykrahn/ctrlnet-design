@@ -70,11 +70,20 @@ from .editor_core import (
     _touch,
 )
 
-Q_UNIT = "Qxx/Qyy 数值口径（cm²/″²，等于严格 mm² 值÷100；严格 mm² 值同时给出）"
-CALC_NOTE = (
+# 论文核（库级 ctrlnet.thesis）的口径：Q 按 cm²/″² 缩放显示，边长分母取 S/0.01 m。只有论文模式（ThesisService）沿用。
+LEGACY_Q_UNIT = "Qxx/Qyy 数值口径（cm²/″²，等于严格 mm² 值÷100；严格 mm² 值同时给出）"
+LEGACY_CALC_NOTE = (
     "Qxx/Qyy/M 按缩放口径显示（严格 mm² 口径见 qxx_mm2/qyy_mm2/mp_mm）。"
     "边长相对中误差分母按 S/0.01 m 取。"
 )
+# 中性编辑器：新平差引擎，严格单位。
+Q_UNIT = "Qxx/Qyy（严格，mm²/″²；点位协方差 mm² = mw²·Q，mw 为测角中误差 ″）"
+CALC_NOTE = (
+    "新平差引擎，严格单位：Qxx/Qyy 为 mm²/″²，协方差 cov_*_mm2 为 mm²，M、E、F 为 mm，不再做 cm² 缩放。"
+    "边长相对中误差分母按协方差传播的 S/σ_S 取（两端都是已知点的边 σ_S=0，不限）。"
+)
+ENGINE_LEGACY = "legacy"
+ENGINE_ADJUSTMENT = "adjustment"
 
 
 def _calculate_impl(
@@ -86,8 +95,9 @@ def _calculate_impl(
     added_angles: Sequence[str],
     grade_name: str,
     tolerance_mm: float,
-    q_unit: str = Q_UNIT,
-    note: str = CALC_NOTE,
+    q_unit: str = LEGACY_Q_UNIT,
+    note: str = LEGACY_CALC_NOTE,
+    engine: str = ENGINE_LEGACY,
 ) -> Dict[str, Any]:
     network_cfg = state.get("network") if isinstance(state.get("network"), Mapping) else None
     grade = _grade_payload(grade_name, network_cfg)
@@ -125,6 +135,15 @@ def _calculate_impl(
     if not angles and not distances:
         raise EditorError("请至少勾选一个观测角或观测边")
 
+    if engine == ENGINE_ADJUSTMENT:
+        return _calculate_strict(
+            state, grade=grade, network_cfg=network_cfg, points=points, unknown=unknown, known=known,
+            angles=angles, distances=distances, observed_edges=observed_edges, observed_angles=observed_angles,
+            added_edges=added_edges, added_angles=added_angles, grade_name=grade_name,
+            tolerance_mm=tolerance_mm, q_unit=q_unit, note=note,
+        )
+    if engine != ENGINE_LEGACY:
+        raise EditorError(f"未知计算核：{engine!r}", status_code=400)
     try:
         result = build_network(
             points,
@@ -290,7 +309,13 @@ def _calculate_impl(
     }
 
 
-def calculate_state(state: Mapping[str, Any], *, q_unit: str = Q_UNIT, note: str = CALC_NOTE) -> Dict[str, Any]:
+def calculate_state(
+    state: Mapping[str, Any],
+    *,
+    q_unit: str = LEGACY_Q_UNIT,
+    note: str = LEGACY_CALC_NOTE,
+    engine: str = ENGINE_LEGACY,
+) -> Dict[str, Any]:
     network = state.get("network", {}) if isinstance(state, Mapping) else {}
     points = state.get("points", [])
     if not points:
@@ -309,8 +334,180 @@ def calculate_state(state: Mapping[str, Any], *, q_unit: str = Q_UNIT, note: str
         tolerance_mm=float(network.get("tolerance_mm", 20.0)),
         q_unit=q_unit,
         note=note,
+        engine=engine,
     )
 
+
+def _check_tolerance(mp_mm: float, tolerance_mm: float) -> Tuple[bool, str]:
+    ok = float(mp_mm) <= float(tolerance_mm)
+    text = f"{mp_mm:.2f} mm {'≤' if ok else '>'} {tolerance_mm:.2f} mm"
+    return ok, ("满足精度要求：" if ok else "不满足精度要求：") + text
+
+
+def _calculate_strict(
+    state: Mapping[str, Any],
+    *,
+    grade: Mapping[str, Any],
+    network_cfg: Optional[Mapping[str, Any]],
+    points: Mapping[str, Tuple[float, float]],
+    unknown: Sequence[str],
+    known: Sequence[str],
+    angles: Sequence[Tuple[str, str, str]],
+    distances: Sequence[Tuple[str, str]],
+    observed_edges: Sequence[str],
+    observed_angles: Sequence[str],
+    added_edges: Sequence[str],
+    added_angles: Sequence[str],
+    grade_name: str,
+    tolerance_mm: float,
+    q_unit: str,
+    note: str,
+) -> Dict[str, Any]:
+    """中性编辑器的计算：产品新平差引擎 + 严格单位（见 :mod:`ctrlnet.editor_engine`）。"""
+    from ..exceptions import AdjustmentError, CtrlnetError
+    from ..editor_engine import solve_design
+
+    mw = float(grade["angle_sigma_arcsec"])
+    try:
+        prec = solve_design(
+            dict(points), unknown=unknown, known=known, angles=angles, distances=distances,
+            mw_arcsec=mw, distance_a_mm=float(grade["a_mm"]), distance_b_ppm=float(grade["b_ppm"]),
+        )
+    except AdjustmentError as exc:
+        raise EditorError(f"法方程秩亏，网形或已知点不足：{exc}", status_code=422) from exc
+    except (CtrlnetError, ValueError, KeyError) as exc:
+        raise EditorError(f"计算失败：{exc}", status_code=422) from exc
+
+    weakest = prec.weakest_point()
+    cxx, cyy, cxy = prec.cov_mm2(weakest)
+    qxx, qyy, qxy = prec.q(weakest)
+    mp_mm = prec.mp_mm(weakest)
+    ok, tolerance_text = _check_tolerance(mp_mm, float(tolerance_mm))
+    message = (
+        f"最弱点 {weakest}：M={mp_mm:.2f} mm（{mp_mm / 10.0:.2f} cm），"
+        + ("满足精度要求" if ok else "不满足精度要求")
+        + f"（限差 {float(tolerance_mm):.1f} mm）"
+    )
+
+    ellipses = []
+    for name in prec.unknown:
+        qx, qy, qz = prec.q(name)
+        vx, vy, vz = prec.cov_mm2(name)
+        e = prec.ellipse(name)
+        ellipses.append(
+            {
+                "name": name,
+                "Qxx": _round(qx, 6), "Qyy": _round(qy, 6), "Qxy": _round(qz, 6),
+                "cov_xx_mm2": _round(vx, 6), "cov_yy_mm2": _round(vy, 6), "cov_xy_mm2": _round(vz, 6),
+                "E_mm": _round(e["E_mm"], 6), "F_mm": _round(e["F_mm"], 6), "phi_E_deg": _round(e["phi_E_deg"], 6),
+                "M_mm": _round(prec.mp_mm(name), 6),
+            }
+        )
+
+    edge_ids_obs = set(observed_edges)
+    edge_ids_added = set(added_edges)
+    point_by_name = {str(p["name"]): p for p in state.get("points", [])}
+    edge_rows = []
+    limit_denominator = float(grade["max_relative_denominator"])
+    for line in state.get("lines", []):
+        a = point_by_name[str(_point_by_ref(state, line["from"])["name"])]
+        b = point_by_name[str(_point_by_ref(state, line["to"])["name"])]
+        calc_length, calc_azimuth = _plane_length_azimuth(a["x"], a["y"], b["x"], b["y"])
+        length = float(line.get("length") or calc_length)
+        azimuth = float(line.get("azimuth") or calc_azimuth)
+        sigma_s = prec.edge_sigma_mm(str(a["name"]), str(b["name"]))
+        denominator = (length * 1000.0 / sigma_s) if sigma_s > 0 and length > 0 else float("inf")
+        edge_rows.append(
+            {
+                "id": line["id"],
+                "number": int(line.get("name", 0)),
+                "from": a["name"],
+                "to": b["name"],
+                "length": _round(length, 4),
+                "azimuth": _round(azimuth, 4),
+                "sigma_s_mm": _round(sigma_s, 6),
+                "denominator": _round(denominator, 1) if math.isfinite(denominator) else None,
+                "limit": limit_denominator,
+                "passes": bool(denominator >= limit_denominator),
+                "observed": line["id"] in edge_ids_obs or line["id"] in edge_ids_added,
+                "status": "added" if line["id"] in edge_ids_added else "observed" if line["id"] in edge_ids_obs else "graph",
+            }
+        )
+    finite_edges = [row for row in edge_rows if row["denominator"] is not None]
+    weakest_edge = min(finite_edges, key=lambda row: row["denominator"]) if finite_edges else None
+
+    comparison = None
+    if added_edges or added_angles:
+        base = _calculate_impl(
+            state, observed_edges=observed_edges, observed_angles=observed_angles,
+            added_edges=[], added_angles=[], grade_name=grade_name, tolerance_mm=tolerance_mm,
+            q_unit=q_unit, note=note, engine=ENGINE_ADJUSTMENT,
+        )
+        comparison = {
+            "base_weakest_point": base["weakest_point"],
+            "base_mp_mm": base["mp_mm"],
+            "base_mp_cm": base["mp_cm"],
+            "optimized_mp_mm": _round(mp_mm, 6),
+            "optimized_mp_cm": _round(mp_mm / 10.0, 6),
+            "improved": bool(mp_mm < base["mp_mm"] - 1e-12),
+            "base_n_observations": base["n_observations"],
+            "optimized_n_observations": prec.n_rows,
+        }
+
+    lengths = [row["length"] for row in edge_rows]
+    mean_side = float(np.mean(lengths)) if lengths else 0.0
+    try:
+        suggested = (
+            suggest_grade(mean_side, (network_cfg or {}).get("grade_table")).name
+            if mean_side > 0 else grade["name"]
+        )
+    except ValueError:
+        suggested = grade["name"]
+
+    rows, cols = prec.design_shape
+    return {
+        "ok": True,
+        "engine": ENGINE_ADJUSTMENT,
+        "units": "strict",
+        "grade": grade["name"],
+        "grade_params": grade,
+        "n_points": len(points),
+        "n_unknown": len(unknown),
+        "n_known": len(known),
+        "n_observations": prec.n_rows,
+        "n_angles": len(angles),
+        "n_observed_edges": len(distances),
+        "n_added_observations": len(added_angles) + len(added_edges),
+        "B_shape": [rows, cols],
+        "rank": prec.rank,
+        "redundancy": prec.redundancy,
+        "weakest_point": weakest,
+        "qxx": _round(qxx, 6),
+        "qyy": _round(qyy, 6),
+        "qxy": _round(qxy, 6),
+        "q_unit": q_unit,
+        "qxx_mm2": _round(qxx, 6),
+        "qyy_mm2": _round(qyy, 6),
+        "qxy_mm2": _round(qxy, 6),
+        "cov_xx_mm2": _round(cxx, 6),
+        "cov_yy_mm2": _round(cyy, 6),
+        "cov_xy_mm2": _round(cxy, 6),
+        "mp_mm": _round(mp_mm, 6),
+        "mp_cm": _round(mp_mm / 10.0, 6),
+        "mw_arcsec": mw,
+        "tolerance_mm": float(tolerance_mm),
+        "satisfied": bool(ok),
+        "tolerance_text": tolerance_text,
+        "message": message,
+        "ellipse": {k: _round(v, 6) for k, v in prec.ellipse(weakest).items()},
+        "ellipses": ellipses,
+        "edge_denominators": edge_rows,
+        "weakest_edge": weakest_edge,
+        "mean_side_m": _round(mean_side, 4),
+        "suggested_grade": suggested,
+        "comparison": comparison,
+        "note": note,
+    }
 
 
 class EditorRepository:
@@ -454,6 +651,7 @@ class EditorService:
     ANGLE_FORMAT = "角度拓扑文本（(测站,后视,前视)；已知点记 -1,-2…）"
     Q_UNIT = Q_UNIT
     CALC_NOTE = CALC_NOTE
+    ENGINE = ENGINE_ADJUSTMENT  # 中性编辑器：产品新平差引擎 + 严格单位；论文模式（ThesisService）仍用库级论文核
     REPOSITORY = EditorRepository
     GRADE_OPTIONS = True  # 中性编辑器：可选 GB 50026-2020 核对表、自定义等级与局部原点；论文模式（ThesisService）关闭
     AUTO_ZONE = True  # 中性编辑器：空工程首点按经度自动选 3° 带；论文模式（ThesisService）关闭，保持固定 117°E
@@ -1060,7 +1258,7 @@ class EditorService:
     def calculate(self) -> Dict[str, Any]:
         with self._lock:
             _ensure_geometry(self.state)
-            result = calculate_state(self.state, q_unit=self.Q_UNIT, note=self.CALC_NOTE)
+            result = calculate_state(self.state, q_unit=self.Q_UNIT, note=self.CALC_NOTE, engine=self.ENGINE)
             result["projection"] = _projection(self.state)
             return result
 

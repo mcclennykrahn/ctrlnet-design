@@ -125,10 +125,10 @@ def test_standard_table_changes_the_calculation_and_the_public_state(product):
     assert len(state["grade_verification"]["thesis_vs_standard"]) == 25
     result = product.post("/api/editor/calculate").json()
     assert result["grade_params"]["b_ppm"] == 20.0 and result["grade_params"]["source"] == "gb50026-2020"
-    assert result["mp_paper_mm"] != base["mp_paper_mm"]  # 测距权不同，结果随之不同
+    assert result["mp_mm"] != base["mp_mm"]  # 测距权不同，结果随之不同
     back = product.post("/api/editor/network", json={"grade_table": "thesis"}).json()
     assert back["network"]["grade_table"] == "thesis"
-    assert product.post("/api/editor/calculate").json()["mp_paper_mm"] == base["mp_paper_mm"]
+    assert product.post("/api/editor/calculate").json()["mp_mm"] == base["mp_mm"]
 
 
 def test_unknown_table_is_rejected_and_state_is_untouched(product):
@@ -224,7 +224,7 @@ def test_local_origin_moves_the_map_position_but_not_the_plane_coordinates(produ
         assert abs(after["lat"] - 32.05) < 0.5 and abs(after["lon"] - 118.78) < 0.5
     assert out["points"][0]["lat"] != state["points"][0]["lat"]
     after = product.post("/api/editor/calculate").json()
-    assert after["mp_paper_mm"] == base["mp_paper_mm"] and after["weakest_point"] == base["weakest_point"]
+    assert after["mp_mm"] == base["mp_mm"] and after["weakest_point"] == base["weakest_point"]
     # 地图点击放点仍与局部坐标一致：新点的 x/y 由新原点反算
     # 导出 → 清空 → 导入，原点随工程保存
     exported = product.get("/api/editor/state").json()

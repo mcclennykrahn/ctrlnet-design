@@ -82,6 +82,16 @@ try:
         assert m_value not in ('', '—'), m_value
         note = page.text_content('#result-note')
         assert '论文' not in note, note
+        # 新平差引擎、严格单位：接口给 units=strict，页面不再是缩放口径
+        assert page.evaluate('window.ctrlnetThesis.state.lastResult.units') == 'strict'
+        assert page.evaluate('window.ctrlnetThesis.state.lastResult.engine') == 'adjustment'
+        assert '严格单位' in note and 'mm²/″²' in note and '缩放' not in note, note
+        strict_mp = page.evaluate('window.ctrlnetThesis.state.lastResult.mp_mm')
+        assert m_value.startswith(f'{strict_mp:.2f} mm'), (m_value, strict_mp)
+        shots = Path(os.environ.get('VISUAL_ARTIFACTS') or tmp)
+        shots.mkdir(parents=True, exist_ok=True)
+        page.locator('#result-box').scroll_into_view_if_needed()
+        page.locator('#result-box').screenshot(path=str(shots / 'editor_strict_result.png'))
         page.click('#export-coords')
         page.wait_for_selector('#export-modal:not(.hidden)')
         text = page.inner_text('#export-text')

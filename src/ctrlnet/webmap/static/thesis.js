@@ -1040,7 +1040,8 @@
     $("result-weakest").textContent = `最弱点 ${result.weakest_point}`;
     $("result-qxx").textContent = num(result.qxx, 4);
     $("result-qyy").textContent = num(result.qyy, 4);
-    $("result-m").textContent = `${num(result.mp_paper_mm, 2)} mm / ${num(result.mp_cm, 2)} cm`;
+    const strict = result.units === "strict";  // 中性编辑器：新平差引擎，严格单位；论文模式仍是旧核、论文数值口径
+    $("result-m").textContent = `${num(strict ? result.mp_mm : result.mp_paper_mm, 2)} mm / ${num(result.mp_cm, 2)} cm`;
     $("result-nobs").textContent = String(result.n_observations);
     let message = result.message || "";
     if (result.comparison) {
@@ -1048,10 +1049,13 @@
         `${num(result.comparison.base_mp_cm, 2)} cm → 优化后 ${num(result.comparison.optimized_mp_cm, 2)} cm`;
     }
     $("result-message").textContent = message;
-    $("result-note").textContent =
-      `${CFG.neutral ? "Qxx/Qyy 为缩放数值口径" : "Qxx/Qyy 为论文截图数值口径"}；严格 mm²：Qxx=${num(result.qxx_mm2, 4)}，` +
-      `Qyy=${num(result.qyy_mm2, 4)}，M=${num(result.mp_mm, 2)} mm。` +
-      `B 矩阵 ${result.B_shape[0]}×${result.B_shape[1]}，秩 ${result.rank}。`;
+    $("result-note").textContent = strict
+      ? `严格单位（新平差引擎）：Qxx=${num(result.qxx, 4)}、Qyy=${num(result.qyy, 4)} mm²/″²；` +
+        `点位协方差 σx²=${num(result.cov_xx_mm2, 4)}、σy²=${num(result.cov_yy_mm2, 4)} mm²；M=${num(result.mp_mm, 2)} mm。` +
+        `设计矩阵 ${result.B_shape[0]}×${result.B_shape[1]}，秩 ${result.rank}。`
+      : `${CFG.neutral ? "Qxx/Qyy 为缩放数值口径" : "Qxx/Qyy 为论文截图数值口径"}；严格 mm²：Qxx=${num(result.qxx_mm2, 4)}，` +
+        `Qyy=${num(result.qyy_mm2, 4)}，M=${num(result.mp_mm, 2)} mm。` +
+        `B 矩阵 ${result.B_shape[0]}×${result.B_shape[1]}，秩 ${result.rank}。`;
 
     const body = $("denom-body");
     body.innerHTML = (result.edge_denominators || [])
