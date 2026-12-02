@@ -82,20 +82,23 @@
    * Watch a Leaflet tile layer and report honestly whether tiles actually arrived.
    * Callbacks: onLoading(), onOk(stats), onPartial(stats), onFail(reason, stats).
    * A cycle ends on Leaflet's "load" event (fires once every requested tile has
-   * either loaded or errored) or after TIMEOUT_MS without any tile.
+   * either loaded or errored) or after TIMEOUT_MS, including partially stalled requests.
    */
   function watchTiles(layer, callbacks, timeoutMs) {
     const cb = callbacks || {};
     const limit = timeoutMs || TIMEOUT_MS;
     const stats = { loaded: 0, errors: 0, total: 0 };
-    let timer = null, active = true;
+    let timer = null, active = true, cycle = 0;
     function arm() {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        if (active && stats.loaded === 0) cb.onFail && cb.onFail(Math.round(limit / 1000) + "秒超时，未收到瓦片", Object.assign({}, stats));
+        if (!active) return;
+        const snapshot = Object.assign({}, stats, {timedOut: true});
+        if (snapshot.loaded === 0) cb.onFail && cb.onFail(Math.round(limit / 1000) + "秒超时，未收到瓦片", snapshot);
+        else cb.onPartial && cb.onPartial(snapshot);
       }, limit);
     }
-    function reset() { stats.loaded = 0; stats.errors = 0; stats.total = 0; arm(); cb.onLoading && cb.onLoading(); }
+    function reset() { cycle++; stats.loaded = 0; stats.errors = 0; stats.total = 0; arm(); cb.onLoading && cb.onLoading(); }
     const handlers = {
       loading: () => { if (active) reset(); },
       tileload: () => { if (active) { stats.loaded++; stats.total++; } },
@@ -104,9 +107,10 @@
         if (!active) return;
         clearTimeout(timer);
         const snapshot = Object.assign({}, stats);
+        const completedCycle = cycle;
         // Defer: Leaflet still touches layer._map right after firing "load", so a
         // callback that removes the layer (fallback) must not run synchronously.
-        setTimeout(() => { if (active) settle(snapshot); }, 0);
+        setTimeout(() => { if (active && completedCycle === cycle) settle(snapshot); }, 0);
       },
     };
     function settle(stats) {

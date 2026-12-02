@@ -1161,8 +1161,8 @@
           },
           onPartial: stats => {
             if (generation !== xyzGeneration) return;
-            status.textContent = prefix + source.label + " · 部分瓦片失败（" + stats.errors + "/" + stats.total + "），其余已加载 · " + note;
-            window.ctrlnetBasemap = {id: id, state: "partial", loaded: stats.loaded, errors: stats.errors, failure: options.failure || null};
+            status.textContent = prefix + source.label + (stats.timedOut ? " · 加载超时，已加载 " + stats.loaded + " 个瓦片，其他请求尚未完成" : " · 部分瓦片失败（" + stats.errors + "/" + stats.total + "），其余已加载") + " · " + note;
+            window.ctrlnetBasemap = {id: id, state: "partial", loaded: stats.loaded, errors: stats.errors, timedOut: !!stats.timedOut, failure: options.failure || null};
           },
           onFail: reason => failed(reason),
         });
