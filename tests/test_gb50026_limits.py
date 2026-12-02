@@ -69,13 +69,14 @@ def test_verified_table_values():
 
 def test_compare_software_limits_statuses():
     counts = summary_counts()
-    assert counts == {"verified": 11, "inconsistent": 2, "rounded": 2, "not_in_software": 6, "total": 21}
+    assert counts == {"verified": 13, "inconsistent": 2, "rounded": 2, "not_in_software": 4, "total": 21}
     rows = compare_software_limits()
     by = {(r["topic"], r["grade"], r["field"]): r for r in rows}
     assert by[("M_W 适用条件", "—", "mw_applicable")]["status"] == "inconsistent"
     assert by[("水准山地往返较差", "三 / 四等", "repeat_limit")]["status"] == "inconsistent"
     assert by[("水准山地附合/环线", "三等", "limit")]["status"] == "rounded"
-    assert by[("导线主要技术要求", "三等～三级", "table_3.3.1")]["status"] == "not_in_software"
+    assert by[("导线主要技术要求", "三等～三级", "table_3.3.1")]["status"] == "verified"
+    assert by[("控制网边长测距作业", "三等～三级", "table_3.3.16")]["status"] == "not_in_software"
     assert by[("独立基线与必要基线比", "—", "indep_ratio")]["software"] == 1.5
     assert normalize_leveling_standard(None) == "gb12898"
     assert normalize_leveling_standard("2020") == "gb50026-2020"

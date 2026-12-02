@@ -212,6 +212,11 @@ def _reliability_by_id(result: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]
     }
 
 
+def _traverse_specs(project_path):
+    from .traverse import project_specs
+    return project_specs(project_path)
+
+
 def _snapshot_network(project_path: Path | str, scenario_id: str, options: Mapping[str, Any]):
     snap = snapshot(project_path, scenario_id, options=options)
     payload = snap["payload"]
@@ -883,7 +888,10 @@ def _collect(
                                         gnss_grade=copts.get("gnss_grade"), edition=copts.get("edition") or "2024",
                                         max_async_n=copts.get("max_async_n"),
                                         mean_length_km=copts.get("mean_length_km"),
-                                        infer_session=copts.get("infer_session", True))
+                                        infer_session=copts.get("infer_session", True),
+                                        ring_sides=copts.get("ring_sides", "off"),
+                                        traverse_check=bool(copts.get("traverse_check")),
+                                        traverse_specs=(_traverse_specs(project_path) if copts.get("traverse_check") else None))
     except (ClosureError, KeyError, TypeError, ValueError) as exc:  # never sink the whole report
         closure_note = f"闭合差无法检核：{exc}"
     design_figure, design_scale = None, 1.0
@@ -1380,6 +1388,10 @@ def _closure_args(data: Mapping[str, Any]) -> str:
             out += f" --terrain {o['terrain']}"
         if "leveling" in nets and o.get("leveling_standard", "gb12898") not in ("gb12898", "", None):
             out += f" --leveling-standard {o['leveling_standard']}"
+        if "gnss3d" in nets and o.get("ring_sides", "off") not in ("off", "", None):
+            out += f" --gnss-ring-sides {o['ring_sides']}"
+        if "traverse" in nets:
+            out += " --traverse-check"
         if "gnss3d" in nets and o.get("gnss_grade"):
             out += f" --gnss-grade {o['gnss_grade']}"
         if "gnss3d" in nets and o.get("edition") and o.get("edition") != "2024":
@@ -1994,6 +2006,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="水准地形：mountain 时三 / 四等环线与附合路线用山区限差 ±15√L / ±25√L（GB/T 12898 表 9）")
     parser.add_argument("--leveling-standard", choices=("gb12898", "gb50026-2020"), default="gb12898",
                         help="水准限差规范，默认 GB/T 12898；gb50026-2020 采用已核对的表 4.2.1 山地 4√n/6√n")
+    parser.add_argument("--gnss-ring-sides", choices=("off", "gb50026-2020"), default="off",
+                        help="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒")
+    parser.add_argument("--traverse-check", action="store_true",
+                        help="按 GB 50026-2020 表 3.3.1 检核工程元数据 traverses 里的导线（产品模式，可选）")
     parser.add_argument("--gnss-grade", default="", help="GNSS 级别 B/C/D/E（表 3 / 表 2），留空不按级别判定边数")
     parser.add_argument("--edition", choices=("2009", "2024"), default="2024", help="GB/T 18314 版本，默认 2024")
     parser.add_argument("--max-async-n", type=int, default=None, help="自定义边数上限")
@@ -2004,7 +2020,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from .closures import ClosureError, normalize_closure_options
     try:
         closure_options = normalize_closure_options({"grade": args.closure_grade, "a_mm": args.gnss_a, "b_ppm": args.gnss_b,
-                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain, "leveling_standard": args.leveling_standard,
+                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain, "leveling_standard": args.leveling_standard, "ring_sides": args.gnss_ring_sides, "traverse_check": args.traverse_check,
                                                      "gnss_grade": args.gnss_grade or None, "edition": args.edition,
                                                      "max_async_n": args.max_async_n,
                                                      "mean_length_km": args.mean_length_km})

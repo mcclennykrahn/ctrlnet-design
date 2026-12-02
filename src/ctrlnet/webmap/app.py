@@ -499,6 +499,9 @@ def create_app(
         terrain: str = Query("plain", pattern="^(plain|mountain)$", description="水准地形：mountain = 山区限差（默认 GB/T 12898 三 / 四等 ±15√L / ±25√L）"),
         leveling_standard: str = Query("gb12898", pattern="^(gb12898|gb50026-2020)$",
                                        description="水准限差规范：gb12898 默认；gb50026-2020 用已核对的表 4.2.1 山地 4√n/6√n"),
+        ring_sides: str = Query("off", pattern="^(off|gb50026-2020)$",
+                                description="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒"),
+        traverse_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.1 检核工程元数据 traverses 里的导线（产品模式）"),
         gnss_grade: Optional[str] = Query(None, max_length=8, description="GNSS 级别 B/C/D/E，表 3 边数上限与表 2 平均边长"),
         edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
         max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
@@ -515,7 +518,8 @@ def create_app(
             content, media, filename = store.report_content(sid, format, measured_model, measured_zeta, tolerance,
                                                             confidence, {"grade": closure_grade, "a_mm": gnss_a,
                                                                          "b_ppm": gnss_b, "gnss_rule": gnss_rule,
-                                                                         "terrain": terrain, "leveling_standard": leveling_standard, "gnss_grade": gnss_grade,
+                                                                         "terrain": terrain, "leveling_standard": leveling_standard,
+                                                                         "ring_sides": ring_sides, "traverse_check": traverse_check, "gnss_grade": gnss_grade,
                                                                          "edition": edition, "max_async_n": max_async_n,
                                                                          "mean_length_km": mean_length_km,
                                                                          "min_indep_per_point": min_indep_per_point,
@@ -670,6 +674,9 @@ def create_app(
         terrain: str = Query("plain", pattern="^(plain|mountain)$", description="水准地形：mountain = 山区限差（默认 GB/T 12898 三 / 四等 ±15√L / ±25√L）"),
         leveling_standard: str = Query("gb12898", pattern="^(gb12898|gb50026-2020)$",
                                        description="水准限差规范：gb12898 默认；gb50026-2020 用已核对的表 4.2.1 山地 4√n/6√n"),
+        ring_sides: str = Query("off", pattern="^(off|gb50026-2020)$",
+                                description="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒"),
+        traverse_check: bool = Query(False, description="按 GB 50026-2020 表 3.3.1 检核工程元数据 traverses 里的导线（产品模式）"),
         gnss_grade: Optional[str] = Query(None, max_length=8, description="GNSS 级别 B/C/D/E，表 3 边数上限与表 2 平均边长"),
         edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
         max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
@@ -686,7 +693,10 @@ def create_app(
         from ..store import snapshot
         sid = _scenario_or_404(scenario)
         try:
+            from ..traverse import project_specs
             result = closures_from_payload(snapshot(store.project_path, sid)["payload"], grade=grade,
+                                           ring_sides=ring_sides, traverse_check=traverse_check,
+                                           traverse_specs=project_specs(store.project_path) if traverse_check else None,
                                            a_mm=gnss_a, b_ppm=gnss_b,
                                            gnss_rule=gnss_rule, terrain=terrain,
                                            leveling_standard=leveling_standard,
@@ -702,6 +712,21 @@ def create_app(
             return Response(closures_markdown(result), media_type="text/markdown; charset=utf-8", headers={
                 "Content-Disposition": 'attachment; filename="closures_%s.md"' % safe, "Cache-Control": "no-store"})
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/traverses", summary="工程里保存的导线定义（GB 50026-2020 表 3.3.1 检核用）")
+    def traverses_get() -> JSONResponse:
+        from ..traverse import project_specs
+        return JSONResponse({"traverses": project_specs(store.project_path)}, headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/traverses", summary="保存导线定义（数组；空数组清除）")
+    def traverses_put(body: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..closures import ClosureError
+        from ..traverse import save_project_specs
+        try:
+            saved = save_project_specs(store.project_path, body.get("traverses"))
+        except ClosureError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse({"traverses": saved}, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/crs/china", summary="中国常用坐标系（CGCS2000 / Xian 1980 / Beijing 1954 的 6° 与 3° 高斯-克吕格，EPSG Dataset）")
     def china_crs_list(

@@ -1,5 +1,7 @@
 """GB 50026-2020《工程测量标准》已核对的导线、水准、测距及其他限差（可选；默认行为不变）。
 
+导线表 3.3.1 的检核见 :mod:`ctrlnet.traverse`（产品模式可选，``--traverse-check``）。
+
 数值来自陕西省应急管理厅公开的 GB 50026-2020 扫描 PDF（中国计划出版社 2021 年 2 月第 1 版，
 2021-06-01 施行）：表体为扫描图像，由人工逐格读取，再与 GB 50026-2007 公开文本层
 （兰州交通大学 wjpt.lzjtu.edu.cn 文本）交叉比对。只收录能读到来源的数值，不编造。
@@ -187,15 +189,16 @@ def compare_software_limits() -> List[Dict[str, Any]]:
         software=1.5, gb50026_2020=1.5, status="verified",
         source="2020 §3.2.4(5)；2007 为 §3.2.4(4)，措辞相同")
     add(topic="闭合环或附合路线边数", grade="—", field="max_ring_sides",
-        software="未按 GB 50026 检核（软件另有 GB/T 18314 表 3 的 6/6/8/10，按级别）",
+        software="可选提醒（--gnss-ring-sides gb50026-2020）：异步环 / 附合路线边数不宜多于 6 条；另有按级别的 GB/T 18314 表 3 的 6/6/8/10",
         gb50026_2020="不宜多于 6 条（§3.2.4(4)，不分级）",
-        status="not_in_software",
-        source="2020 §3.2.4(4)；2007 同款条目原是 1.5 倍，6 条这一款是 2020 改排后的新项")
+        status="verified",
+        source="2020 §3.2.4(4)（PDF 第 24 页，印刷页 10）；2007 同款条目原是 1.5 倍，6 条这一款是 2020 改排后的新项")
 
     # 导线 / 测距 / 三角高程：软件尚无对应检核
     add(topic="导线主要技术要求", grade="三等～三级", field="table_3.3.1",
-        software=None, gb50026_2020="见表 TRAVERSE_2020（方位角闭合差 k√n、全长相对闭合差等）",
-        status="not_in_software",
+        software="可选检核（--traverse-check，ctrlnet.traverse）：长度、边数 ≤ 表长/表平均边长、方位角闭合差 k√n、全长相对闭合差；平均边长仅提醒",
+        gb50026_2020="见表 TRAVERSE_2020（方位角闭合差 k√n、全长相对闭合差等）；§3.3.2、§3.3.3、表注 1、2",
+        status="verified",
         source="表 3.3.1；主数值与 2007 表 3.3.1 文本层一致，2020 增 0.5″ 仪器测回数列")
     add(topic="控制网边长测距作业", grade="三等～三级", field="table_3.3.16",
         software=None, gb50026_2020="往返测距较差 ≤ 2(a+b·D)（三 / 四等）；见 DISTANCE_OBS_2020",

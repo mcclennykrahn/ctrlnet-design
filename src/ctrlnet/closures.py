@@ -882,12 +882,15 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
                   max_async_n: Optional[int] = None, mean_length_km: Optional[float] = None,
                   infer_session: bool = True, min_indep_per_point: Optional[int] = None,
                   min_indep_ratio: Optional[float] = None, min_sessions: Optional[float] = None,
-                  min_session_hours: Optional[float] = None, reoccupy_frac: Optional[float] = None) -> Dict[str, Any]:
+                  min_session_hours: Optional[float] = None, reoccupy_frac: Optional[float] = None,
+                  ring_sides: str = "off") -> Dict[str, Any]:
     """Synchronous / independent-loop / route / repeat-baseline misclosures of a GNSS network (GB/T 18314).
 
     ``gnss_grade`` B/C/D/E applies Table 3 side-count caps and Table 2 mean-length limits of ``edition``
     (2009 or 2024, default 2024). ``max_async_n`` / ``mean_length_km`` override the tables when set.
     Layout (independent baselines, session counts) is ``result["layout"]``; see :func:`network_layout`.
+    ``ring_sides="gb50026-2020"`` adds the §3.2.4(4) reminder (闭合环或附合路线边数不宜多于 6 条) as
+    ``result["ring_sides"]``; it is a 不宜 reminder and never counted in ``n_failed``.
     """
     if not (a_mm >= 0 and b_ppm >= 0) or (a_mm == 0 and b_ppm == 0):
         raise ClosureError("接收机标称精度 a、b 不能为负，也不能同时为 0")
@@ -1003,10 +1006,24 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
                             min_indep_per_point=min_indep_per_point, min_indep_ratio=min_indep_ratio,
                             min_sessions=min_sessions, min_session_hours=min_session_hours,
                             reoccupy_frac=reoccupy_frac)
-    return _summary({"network": "gnss3d", "a_mm": a_mm, "b_ppm": b_ppm, "mean_baseline_km": mean_km,
+    ring = None
+    mode = str(ring_sides or "off").strip().lower()
+    if mode not in ("off", "gb50026-2020"):
+        raise ClosureError("ring_sides 须为 off 或 gb50026-2020")
+    if mode == "gb50026-2020":
+        from .gb50026_limits import GNSS_MAX_RING_SIDES
+        over = [{"route": lp["route"], "kind": lp["kind"], "n": lp["n"]} for lp in out_loops
+                if lp["kind"] in ("loop", "route") and lp["n"] > GNSS_MAX_RING_SIDES]
+        ring = {"limit": GNSS_MAX_RING_SIDES, "source": "GB 50026-2020 §3.2.4(4)", "over": over,
+                "n_checked": sum(1 for lp in out_loops if lp["kind"] in ("loop", "route")),
+                "note": "不宜多于 6 条，只作提醒，不计入闭合差不合格计数；只对异步环和附合路线检查，同步环是同一时段内的观测，不适用。"}
+    res = _summary({"network": "gnss3d", "a_mm": a_mm, "b_ppm": b_ppm, "mean_baseline_km": mean_km,
                      "sigma_mm": sigma, "rule": rule_text, "async_rule": rule, "sessions": sessions,
                      "gnss_grade": gkey, "edition": edition, "table3": table3, "shape": shape,
                      "layout": layout, "loops": out_loops, "repeats": out_rep})
+    if ring is not None:
+        res["ring_sides"] = ring
+    return res
 
 
 def _summary(res: Dict[str, Any]) -> Dict[str, Any]:
@@ -1091,7 +1108,7 @@ def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Di
             raise ClosureError(f"{label}应在 [{lo}, {hi}]")
         return x
 
-    return {"grade": gkey or f"{k:g}", "a_mm": a, "b_ppm": b, "gnss_rule": rule, "terrain": terrain,
+    res = {"grade": gkey or f"{k:g}", "a_mm": a, "b_ppm": b, "gnss_rule": rule, "terrain": terrain,
             "leveling_standard": leveling_standard,
             "gnss_grade": gnss_grade, "edition": edition, "max_async_n": max_async_n,
             "mean_length_km": mean_lim, "infer_session": infer_session,
@@ -1100,6 +1117,14 @@ def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Di
             "min_sessions": _opt_float("min_sessions", 0.0, 100.0, "观测时段数下限"),
             "min_session_hours": _opt_float("min_session_hours", 0.0, 1000.0, "时段长度下限（小时）"),
             "reoccupy_frac": _opt_float("reoccupy_frac", 0.0, 1.0, "二次设站比例")}
+    ring = str(o.get("ring_sides") or "off").strip().lower()
+    if ring not in ("off", "gb50026-2020"):
+        raise ClosureError("ring_sides 须为 off 或 gb50026-2020")
+    if ring != "off":
+        res["ring_sides"] = ring
+    if o.get("traverse_check") in (True, 1, "1", "true", "True", "yes"):
+        res["traverse_check"] = True
+    return res
 
 
 def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm: float = 10.0,
@@ -1110,7 +1135,9 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
                           min_indep_per_point: Optional[int] = None, min_indep_ratio: Optional[float] = None,
                           min_sessions: Optional[float] = None, min_session_hours: Optional[float] = None,
                           reoccupy_frac: Optional[float] = None,
-                          leveling_standard: str = "gb12898") -> Dict[str, Any]:
+                          leveling_standard: str = "gb12898", ring_sides: str = "off",
+                          traverse_check: bool = False,
+                          traverse_specs: Optional[Sequence[Mapping[str, Any]]] = None) -> Dict[str, Any]:
     """Closure checks of a project snapshot payload (levelling rows + heights, GNSS 3-D rows + ecef)."""
     from .store import _observation_kind
     rows = [r for r in payload.get("observations") or [] if r.get("enabled", True)]
@@ -1130,7 +1157,10 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
                                              infer_session=infer_session,
                                              min_indep_per_point=min_indep_per_point, min_indep_ratio=min_indep_ratio,
                                              min_sessions=min_sessions, min_session_hours=min_session_hours,
-                                             reoccupy_frac=reoccupy_frac))
+                                             reoccupy_frac=reoccupy_frac, ring_sides=ring_sides))
+    if traverse_check:
+        from .traverse import traverses_from_payload
+        out["networks"].append(traverses_from_payload(payload, traverse_specs or []))
     out["n_failed"] = sum(n["n_failed"] for n in out["networks"])
     return out
 
@@ -1145,6 +1175,10 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
     if not nets:
         return "\n".join(lines + ["当前方案没有水准或 GNSS 三维观测，无闭合差可检核。", ""])
     for net in nets:
+        if net["network"] == "traverse":
+            from .traverse import traverse_markdown
+            lines += traverse_markdown(net, heading + "#")
+            continue
         verdict = "全部合格" if net["n_failed"] == 0 else f"{net['n_failed']} 项超限"
         if net["network"] == "leveling":
             lines += [f"{heading}# 水准网（{net['rule']}）", "",
@@ -1207,6 +1241,13 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
                 lines += [f"边数上限：{t3['n_max']} 条（{t3['source']}，适用于{t3['applies_to']}）。", ""]
             elif t3 and t3.get("source"):
                 lines += [t3["source"] + "。", ""]
+            rs = net.get("ring_sides")
+            if rs:
+                if rs["over"]:
+                    lines += [f"{rs['source']}：闭合环或附合路线的边数不宜多于 {rs['limit']} 条——提醒：" +
+                              "；".join(f"{o['route']}（{o['n']} 条）" for o in rs["over"]) + "。" + rs["note"], ""]
+                else:
+                    lines += [f"{rs['source']}：{rs['n_checked']} 个异步环 / 附合路线的边数均不多于 {rs['limit']} 条。", ""]
             ly = net.get("layout") or {}
             if ly:
                 parts = [f"布网：独立基线 {ly.get('n_independent', 0)} 条（观测 {ly.get('n_baselines', 0)}）",

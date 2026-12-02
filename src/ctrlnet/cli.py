@@ -376,6 +376,12 @@ def closures_main(argv=None):
     parser.add_argument("--leveling-standard", choices=("gb12898", "gb50026-2020"), default="gb12898",
                         help="水准限差规范：gb12898（默认，GB/T 12898 山区 15√L/25√L，测站数用未取整 3.75√n/6.25√n）；"
                              "gb50026-2020 采用已核对的表 4.2.1 山地 4√n/6√n，往返较差与环线同栏")
+    parser.add_argument("--gnss-ring-sides", choices=("off", "gb50026-2020"), default="off",
+                        help="GNSS 闭合环 / 附合路线边数不宜多于 6 条（GB 50026-2020 §3.2.4(4)），只作提醒，默认关闭")
+    parser.add_argument("--traverse-check", action="store_true",
+                        help="按 GB 50026-2020 表 3.3.1 检核导线（产品模式；--project 时读工程元数据 traverses）")
+    parser.add_argument("--traverses", type=Path, metavar="JSON",
+                        help="导线定义 JSON（数组，或含 traverses 键）；可与网文件同用，也可单独使用，隐含 --traverse-check")
     parser.add_argument("--gnss-grade", default="", help="GNSS 级别 B/C/D/E（表 3 边数上限与表 2 平均边长），留空只统计不判定")
     parser.add_argument("--edition", choices=("2009", "2024"), default="2024",
                         help="GB/T 18314 版本（表 2 平均边长 C/E 级不同；表 3 边数上限相同）。默认 2024")
@@ -393,7 +399,20 @@ def closures_main(argv=None):
     from .closures import ClosureError, closures_from_payload, closures_markdown, gnss_closures, leveling_closures
     from .measured_networks import MeasuredNetworkError, load_network_input
     try:
-        if args.project:
+        tspecs = None
+        if args.traverses:
+            import json as _json
+            raw = _json.loads(args.traverses.read_text(encoding="utf-8"))
+            tspecs = raw.get("traverses") if isinstance(raw, dict) else raw
+            args.traverse_check = True
+        elif args.traverse_check and args.project:
+            from .traverse import project_specs
+            tspecs = project_specs(args.project)
+        if args.traverses and not args.project and not args.file:
+            from .traverse import traverse_closures
+            net = traverse_closures(tspecs or [])
+            result = {"networks": [net], "n_failed": net["n_failed"]}
+        elif args.project:
             from .store import snapshot
             result = closures_from_payload(snapshot(args.project, args.scenario)["payload"], grade=args.grade,
                                            a_mm=args.gnss_a, b_ppm=args.gnss_b, gnss_rule=args.gnss_rule,
@@ -403,7 +422,9 @@ def closures_main(argv=None):
                                            max_async_n=args.max_async_n, mean_length_km=args.mean_length_km,
                                            infer_session=not args.no_infer_session,
                                            min_indep_per_point=args.min_indep_per_point, min_indep_ratio=args.min_indep_ratio,
-                                           min_sessions=args.min_sessions, min_session_hours=args.min_session_hours)
+                                           min_sessions=args.min_sessions, min_session_hours=args.min_session_hours,
+                                           ring_sides=args.gnss_ring_sides, traverse_check=args.traverse_check,
+                                           traverse_specs=tspecs)
         elif args.file:
             data = load_network_input(args.file, args.observations, args.type)
             kind = str(data.get("type") or data.get("network_type") or "").lower()
@@ -418,12 +439,20 @@ def closures_main(argv=None):
                                     max_async_n=args.max_async_n, mean_length_km=args.mean_length_km,
                                     infer_session=not args.no_infer_session,
                                            min_indep_per_point=args.min_indep_per_point, min_indep_ratio=args.min_indep_ratio,
-                                           min_sessions=args.min_sessions, min_session_hours=args.min_session_hours)
+                                           min_sessions=args.min_sessions, min_session_hours=args.min_session_hours,
+                                           ring_sides=args.gnss_ring_sides)
             else:
                 raise ClosureError(f"未知网类型 {kind!r}（leveling 或 gnss3d）")
             result = {"networks": [net], "n_failed": net["n_failed"]}
+            if args.traverse_check:
+                from .traverse import traverse_closures
+                if not tspecs or "angles_deg" not in tspecs[0]:
+                    raise ClosureError("网文件模式下 --traverses 里的导线须直接给出 angles_deg / distances_m 等数值")
+                tnet = traverse_closures(tspecs)
+                result["networks"].append(tnet)
+                result["n_failed"] += tnet["n_failed"]
         else:
-            parser.error("需要网文件或 --project")
+            parser.error("需要网文件、--project 或 --traverses")
     except (ClosureError, MeasuredNetworkError, KeyError, OSError, ValueError) as exc:
         print(f"ctrlnet closures: {exc}", file=sys.stderr)
         return 2

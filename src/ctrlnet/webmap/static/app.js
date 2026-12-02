@@ -932,6 +932,9 @@
     if (terrain && terrain.value !== "plain") query += "&terrain=" + encodeURIComponent(terrain.value);
     if (levStd && levStd.value && levStd.value !== "gb12898") query += "&leveling_standard=" + encodeURIComponent(levStd.value);
     if (rule && rule.value !== "gb18314") query += "&gnss_rule=" + encodeURIComponent(rule.value);
+    const ring = document.getElementById("closure-ring-sides"), trv = document.getElementById("closure-traverse");
+    if (ring && ring.value && ring.value !== "off") query += "&ring_sides=" + encodeURIComponent(ring.value);
+    if (trv && trv.checked) query += "&traverse_check=true";
     const ga = document.getElementById("closure-gnss-a"), gb = document.getElementById("closure-gnss-b");
     if (ga && gb && (Number(ga.value) !== 10 || Number(gb.value) !== 5) && ga.value !== "" && gb.value !== "")
       query += "&gnss_a=" + encodeURIComponent(ga.value) + "&gnss_b=" + encodeURIComponent(gb.value);
@@ -2207,6 +2210,9 @@
         "&edition=" + encodeURIComponent(document.getElementById("closure-edition").value || "2024");
       const ggrade = document.getElementById("closure-gnss-grade").value;
       if (ggrade) q += "&gnss_grade=" + encodeURIComponent(ggrade);
+      const ringEl = document.getElementById("closure-ring-sides"), trvEl = document.getElementById("closure-traverse");
+      if (ringEl && ringEl.value && ringEl.value !== "off") q += "&ring_sides=" + encodeURIComponent(ringEl.value);
+      if (trvEl && trvEl.checked) q += "&traverse_check=true";
       const maxn = (document.getElementById("closure-max-n").value || "").trim();
       if (maxn) q += "&max_async_n=" + encodeURIComponent(maxn);
       [["closure-min-indep","min_indep_per_point"],["closure-min-ratio","min_indep_ratio"],
@@ -2216,10 +2222,27 @@
       });
       return q + (fmt ? "&format=" + fmt : "");
     };
+    const tdefs = document.getElementById("traverse-defs"), tsave = document.getElementById("traverse-save");
+    const tstat = document.getElementById("traverse-save-status");
+    if (tdefs && tsave) {
+      fetch("/api/traverses").then(r => r.json()).then(d => { if (d.traverses && d.traverses.length) tdefs.value = JSON.stringify(d.traverses, null, 2); }).catch(() => {});
+      tsave.addEventListener("click", async () => {
+        tstat.textContent = "";
+        let parsed;
+        try { parsed = tdefs.value.trim() ? JSON.parse(tdefs.value) : []; } catch (err) { tstat.textContent = "JSON 格式有误：" + err.message; return; }
+        try {
+          const resp = await fetch("/api/traverses", {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify({traverses: parsed})});
+          const d = await resp.json();
+          if (!resp.ok) throw new Error(d.detail || ("HTTP " + resp.status));
+          tstat.textContent = "已保存 " + d.traverses.length + " 条导线定义。";
+        } catch (err) { tstat.textContent = "保存失败：" + err.message; }
+      });
+    }
     const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
     const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
     const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
     ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-leveling-standard", "closure-gnss-rule",
+     "closure-ring-sides", "closure-traverse",
      "closure-gnss-grade", "closure-edition", "closure-max-n",
      "closure-min-indep", "closure-min-ratio", "closure-min-sessions", "closure-min-hours"].forEach(id => {
       const el = document.getElementById(id);
@@ -2235,6 +2258,32 @@
         if (!data.networks.length) { status.textContent = "当前方案没有水准或 GNSS 三维观测，无闭合差可检核。"; window.ctrlnetClosures = data; return; }
         const lines = [];
         data.networks.forEach(net => {
+          if (net.network === "traverse") {
+            lines.push("导线（GB 50026-2020 表 3.3.1）：" + net.n_traverses + " 条，" + (net.n_failed ? net.n_failed + " 条超限" : "全部合格") + "。");
+            const est = net.angle_estimate;
+            if (est) lines.push("测角中误差估值（参考）m_β = " + fmt(est.m_beta_arcsec, 2) + "″（N = " + est.n_routes + "）：" + est.note + "。");
+            const wrapT = document.createElement("div"); wrapT.className = "measured-table-wrap";
+            const tableT = document.createElement("table"); tableT.className = "measured-table"; tableT.dataset.network = "traverse";
+            const trh = document.createElement("tr");
+            ["导线", "等级", "类型", "长度 km（限）", "边数（限）", "方位角闭合差 ″（限）", "全长闭合差", "结论"].forEach(h => { const th = document.createElement("th"); th.textContent = h; trh.append(th); });
+            const thd = document.createElement("thead"); thd.append(trh); tableT.append(thd);
+            const tb = document.createElement("tbody");
+            net.traverses.forEach(it => {
+              const c = it.checks, cl = c.closure, tr = document.createElement("tr");
+              cell(tr, it.name); cell(tr, it.grade); cell(tr, it.kind === "attached" ? "附合" : "闭合");
+              cell(tr, fmt(c.length.value_km, 3) + "（" + c.length.limit_km + "）");
+              cell(tr, c.sides.value + "（" + c.sides.limit + "）");
+              cell(tr, (c.azimuth.f_beta_arcsec >= 0 ? "+" : "") + fmt(c.azimuth.f_beta_arcsec, 1) + "（±" + fmt(c.azimuth.limit_arcsec, 1) + "）");
+              cell(tr, cl.short ? "f = " + fmt(cl.f_m, 3) + " m ≤ " + cl.absolute_limit_m + " m（短于表长 1/3）"
+                                : (isFinite(cl.relative_denominator) ? "K = 1/" + Math.round(cl.relative_denominator) + "（≥ 1/" + Math.round(cl.limit_denominator) + "）" : "f = 0"));
+              cell(tr, it.ok ? "合格" : "超限（" + it.failed.map(k => ({length: "长度", sides: "边数", azimuth: "方位角闭合差", closure: "全长闭合差", angle_sigma: "测角中误差", distance_sigma: "测距中误差", distance_relative: "测距相对中误差"}[k] || k)).join("、") + "）", it.ok ? "" : "fail");
+              tb.append(tr);
+              const adv = it.advisory.mean_side;
+              lines.push(it.name + "：平均边长 " + fmt(adv.value_km, 3) + " km，表 " + adv.table_km + " km（提醒" + (adv.ok ? "：合格" : "：偏大") + "；" + adv.note + "）");
+            });
+            tableT.append(tb); wrapT.append(tableT); out.append(wrapT);
+            return;
+          }
           const lev = net.network === "leveling";
           lines.push((lev ? "水准网 " + net.rule : "GNSS 三维网 σ = " + fmt(net.sigma_mm, 2) + " mm（a " + net.a_mm + " mm + b " + net.b_ppm + " ppm × 平均边长 " + fmt(net.mean_baseline_km, 3) + " km）") +
             "：" + (net.n_sync_loops ? "同步环 " + net.n_sync_loops + "、" : "") + "独立环 " + net.n_loops + "、附合路线 " + net.n_routes + "、" + (lev ? "往返/重复测段 " : "重复基线 ") + net.n_repeats +
@@ -2253,6 +2302,11 @@
             if (sh.min_span_ok === false) s += "；最短边不宜短于平均边长的 2/3（2024，提醒）";
             lines.push(s + "。");
             (sh.notes || []).forEach(n => lines.push(n));
+          }
+          if (!lev && net.ring_sides) {
+            const rs = net.ring_sides;
+            lines.push(rs.over.length ? rs.source + "：边数不宜多于 " + rs.limit + " 条（提醒）：" + rs.over.map(o => o.route + "（" + o.n + " 条）").join("；") + "。"
+                                      : rs.source + "：" + rs.n_checked + " 个异步环 / 附合路线的边数均不多于 " + rs.limit + " 条。");
           }
           if (!lev && net.table3 && net.table3.n_max) lines.push("边数上限：" + net.table3.n_max + " 条（" + net.table3.source + "，适用于" + net.table3.applies_to + "）。");
           if (!lev && net.layout) {
