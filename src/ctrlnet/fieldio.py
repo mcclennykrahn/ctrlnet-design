@@ -1306,24 +1306,41 @@ def _export_hybrid(result: Mapping[str, Any], payload: Mapping[str, Any], fmt: s
     if fmt == "ellipse-csv":
         return _ellipse_csv([("hybrid", ell)]), "text/csv; charset=utf-8", "csv"
     rows: List[Dict[str, Any]] = []
+    stored: Dict[str, Mapping[str, Any]] = {}
     for o in result.get("observations") or []:
         ends = [str(n) for n in (o.get("ends") or str(o["label"]).split("-"))]
         base = {"id": o["id"], "kind": o["kind"], "label": o["label"], "status": o["status"], "ends": ends}
+        inp = {k: o[k] for k in ("value", "value_unit", "sigma", "sigma_unit") if k in o}
+        if "value_unit" not in inp:  # a result cached before these fields existed: take them from the stored rows
+            from .hybrid import hybrid_inputs_from_payload, observation_inputs
+            if not stored:
+                try:
+                    stored = {str(r.get("id")): r for r in hybrid_inputs_from_payload(payload)[1]} or {"": {}}
+                except (KeyError, TypeError, ValueError):
+                    stored = {"": {}}
+            try:
+                inp = observation_inputs(stored[str(o["id"])]) if str(o["id"]) in stored else {}
+            except (KeyError, TypeError, ValueError):
+                inp = {}
         if o["kind"] == "gnss3d":
             for c, axis in enumerate("XYZ"):
-                rows.append(dict(base, id=f"{o['id']}.{axis}", unit="mm", mdb_unit="mm",
+                comp_in = {k: (v[c] if isinstance(v, (list, tuple)) else v) for k, v in inp.items()}
+                rows.append(dict(base, **comp_in, id=f"{o['id']}.{axis}", unit="mm", mdb_unit="mm",
                                  mdb=(o.get("mdb_components") or [None] * 3)[c],
                                  residual=(o.get("residual_mm") or [None] * 3)[c],
                                  statistic=(o.get("statistic") or [o.get("statistic_at_removal")] * 3)[c],
                                  redundancy=(o.get("redundancy") or [None] * 3)[c], line=(c == 0)))
         else:
-            rows.append(dict(base, unit=o.get("residual_unit"), mdb=o.get("mdb"), mdb_unit=o.get("mdb_unit"),
+            rows.append(dict(base, **inp, unit=o.get("residual_unit"), mdb=o.get("mdb"), mdb_unit=o.get("mdb_unit"),
                              residual=o.get("residual"),
                              statistic=o.get("statistic", o.get("statistic_at_removal")),
                              redundancy=o.get("redundancy"), line=True))
     if fmt == "obs-csv":
         # ``unit`` is the unit of ``residual`` and ``mdb`` (mm for lengths/heights/GNSS components, arcsec for angles)
-        cols = ["id", "kind", "label", "residual", "unit", "statistic", "redundancy", "mdb", "mdb_unit", "status"]
+        # the first ten columns keep their earlier order; the observed value and its a-priori sigma are appended with
+        # the separate-model units (value m | deg, sigma mm | arcsec)
+        cols = ["id", "kind", "label", "residual", "unit", "statistic", "redundancy", "mdb", "mdb_unit", "status",
+                "value", "value_unit", "sigma", "sigma_unit"]
         return _csv([cols] + [[r.get(c) for c in cols] for r in rows]), "text/csv; charset=utf-8", "csv"
 
     def geom(r: Mapping[str, Any]) -> List[Tuple[float, float]]:

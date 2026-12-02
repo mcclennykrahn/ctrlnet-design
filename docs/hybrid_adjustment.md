@@ -46,10 +46,17 @@ ctrlnet adjust --project proj.sqlite --measured --model hybrid --zeta plane --fo
 curl '127.0.0.1:8765/api/adjust/measured?scenario=base&model=hybrid&zeta=plane&format=json'
 ```
 
-Hybrid `obs-csv` columns: `id, kind, label, residual, unit, statistic, redundancy, mdb, mdb_unit, status`;
+Hybrid `obs-csv` columns: `id, kind, label, residual, unit, statistic, redundancy, mdb, mdb_unit, status, value, value_unit, sigma, sigma_unit`.
 `unit` is the unit of `residual` and `mdb` (mm for lengths, heights and GNSS X/Y/Z components, arcsec for
-angles), GNSS baselines give three rows `id.X/.Y/.Z` (per-component residual, w, r_i, MDB). Unlike the separate-model
-`obs-csv` it has no `value`/`sigma` columns (the observed values stay in the project).
+angles); GNSS baselines give three rows `id.X/.Y/.Z` (per-component residual, w, r_i, MDB). The last four columns
+(appended, so the first ten keep their positions) are the observed value and its a-priori sigma in the same units
+as the separate-model `obs-csv`: `value` in m (distances, height differences, GNSS dX/dY/dZ) or deg
+(azimuth / direction / angle) with `value_unit` `m` | `deg`; `sigma` in mm or arcsec with `sigma_unit` `mm` | `arcsec`
+(distance: the model's a + b·ppm sigma; angles: `sigma_arcsec`; levelling: the stored or per-km / per-station sigma;
+GNSS: square root of the covariance diagonal, per component). Note that the separate-model `unit` column is the unit of
+`value`, whereas here `unit` stays the unit of `residual`; use `value_unit` / `sigma_unit` for the new columns.
+A hybrid result cached before these columns existed is completed from the stored observation rows. GeoJSON line
+properties of a hybrid export carry the same four fields.
 
 Output: per point E, N, h, ζ, H, X/Y/Z with a priori and a posteriori σE/σN/σh/σH; ζ parameters with σ;
 per observation residual (mm, ″, or mm X/Y/Z), w, redundancy r_i, status; dof, σ̂0, global tests before

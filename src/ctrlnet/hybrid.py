@@ -30,7 +30,7 @@ observed - adjusted; a-posteriori sigmas are multiplied by sigma0_hat.
 """
 from __future__ import annotations
 
-from math import atan2, cos, hypot, pi, radians, sin, sqrt
+from math import atan2, cos, degrees, hypot, pi, radians, sin, sqrt
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -67,6 +67,33 @@ def _angle_value(row: Mapping[str, Any]) -> Optional[float]:
     if row.get("value_deg") is not None:
         return radians(float(row["value_deg"]))
     return None
+
+
+def observation_inputs(r: Mapping[str, Any]) -> Dict[str, Any]:
+    """Observed value(s) and a-priori sigma(s) of one stored observation row, for ``obs-csv``.
+
+    Units follow the separate-model export: value in m (lengths, height differences, GNSS dX/dY/dZ) or
+    deg (azimuth / direction / angle); sigma in mm or arcsec. GNSS baselines return three-element lists.
+    """
+    kind = r["kind"]
+    if kind == "distance":
+        obs = float(r["value_m"])
+        am, bp = float(r.get("a_m", 0.002)), float(r.get("b_ppm", 2.0))
+        sig = (am + bp * 1e-6 * obs) if r.get("sigma_model") == "linear" else hypot(am, bp * 1e-6 * obs)
+        return {"value": obs, "value_unit": "m", "sigma": sig * 1000.0, "sigma_unit": "mm"}
+    if kind in ("azimuth", "direction", "angle"):
+        rad = _angle_value(r)
+        return {"value": None if rad is None else degrees(rad), "value_unit": "deg",
+                "sigma": float(r.get("sigma_arcsec", 1.0)), "sigma_unit": "arcsec"}
+    if kind == "leveling":
+        return {"value": float(r["value_m"]), "value_unit": "m",
+                "sigma": _Model.leveling_sigma(r) * 1000.0, "sigma_unit": "mm"}
+    if kind == "gnss3d":
+        c = [float(v) for v in r["cov"]]
+        return {"value": [float(r["dX"]), float(r["dY"]), float(r["dZ"])], "value_unit": "m",
+                "sigma": [sqrt(max(c[0], 0.0)) * 1000.0, sqrt(max(c[3], 0.0)) * 1000.0, sqrt(max(c[5], 0.0)) * 1000.0],
+                "sigma_unit": "mm"}
+    return {}
 
 
 def _joint_groups(model: "_Model", owner: Sequence[int]) -> Dict[str, Any]:
@@ -991,6 +1018,7 @@ def _assemble(model: _Model, rows, x, v, Qx, w, red, owner, comp, removed, remov
                             statistic=st[0], redundancy=rr[0])
             if any(np.isfinite(t) and abs(t) > crit for t in st):
                 item["status"] = "flagged"
+        item.update(observation_inputs(r))
         obs_out.append(item)
     out = {"points": pts_out, "zeta": zeta_out, "observations": obs_out}
     if zeta_out:

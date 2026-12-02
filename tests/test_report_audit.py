@@ -144,7 +144,7 @@ def test_hybrid_obs_csv_has_mdb_and_unit(tmp_path):
     build_hybrid(proj, seed=7)
     run_measured_adjustment(proj, "base", model="hybrid", zeta="plane")
     text = export_project_measured(proj, "base", "obs-csv", model="hybrid", zeta="plane")[0].splitlines()
-    assert text[0] == "id,kind,label,residual,unit,statistic,redundancy,mdb,mdb_unit,status"
+    assert text[0] == "id,kind,label,residual,unit,statistic,redundancy,mdb,mdb_unit,status,value,value_unit,sigma,sigma_unit"
     gx = next(line for line in text if line.startswith("G12.X,")).split(",")
     lev = next(line for line in text if line.startswith("L23,")).split(",")
     assert gx[4] == "mm" and float(gx[7]) > 0 and gx[8] == "mm"

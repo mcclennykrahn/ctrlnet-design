@@ -164,7 +164,8 @@ levelling (orange dashed) and GNSS baselines (purple) and renders one panel sect
 * `csv` gains `H, fixed_h, sigma_H_mm, X, Y, Z, fixed_3d, sigma_X_mm, sigma_Y_mm, sigma_Z_mm, sigma_U_mm`
   (planar-only projects keep the 8-column header).
 * `obs-csv`: levelling rows (`value` = dh in m, `sigma`/`residual` in mm); GNSS baselines as three
-  rows `id.X`, `id.Y`, `id.Z`.
+  rows `id.X`, `id.Y`, `id.Z`. The hybrid model's `obs-csv` appends the same `value` / `sigma` (units m | deg, mm | arcsec)
+  as `value, value_unit, sigma, sigma_unit`, see `docs/hybrid_adjustment.md`.
 * `geojson` / `dxf`: one line per levelling run / baseline (DXF layers `OBS_LEVELING`, `OBS_GNSS3D`).
 
 Checks (`tests/test_store_leveling_gnss.py`, `scripts/test_network_projects_e2e.py`): a project built
