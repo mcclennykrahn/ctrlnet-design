@@ -117,6 +117,25 @@ def check_dashboard_level(page, before):
                                 / (before['features'][0]['reach'] / before['features'][0]['scale'])}}
 
 
+def check_project_crs(page, base):
+    """Project CRS selector: catalog search, custom TM define (ellipsoid magnification), describe; does not write the live project."""
+    cat = page.evaluate('async (u) => (await fetch(u)).json()', base + '/api/crs/catalog?q=4547')
+    assert cat['crs'][0]['id'] == 'EPSG:4547' and '112.5' in cat['crs'][0]['area_of_use']
+    defined = page.evaluate("""async (u) => (await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ellipsoid:'CGCS2000', cm:113.5, h0:80, lat0:30.5, name:'某市独立', lat:30.5, lon:113.5})})).json()""",
+        base + '/api/crs/define')
+    assert defined['crs'].startswith('TM:ell=CGCS2000') and defined['info']['h0'] == 80
+    assert abs(defined['forward']['E'] - 500000) < 1e-4 and defined['info']['a_prime'] > 6378137
+    rec = page.evaluate('async (u) => (await fetch(u)).json()', base + '/api/crs/describe?crs=' + defined['crs'])
+    assert rec['name'] == '某市独立' and rec['cm'] == 113.5
+    page.evaluate('document.getElementById("project-crs-block").open = true')
+    page.fill('#crs-search', '4547')
+    page.wait_for_function('window.ctrlnetCrs && window.ctrlnetCrs.lastSearch && window.ctrlnetCrs.lastSearch.some(r => r.id === "EPSG:4547")', timeout=15000)
+    text = page.inner_text('#crs-results')
+    assert 'EPSG:4547' in text and 'CGCS2000' in text
+    return {'catalog': cat['crs'][0]['id'], 'defined': defined['crs'], 'a_prime': defined['info']['a_prime']}
+
+
 def check_china_crs(page, base):
     """China CRS table via the live server (fetched from the page, same origin): forward / inverse of 8 CRS x 3 points
     == PROJ 9.8.1 (tests/data/china_crs_proj_reference.json), and EPSG's 'no public parameters' answers."""
@@ -1014,6 +1033,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 page.locator('#measured-panel').screenshot(path=str(out / 'hybrid-grid-measured-panel.png'))
             rec['closures'] = check_closures(page, base, kind)
             rec['china_crs'] = check_china_crs(page, base)
+            rec['project_crs'] = check_project_crs(page, base)
             if kind in ('gnss', 'mixed', 'hybrid'):
                 rec['ellipses'] = check_ellipses(page, kind)
                 rec['design_ellipses'] = check_design_ellipses(page, kind)

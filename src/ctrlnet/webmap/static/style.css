@@ -864,3 +864,20 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 #closure-result .measured-table-wrap, #plan-result .measured-table-wrap { overflow-x: auto; max-width: 100%; }
 #closure-result td, #plan-result td { white-space: nowrap; }
 .plan-station { margin: 8px 0 2px; font-size: 12px; }
+
+.crs-block { margin-top: 12px; font-size: 12px; color: #cbd5e1; }
+.crs-block > summary { cursor: pointer; color: #bae6fd; font-size: 13px; }
+.crs-block input[type=search], .crs-block input[type=text], .crs-block input[type=number], .crs-block select {
+  width: 100%; box-sizing: border-box; margin-top: 4px; background: #0f172a; color: #e2e8f0;
+  border: 1px solid #334155; border-radius: 4px; padding: 4px 6px; font-size: 12px;
+}
+.crs-results { list-style: none; margin: 6px 0; padding: 0; max-height: 180px; overflow: auto; border: 1px solid #1e293b; border-radius: 4px; }
+.crs-results:empty { display: none; }
+.crs-results button { display: block; width: 100%; text-align: left; background: transparent; color: #e2e8f0;
+  border: 0; border-bottom: 1px solid #1e293b; padding: 6px 8px; cursor: pointer; font: inherit; }
+.crs-results button:hover, .crs-results button[aria-selected="true"] { background: #1e293b; }
+.crs-results .crs-meta { display: block; color: #94a3b8; font-size: 11px; }
+.crs-custom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin: 8px 0; }
+.crs-custom-grid label { display: block; color: #a8b8ce; }
+.crs-reproject { display: block; margin: 8px 0; }
+#crs-status.error { color: #fca5a5; }

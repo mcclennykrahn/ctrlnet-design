@@ -54,6 +54,35 @@
       </div>
       <div id="dashboard-basemap-status" role="status">工程 EPSG:32650 · DEM / CRS.Simple</div>
       <div id="dashboard-basemap-licence" class="basemap-licence" hidden></div>
+      <details class="crs-block" id="project-crs-block">
+        <summary>工程设置 · 坐标系</summary>
+        <p class="measured-hint" id="crs-current-info">读取中…</p>
+        <label class="scenario-field" for="crs-search">搜索（EPSG / 名称 / 中央经线）</label>
+        <input id="crs-search" type="search" placeholder="例如 4547、西安 117、CGCS2000" autocomplete="off" aria-label="搜索坐标系">
+        <ul id="crs-results" class="crs-results" role="listbox" aria-label="坐标系搜索结果"></ul>
+        <details id="crs-custom-block">
+          <summary>自定义地方独立坐标系</summary>
+          <div class="crs-custom-grid">
+            <label>椭球 <select id="crs-ell" aria-label="椭球">
+              <option>CGCS2000</option><option>IAG75</option><option>KRASS</option>
+              <option>WGS84</option><option>GRS80</option><option>INTL1924</option>
+              <option>BESSEL</option><option>CLARKE1866</option><option>AIRY</option>
+            </select></label>
+            <label>中央经线 ° <input id="crs-cm" type="number" step="0.0001" aria-label="中央经线"></label>
+            <label>东加常数 m <input id="crs-fe" type="number" step="1" value="500000" aria-label="东加常数"></label>
+            <label>北加常数 m <input id="crs-fn" type="number" step="1" value="0" aria-label="北加常数"></label>
+            <label>k0 <input id="crs-k0" type="number" step="0.0001" value="1" aria-label="中央经线尺度"></label>
+            <label>投影面 h0 m <input id="crs-h0" type="number" step="0.001" value="0" aria-label="投影高程面"></label>
+            <label>参考纬度 ° <input id="crs-lat0" type="number" step="0.0001" aria-label="计算 R 的参考纬度"></label>
+            <label>名称 <input id="crs-name" type="text" maxlength="80" aria-label="自定义坐标系名称"></label>
+          </div>
+          <p class="measured-hint">投影高程面按椭球放大：a′ = a (1 + h0/R)，R = √(M N) 在参考纬度，扁率不变。只改投影，不做基准转换。</p>
+          <button type="button" id="crs-custom-preview" class="btn">生成并预览</button>
+        </details>
+        <label class="crs-reproject"><input id="crs-reproject" type="checkbox" checked> 按经纬度重算平面坐标（同椭球纯投影）</label>
+        <button type="button" id="crs-apply" class="btn" disabled>写入工程</button>
+        <p id="crs-status" class="measured-hint" role="status"></p>
+      </details>
       <div id="version-list"></div><label class="scenario-field">比较基准 <select id="compare-base"></select></label>
       <button id="compare-versions" class="btn">与当前方案比较</button><pre id="version-comparison" style="white-space:pre-wrap;max-height:260px;overflow:auto"></pre>
       <div id="scenario-meta" class="scenario-meta">正在载入方案…</div>
@@ -163,7 +192,7 @@
           </span>
           <button id="measured-import-run" class="btn" type="button">导入</button>
         </div>
-        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…。外业斜距可加 zenith,hi,ht 列（distance_type=slope），勾选“归算至投影面”后按 斜距→椭球面→线尺度比、方向加 t−T 改正（需 UTM / CGCS2000 3° / MGA 工程 CRS）。详见 docs/field_io.md、docs/grid_reduction.md。</p>
+        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…。外业斜距可加 zenith,hi,ht 列（distance_type=slope），勾选“归算至投影面”后按 斜距→椭球面→线尺度比、方向加 t−T 改正（需工程 CRS 为横轴墨卡托：UTM、CGCS2000 / 西安 80 / 北京 54 分带，或自定义 TM）。详见 docs/field_io.md、docs/grid_reduction.md。</p>
       </details>
       <details class="measured-import" id="helmert-block">
         <summary>坐标基准转换（七参数 / 三参数）</summary>

@@ -14,9 +14,10 @@ geodetic azimuth α (opt-in) ──▶ α − γ + δ      γ = meridian converg
 
 ## CRS
 
-Every CRS of `ctrlnet.tmcrs.tm_params`: WGS 84 UTM `EPSG:326zz/327zz`, CGCS2000 3° Gauss–Krüger
-`EPSG:4534–4554` and zone-prefixed `EPSG:4513–4533`, GDA94 / GDA2020 MGA `EPSG:28348–28358` /
-`EPSG:7846–7859` (GRS80).  Other CRS (LOCAL, Lambert, …) are refused with a clear message.
+Every CRS of `ctrlnet.tmcrs.tm_params`: WGS 84 UTM, CGCS2000 / Xian 1980 / Beijing 1954 3° and 6°
+Gauss–Krüger, GDA94 / GDA2020 MGA, ED50 / ETRS89 / DHDN / NAD27 / NAD83 UTM (or GK) zones, and a
+custom local TM (`TM:ell=…,cm=…,fe=…,fn=…,k0=…`, optional `h0` / `lat0` for a projection surface).
+Other CRS (LOCAL, Lambert, …) are refused with a clear message.
 
 ## Formulas
 

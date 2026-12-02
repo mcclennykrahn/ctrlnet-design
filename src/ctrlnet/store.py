@@ -1080,6 +1080,75 @@ def update_project_metadata(
         conn.close()
 
 
+def set_project_crs(
+    path: Path | str,
+    crs: Any,
+    *,
+    reproject: bool = True,
+    project_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Write a TM / EPSG CRS into the project (``projects.crs``).
+
+    With ``reproject=True`` (default) every point is converted through geographic coordinates
+    (stored lat/lon, or the inverse of the previous CRS) and the new eastings/northings are written.
+    This is a pure projection change: it does **not** apply a datum transformation if the ellipsoids
+    differ (a warning is returned; use ``ctrlnet helmert`` for that). Cached adjustment results are
+    dropped because the grid coordinates or the CRS label changed.
+    """
+    from .tmcrs import describe_crs, tm_forward, tm_inverse, tm_params
+
+    new_p = tm_params(crs)
+    if new_p is None:
+        raise ValueError(f"不支持的 CRS：{crs!r}（需要 EPSG:… 或 TM:ell=…,cm=… 自定义横轴墨卡托）")
+    info = describe_crs(new_p["crs"])
+    conn = connect(path)
+    try:
+        with _write_transaction(conn):
+            pid = _resolve_project_id(conn, project_id)
+            row = conn.execute("SELECT crs, metadata_json FROM projects WHERE id=?", (pid,)).fetchone()
+            old_crs = row["crs"]
+            metadata = dict(_json_load(row["metadata_json"], {}) or {})
+            old_p = tm_params(old_crs)
+            warnings: List[str] = []
+            if old_p and old_p["ellipsoid"] != new_p["ellipsoid"] and reproject:
+                warnings.append(
+                    f"椭球从 {old_p['ellipsoid']} 变成 {new_p['ellipsoid']}：只改了投影，没有做基准转换。"
+                    "如需转换请用 ctrlnet helmert（公共点或内置参数库）。"
+                )
+            points = _fetch_points(conn, pid)
+            n_ok = 0
+            if reproject:
+                missing = []
+                for pt in points:
+                    lat, lon = pt.get("lat"), pt.get("lon")
+                    if lat is None or lon is None:
+                        if old_p is None:
+                            missing.append(pt["name"])
+                            continue
+                        lat, lon = tm_inverse(pt["E"], pt["N"], old_p)
+                    e, n = tm_forward(float(lat), float(lon), new_p)
+                    conn.execute(
+                        "UPDATE points SET e=?, n=?, lat=?, lon=? WHERE project_id=? AND name=?",
+                        (float(e), float(n), float(lat), float(lon), pid, pt["name"]),
+                    )
+                    n_ok += 1
+                if missing:
+                    raise ValueError(
+                        "无法重算平面坐标：这些点没有经纬度，而当前工程 CRS 也不能反算："
+                        + "、".join(missing) + "。可先补经纬度，或用 reproject=false 只改 CRS 标签（坐标不变）。"
+                    )
+            dem = (metadata.get("terrain") or {}).get("dem") or {}
+            dem_crs = dem.get("crs")
+            if dem_crs and tm_params(dem_crs) and tm_params(dem_crs)["crs"] != new_p["crs"]:
+                warnings.append(f"工程 DEM 的 CRS 仍是 {dem_crs}，与新的工程 CRS {new_p['crs']} 不同；底图套合可能偏移。")
+            conn.execute("UPDATE projects SET crs=?, updated_at=? WHERE id=?", (new_p["crs"], _utcnow(), pid))
+            conn.execute("DELETE FROM results WHERE project_id=?", (pid,))
+        return {"crs": new_p["crs"], "previous_crs": old_crs, "reprojected": n_ok if reproject else 0,
+                "reproject": reproject, "info": info, "warnings": warnings, "points": n_ok if reproject else len(points)}
+    finally:
+        conn.close()
+
+
 def update_observations(
     path: Path | str,
     scenario_id: str,

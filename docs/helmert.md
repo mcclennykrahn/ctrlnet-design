@@ -290,3 +290,26 @@ ctrlnet helmert project proj.sqlite --params fit.json --target-crs EPSG:4548 --o
 参数只在公共点覆盖的范围内有效；`ctrlnet crs status <源> <目标>` 会把这段说明直接打印出来。测试里用合成的"真值"参数
 （`tests/test_china_crs.py` 里的 `TRUTH`，**不是**真实的转换参数）验证了这条流水线：16 个含 3 mm 噪声的公共点，
 独立检核点上的坐标与真值相差最大 2.4 mm。
+
+### 网页选择器与地方独立坐标系
+
+网页左侧「工程设置 · 坐标系」可以搜索中国坐标系表和 ctrlnet 已支持的其它 EPSG 横轴墨卡托（UTM / MGA / ED50 / ETRS89 / DHDN / NAD27 / NAD83），
+显示椭球、中央经线、加常数和适用范围；选中后写入工程，默认按经纬度重算平面坐标（同椭球纯投影，不做基准转换）。
+命令与 API：`ctrlnet crs search`、`ctrlnet crs define`、`ctrlnet crs set 工程.sqlite <CRS>`；
+`GET /api/crs/catalog`、`POST /api/crs/define`、`PUT /api/project/crs`。
+
+地方独立坐标系写成 `TM:` 字符串，例如：
+
+```
+TM:ell=CGCS2000,cm=113.5,fe=500000,fn=0,k0=1,h0=80,lat0=30.5,name=某市独立
+```
+
+可以任意指定中央经线、东/北加常数、中央经线尺度 k0，以及投影高程面 h0。
+**投影高程面用椭球放大**（扁率不变）：在参考纬度 lat0 处取平均曲率半径 `R = √(M N)`，把长半轴放到该高程面：
+
+`a' = a (1 + h0 / R)`
+
+正反算在放大后的椭球上进行。扁率不变时，这与把 k0 乘以 `(1 + h0/R)` 在数学上等价（线性量都随 a 成比例）；
+ctrlnet 按放大公式实现，并用两种算法交叉核对。对照 PROJ 9.8.1 的纯投影管道（源为同一椭球上的经纬度，不做基准转换；
+放大时 PROJ 用 `+a=a'`、`+rf=1/f`）6 组 × 5 个点，正反算最大差约 7×10⁻⁹ m。
+`h0 ≠ 0` 时必须给出 lat0；自定义 TM 不做基准转换。

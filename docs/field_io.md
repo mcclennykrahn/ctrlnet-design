@@ -105,8 +105,7 @@ Points CSV (comma, semicolon or tab; `#` comments):
 | `fixed_3d` | 3-D GNSS datum: fixed ECEF |
 
 A point may omit E/N when it has ECEF or lat/lon: with a supported transverse-Mercator CRS
-(WGS84 UTM `EPSG:326zz/327zz`, CGCS2000 3° `EPSG:4534–4554` and zone-prefixed `EPSG:4513–4533`,
-implemented in `ctrlnet.tmcrs` without pyproj) E/N are projected; with `LOCAL`/no CRS and *no* point
+(every CRS `ctrlnet.tmcrs.tm_params` accepts: WGS84 UTM, CGCS2000 / Xian 1980 / Beijing 1954 3° and 6° Gauss–Krüger, MGA / ED50 / ETRS89 / DHDN / NAD27 / NAD83, and a custom `TM:` local system) E/N are projected; with `LOCAL`/no CRS and *no* point
 carrying E/N, a local ENU plane tangent at the points' mean is used. The method is recorded in the
 project metadata (`planar_from_geodetic`). Mixing given E/N with geodetic-only points under `LOCAL`
 is refused (two frames). E/N of levelling / GNSS points are used for the map and exports only.

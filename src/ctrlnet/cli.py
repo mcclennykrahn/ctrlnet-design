@@ -330,18 +330,18 @@ def closures_main(argv=None):
 def crs_main(argv=None):
     parser = argparse.ArgumentParser(
         prog="ctrlnet crs",
-        description="中国常用坐标系（CGCS2000 / Xian 1980 / Beijing 1954 的 6° 与 3° 高斯-克吕格，EPSG Dataset）：列表、参数、投影正反算、"
-                    "基准间转换有没有公开参数")
+        description="坐标系：中国 EPSG 表与已有横轴墨卡托、自定义地方独立坐标系（任意中央经线 / 加常数 / 投影高程面）、"
+                    "投影正反算、基准间转换有没有公开参数、写入工程")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--format", choices=("json", "text"), default="text")
     sub = parser.add_subparsers(dest="action", required=True)
-    ls = sub.add_parser("list", help="列出投影坐标系", parents=[common])
+    ls = sub.add_parser("list", help="列出中国投影坐标系", parents=[common])
     ls.add_argument("--datum", help="cgcs2000 | xian1980 | beijing1954")
     ls.add_argument("--width", type=int, choices=(3, 6), help="分带宽度")
-    info = sub.add_parser("info", help="一个 EPSG 代码的参数、椭球与适用区域", parents=[common])
-    info.add_argument("code")
+    info = sub.add_parser("info", help="一个 EPSG 或 TM: 坐标系的参数、椭球、适用区域或投影高程面", parents=[common])
+    info.add_argument("crs")
     pr = sub.add_parser("project", help="经纬度 ↔ 平面坐标（同一基准内，纯投影，不做基准转换）", parents=[common])
-    pr.add_argument("code")
+    pr.add_argument("crs")
     pr.add_argument("--lat", type=float)
     pr.add_argument("--lon", type=float)
     pr.add_argument("--east", type=float)
@@ -349,46 +349,89 @@ def crs_main(argv=None):
     st = sub.add_parser("status", help="两个基准之间 EPSG 有没有公布转换参数（cgcs2000 / xian1980 / beijing1954 / wgs84）", parents=[common])
     st.add_argument("source")
     st.add_argument("target")
+    se = sub.add_parser("search", help="搜索中国坐标系表与已有 EPSG", parents=[common])
+    se.add_argument("query", nargs="?", default="")
+    se.add_argument("--lon", type=float)
+    se.add_argument("--lat", type=float)
+    se.add_argument("--limit", type=int, default=30)
+    df = sub.add_parser("define", help="生成地方独立坐标系（TM: 字符串；h0 用椭球放大 a'=a(1+h0/R)）", parents=[common])
+    df.add_argument("--ellipsoid", default="CGCS2000")
+    df.add_argument("--cm", type=float, required=True, help="中央经线（度）")
+    df.add_argument("--fe", type=float, default=500000.0, help="东加常数 m")
+    df.add_argument("--fn", type=float, default=0.0, help="北加常数 m")
+    df.add_argument("--k0", type=float, default=1.0, help="中央经线尺度")
+    df.add_argument("--h0", type=float, default=0.0, help="投影高程面（椭球面以上 m）")
+    df.add_argument("--lat0", type=float, help="计算 R 的参考纬度（h0≠0 时必填）")
+    df.add_argument("--width", type=float, default=6.0, help="带宽（度，仅用于越带检查）")
+    df.add_argument("--name", default="", help="名称")
+    df.add_argument("--lat", type=float, help="可选：顺便正算这个点")
+    df.add_argument("--lon", type=float)
+    stt = sub.add_parser("set", help="把 CRS 写入工程（默认同椭球重算平面坐标）", parents=[common])
+    stt.add_argument("project", type=Path)
+    stt.add_argument("crs")
+    stt.add_argument("--no-reproject", action="store_true", help="只改 CRS 标签，不改点的 E/N")
     args = parser.parse_args(argv)
     from . import china_crs
-    from .tmcrs import tm_forward, tm_inverse, tm_params
+    from .tmcrs import define_tm, describe_crs, search_crs, tm_forward, tm_inverse, tm_params
     try:
         if args.action == "list":
             data = china_crs.list_projected(args.datum, args.width)
+        elif args.action == "search":
+            data = search_crs(args.query, lon=args.lon, lat=args.lat, limit=args.limit)
         elif args.action == "info":
-            data = china_crs.projected_crs(args.code) or china_crs.geographic_crs(args.code)
+            data = describe_crs(args.crs) or china_crs.geographic_crs(args.crs)
             if data is None:
-                raise ValueError(f"EPSG:{args.code} 不在中国坐标系表里（见 ctrlnet crs list）")
-        elif args.action == "project":
-            p = tm_params(f"EPSG:{args.code}") if china_crs.projected_crs(args.code) else None
-            if p is None:
-                raise ValueError(f"EPSG:{args.code} 不是中国坐标系表里的投影坐标系")
+                raise ValueError(f"{args.crs} 不是支持的 EPSG 或 TM: 坐标系")
+        elif args.action == "define":
+            p = define_tm(args.ellipsoid, args.cm, fe=args.fe, fn=args.fn, k0=args.k0,
+                          h0=args.h0, lat0=args.lat0, zone_width=args.width, name=args.name)
+            data = {"crs": p["crs"], "info": describe_crs(p["crs"])}
             if args.lat is not None and args.lon is not None:
                 e, n = tm_forward(args.lat, args.lon, p)
-                data = {"epsg": p["crs"], "lat": args.lat, "lon": args.lon, "E": e, "N": n}
+                data["forward"] = {"lat": args.lat, "lon": args.lon, "E": e, "N": n}
+        elif args.action == "set":
+            from .store import set_project_crs
+            data = set_project_crs(args.project, args.crs, reproject=not args.no_reproject)
+        elif args.action == "project":
+            p = tm_params(args.crs)
+            if p is None and not str(args.crs).upper().startswith("TM:"):
+                p = tm_params(f"EPSG:{args.crs}")
+            if p is None:
+                raise ValueError(f"{args.crs} 不是支持的 EPSG 或 TM: 投影坐标系")
+            if args.lat is not None and args.lon is not None:
+                e, n = tm_forward(args.lat, args.lon, p)
+                data = {"crs": p["crs"], "lat": args.lat, "lon": args.lon, "E": e, "N": n}
             elif args.east is not None and args.north is not None:
                 lat, lon = tm_inverse(args.east, args.north, p)
-                data = {"epsg": p["crs"], "E": args.east, "N": args.north, "lat": lat, "lon": lon}
+                data = {"crs": p["crs"], "E": args.east, "N": args.north, "lat": lat, "lon": lon}
             else:
                 raise ValueError("需要 --lat --lon，或 --east --north")
         else:
             data = china_crs.transformation_status(args.source, args.target)
-    except ValueError as exc:
+    except (ValueError, TypeError, KeyError, OSError) as exc:
         print(f"ctrlnet crs: {exc}", file=sys.stderr)
         return 2
-    if args.format == "json":
-        print(json.dumps(data, ensure_ascii=False, indent=2))
-    elif args.action == "list":
+    if args.format == "json" or args.action in ("info", "define", "set", "project"):
+        if args.format == "text" and args.action == "define":
+            print(data["crs"])
+            return 0
+        print(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+    elif args.action in ("list", "search"):
         for r in data:
-            print(f"EPSG:{r['code']}\t{r['name']}\tCM {r['cm']:g}°E\tFE {r['fe']:g}" + ("\t(zone in FE)" if r["zone_in_false_easting"] else ""))
-        print(f"{len(data)} 个（{china_crs.provenance()['source']}）")
+            ident = r.get("epsg") or r.get("id") or f"EPSG:{r.get('code')}"
+            area = r.get("area_of_use") or ""
+            if isinstance(area, dict):
+                area = area.get("name") or ""
+            print(f"{ident}\t{r['name']}\tCM {r['cm']:g}°E\t{r.get('ellipsoid','')}\t{area}")
+        print(f"{len(data)} 个")
     elif args.action == "status":
         print(data["advice"])
         for o in data["operations"]:
             print(f"  {o['epsg']}  {o['name']}  {o['method']}  精度 {o['accuracy_m']} m  {o.get('area_of_use', '')}")
     else:
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        print(json.dumps(data, ensure_ascii=False, indent=2, default=str))
     return 0
+
 
 
 def plan_main(argv=None):
@@ -469,7 +512,7 @@ def geoid_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "plan": "外业观测计划 / 极坐标放样表", "crs": "中国坐标系（CGCS2000 / Xian 1980 / Beijing 1954）参数、投影正反算、转换参数有无", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "plan": "外业观测计划 / 极坐标放样表", "crs": "坐标系（中国 EPSG / 已有横轴墨卡托 / 自定义 TM）参数、投影正反算、写入工程、转换参数有无", "report": "生成设计报告", "package": "导出、检查与导入工程包", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")

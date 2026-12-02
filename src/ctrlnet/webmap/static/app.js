@@ -111,6 +111,7 @@
       (resolution === null ? "" : " @ " + fmt(resolution, 0) + " m"));
     const scale = document.getElementById("status-scale");
     if (scale) scale.textContent = "CRS " + (summary.crs || "—") + " · 单位 m";
+    if (window.ctrlnetRefreshCrs) window.ctrlnetRefreshCrs(summary.crs);
     const attrib = document.querySelector("#statusbar .status-attrib");
     if (attrib) attrib.textContent = dem.available === false ? "无 DEM（仅控制网）" : (dem.source ? "DEM: " + dem.source : attrib.textContent);
     renderScenarioMeta(summary, scenario);
@@ -1750,6 +1751,103 @@
     });
   }
 
+
+  function setupProjectCrs() {
+    const search = document.getElementById("crs-search");
+    const results = document.getElementById("crs-results");
+    const info = document.getElementById("crs-current-info");
+    const status = document.getElementById("crs-status");
+    const apply = document.getElementById("crs-apply");
+    if (!search || !apply) return;
+    const send = async (url, method, body) => {
+      const response = await fetch(url, {method: method, headers: {"Content-Type": "application/json", Accept: "application/json"},
+        body: JSON.stringify(body)});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+      return data;
+    };
+    const post = (url, body) => send(url, "POST", body);
+    const put = (url, body) => send(url, "PUT", body);
+    let selected = null, timer = 0;
+    const fmtInfo = (rec, prefix) => {
+      if (!rec) return prefix || "—";
+      const h0 = rec.h0 ? "，投影面 " + rec.h0 + " m（R=" + (rec.R ? rec.R.toFixed(3) : "—") + " m，a′=" + (rec.a_prime ? rec.a_prime.toFixed(3) : "—") + " m）" : "";
+      const area = rec.area_of_use ? "；适用范围：" + rec.area_of_use : "";
+      return (prefix || "") + rec.name + "（" + rec.id + "）椭球 " + rec.ellipsoid + "，中央经线 " + rec.cm + "°E，FE " + rec.fe + " / FN " + rec.fn + "，k0=" + rec.k0 + h0 + area;
+    };
+    const select = (rec) => {
+      selected = rec;
+      apply.disabled = !rec;
+      status.className = "measured-hint";
+      status.textContent = rec ? "已选：" + fmtInfo(rec, "") + "。点“写入工程”保存。" : "";
+      Array.from(results.querySelectorAll("button")).forEach(b => b.setAttribute("aria-selected", b.dataset.id === rec.id ? "true" : "false"));
+      window.ctrlnetCrs = Object.assign({}, window.ctrlnetCrs || {}, {selected: rec});
+    };
+    const refresh = async (crs) => {
+      const cur = crs || (state.project && state.project.summary && state.project.summary.crs);
+      if (!cur) { info.textContent = "当前工程没有 CRS"; return; }
+      try {
+        const rec = await getJSON("/api/crs/describe?crs=" + encodeURIComponent(cur));
+        info.textContent = "当前：" + fmtInfo(rec, "");
+        window.ctrlnetCrs = Object.assign({}, window.ctrlnetCrs || {}, {current: rec});
+      } catch (err) {
+        info.textContent = "当前：" + cur + "（无法读取参数：" + err.message + "）";
+      }
+    };
+    window.ctrlnetRefreshCrs = refresh;
+    const runSearch = async (q) => {
+      const lon = state.project && state.project.points && state.project.points[0] && state.project.points[0].lon;
+      const lat = state.project && state.project.points && state.project.points[0] && state.project.points[0].lat;
+      let url = "/api/crs/catalog?q=" + encodeURIComponent(q) + "&limit=30";
+      if (lon != null && lat != null) url += "&lon=" + encodeURIComponent(lon) + "&lat=" + encodeURIComponent(lat);
+      const data = await getJSON(url);
+      results.innerHTML = "";
+      (data.crs || []).forEach(rec => {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button"; btn.dataset.id = rec.id;
+        btn.innerHTML = "<strong></strong><span class='crs-meta'></span>";
+        btn.querySelector("strong").textContent = rec.id + "  " + rec.name;
+        btn.querySelector(".crs-meta").textContent = "椭球 " + rec.ellipsoid + " · CM " + rec.cm + "°E · FE " + rec.fe
+          + (rec.area_of_use ? " · " + rec.area_of_use : "");
+        btn.addEventListener("click", () => select(rec));
+        li.append(btn); results.append(li);
+      });
+      window.ctrlnetCrs = Object.assign({}, window.ctrlnetCrs || {}, {lastSearch: data.crs || [], query: q});
+    };
+    search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => runSearch(search.value).catch(err => { status.className = "error"; status.textContent = err.message; }), 200); });
+    document.getElementById("project-crs-block").addEventListener("toggle", ev => {
+      if (ev.target.open && !results.children.length) runSearch(search.value).catch(() => {});
+    });
+    document.getElementById("crs-custom-preview").addEventListener("click", async () => {
+      status.className = "measured-hint"; status.textContent = "正在生成…";
+      try {
+        const body = {ellipsoid: document.getElementById("crs-ell").value, cm: document.getElementById("crs-cm").value,
+          fe: document.getElementById("crs-fe").value, fn: document.getElementById("crs-fn").value,
+          k0: document.getElementById("crs-k0").value, h0: document.getElementById("crs-h0").value,
+          lat0: document.getElementById("crs-lat0").value || null, name: document.getElementById("crs-name").value};
+        const data = await post("/api/crs/define", body);
+        select(data.info);
+        status.textContent = "已生成 " + data.crs + "。" + fmtInfo(data.info, "");
+        window.ctrlnetCrs = Object.assign({}, window.ctrlnetCrs || {}, {defined: data});
+      } catch (err) { status.className = "error"; status.textContent = "生成失败：" + err.message; }
+    });
+    apply.addEventListener("click", async () => {
+      if (!selected) return;
+      apply.disabled = true; status.className = "measured-hint"; status.textContent = "正在写入…";
+      try {
+        const data = await put("/api/project/crs", {crs: selected.id, reproject: document.getElementById("crs-reproject").checked});
+        window.ctrlnetCrs = Object.assign({}, window.ctrlnetCrs || {}, {lastSet: data});
+        if (state.selectedScenario) await switchScenario(state.selectedScenario, {keepView: true});
+        await refresh(data.crs);
+        status.textContent = "已写入 " + data.crs + (data.reproject ? "，已重算 " + data.reprojected + " 个点" : "（未重算坐标）")
+          + (data.warnings && data.warnings.length ? "。⚠ " + data.warnings.join("；") : "");
+      } catch (err) { status.className = "error"; status.textContent = "写入失败：" + err.message; }
+      finally { apply.disabled = !selected; }
+    });
+    refresh();
+  }
+
   function setupHelmert() {
     const run = document.getElementById("helmert-run");
     if (!run) return;
@@ -2052,6 +2150,7 @@
       setupMeasured();
       setupClosures();
       setupPlan();
+      setupProjectCrs();
       setupHelmert();
       updateReportLinks();
       await loadRegistration();

@@ -348,41 +348,37 @@ def create_app(
 
     @app.get("/api/profile/geographic")
     def geographic_profile(start: str, end: str):
-        from rasterio.warp import transform
+        from ..tmcrs import tm_forward, tm_params
         refs = []
         try:
+            p = tm_params(store.project.get("crs") or "EPSG:32650")
+            if p is None:
+                raise ValueError(f"工程 CRS {store.project.get('crs')!r} 不是支持的横轴墨卡托投影，无法把经纬度转到平面")
             for text in (start, end):
                 lon, lat = map(float, text.split(","))
                 if not isfinite(lon) or not isfinite(lat) or not -180 <= lon <= 180 or not -85 < lat < 85:
                     raise ValueError("无效经纬度")
-                x, y = transform("EPSG:4326", store.project.get("crs", "EPSG:32650"), [lon], [lat])
-                refs.append(f"{x[0]},{y[0]}")
+                x, y = tm_forward(lat, lon, p)
+                refs.append(f"{x},{y}")
         except (ValueError, TypeError) as exc:
-            raise HTTPException(400, "剖面坐标须为有效 lon,lat") from exc
+            raise HTTPException(400, "剖面坐标须为有效 lon,lat" if "无效" in str(exc) or "lon,lat" in str(exc) else str(exc)) from exc
         return build_profile(store, *refs)
 
     @app.get("/api/layers/geographic")
     def geographic_layers(scenario: Optional[str] = None, confidence: Optional[str] = None):
-        """UTM 原生图形转 WGS84；复用 Krüger 正反算，不依赖 pyproj。"""
+        """工程平面坐标转经纬度（任意 tm_params 支持的 CRS，含自定义 TM）；复用 Krüger 正反算，不依赖 pyproj。"""
         import copy
-        from ..geodesy import gauss_inverse
+        from ..tmcrs import tm_inverse, tm_params
         crs = str(store.project.get("crs") or "EPSG:32650")
         try:
-            prefix, _, code = crs.partition(":")
-            if prefix.upper() != "EPSG" or not code.isdigit():
-                raise ValueError(f"仅支持 WGS84 UTM EPSG:326xx/327xx（当前工程 CRS：{crs}）")
-            epsg = int(code)
-            south = 32701 <= epsg <= 32760
-            zone = epsg - (32700 if south else 32600)
-            if not 1 <= zone <= 60:
-                raise ValueError("仅支持 WGS84 UTM EPSG:326xx/327xx")
+            p = tm_params(crs)
+            if p is None:
+                raise ValueError(f"工程 CRS {crs} 不是支持的横轴墨卡托投影，无法转到经纬度显示")
             payload = copy.deepcopy(store.layers(_scenario_or_404(scenario), include_contours=True,
                                                  confidence=_confidence_or_422(confidence)))
             def convert(coords):
                 if isinstance(coords[0], (int, float)):
-                    lat, lon = gauss_inverse((coords[1] - (10000000 if south else 0)) / .9996,
-                        (coords[0] - 500000) / .9996, false_easting=0,
-                        central_meridian=zone * 6 - 183, zone_width=6, ellipsoid="WGS84")
+                    lat, lon = tm_inverse(float(coords[0]), float(coords[1]), p)
                     return [lon, lat]
                 return [convert(c) for c in coords]
             for layer in payload["layers"]:
@@ -657,6 +653,57 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return JSONResponse(res, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/crs/catalog", summary="搜索中国坐标系表与已有 EPSG 横轴墨卡托（椭球 / 中央经线 / 适用范围）")
+    def crs_catalog(q: str = Query("", max_length=80), lon: Optional[float] = Query(None, ge=-180.0, le=360.0),
+                    lat: Optional[float] = Query(None, ge=-90.0, le=90.0),
+                    limit: int = Query(30, ge=1, le=200)) -> JSONResponse:
+        from ..tmcrs import search_crs
+        return JSONResponse({"crs": search_crs(q, lon=lon, lat=lat, limit=limit)}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/crs/describe", summary="一个 EPSG 或自定义 TM 坐标系的椭球、中央经线、加常数、投影高程面与适用范围")
+    def crs_describe(crs: str = Query(..., max_length=240, description="EPSG:… 或 TM:ell=…,cm=…")) -> JSONResponse:
+        from ..tmcrs import describe_crs
+        rec = describe_crs(crs)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"不支持的 CRS：{crs}")
+        return JSONResponse(rec, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/crs/define", summary="生成地方独立坐标系（任意中央经线、加常数、投影高程面；椭球放大法）")
+    def crs_define(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..tmcrs import define_tm, describe_crs, tm_forward, tm_inverse
+        try:
+            p = define_tm(payload.get("ellipsoid") or payload.get("ell") or "CGCS2000",
+                          payload.get("cm", payload.get("central_meridian")),
+                          fe=payload.get("fe", payload.get("false_easting", 500000.0)),
+                          fn=payload.get("fn", payload.get("false_northing", 0.0)),
+                          k0=payload.get("k0", payload.get("scale_factor", 1.0)),
+                          h0=payload.get("h0", 0.0), lat0=payload.get("lat0"),
+                          zone_width=payload.get("zone_width", payload.get("width", 6.0)),
+                          name=payload.get("name") or "")
+        except (TypeError, ValueError, KeyError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        out = {"crs": p["crs"], "info": describe_crs(p["crs"]), "params": {k: p[k] for k in p if k != "name" or p[k]}}
+        if payload.get("lat") is not None and payload.get("lon") is not None:
+            e, n = tm_forward(float(payload["lat"]), float(payload["lon"]), p)
+            out["forward"] = {"lat": float(payload["lat"]), "lon": float(payload["lon"]), "E": e, "N": n}
+            la, lo = tm_inverse(e, n, p)
+            out["roundtrip"] = {"lat": la, "lon": lo}
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/project/crs", summary="把选中的 EPSG 或自定义 TM 写入工程；默认同椭球重算平面坐标")
+    def project_set_crs(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+        from ..store import set_project_crs
+        crs = payload.get("crs")
+        if not crs:
+            raise HTTPException(status_code=422, detail="需要 crs（EPSG:… 或 TM:…）")
+        reproject = bool(payload.get("reproject", True))
+        try:
+            result = set_project_crs(store.project_path, crs, reproject=reproject)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        store.reload()
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/plan", summary="外业观测计划 / 极坐标放样表（网格 → 全站仪读数：水平角、平距、斜距、天顶距）")
     def field_plan(
