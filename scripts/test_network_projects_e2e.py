@@ -163,6 +163,9 @@ def check_closures(page, base, kind):
     through AB in the levelling project with the imported AB blunder; 17.8: 6 loops,
     1 route A→B, 2 repeated baselines), hybrid: failing levelling loops all contain the blundered L34."""
     page.evaluate('document.getElementById("closure-check").open = true')
+    hint = page.inner_text('#closure-session-hint')
+    assert 'session' in hint and '没有 session' in hint
+    assert page.locator('#closure-gnss-grade').count() == 1
     page.select_option('#closure-grade', '3')
     page.fill('#closure-gnss-a', '5')
     page.fill('#closure-gnss-b', '1')
@@ -201,6 +204,15 @@ def check_closures(page, base, kind):
         # no session column in this project → the fallback is stated, no synchronous loop is invented
         assert g['n_sync_loops'] == 0 and '没有 session' in g['sessions']['note'], g['sessions']
         assert '没有 session' in page.inner_text('#closure-status')
+        assert '网形：独立边' in page.inner_text('#closure-status')
+        page.select_option('#closure-gnss-grade', 'E')  # Table 3 cap 10; existing loops stay within it
+        page.evaluate('window.ctrlnetClosures = null')
+        page.click('#closure-run')
+        page.wait_for_function('window.ctrlnetClosures !== null', timeout=60000)
+        gE = page.evaluate('window.ctrlnetClosures')['networks'][0]
+        assert gE['table3']['n_max'] == 10 and gE['n_failed'] == g['n_failed']
+        assert all(lp.get('n_ok') is not False for lp in gE['loops'])
+        page.select_option('#closure-gnss-grade', '')
         page.select_option('#closure-gnss-rule', 'gb50026')  # asynchronous limit 2√n σ instead of 3√n σ
         page.evaluate('window.ctrlnetClosures = null')
         page.click('#closure-run')

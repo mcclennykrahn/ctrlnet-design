@@ -461,13 +461,19 @@ def create_app(
         gnss_b: float = Query(5.0, ge=0.0, le=1000.0, description="闭合差检核节的 GNSS 标称比例误差 b（ppm）"),
         gnss_rule: str = Query("gb18314", pattern="^(gb18314|gb50026)$", description="异步环限差：gb18314 = 3√n·σ，gb50026 = 2√n·σ"),
         terrain: str = Query("plain", pattern="^(plain|mountain)$", description="水准地形：mountain = 山区限差（三 / 四等 ±15√L / ±25√L）"),
+        gnss_grade: Optional[str] = Query(None, max_length=8, description="GNSS 级别 B/C/D/E，表 3 边数上限与表 2 平均边长"),
+        edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
+        max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
+        mean_length_km: Optional[float] = Query(None, gt=0, le=1e6, description="自定义平均边长上限 km，覆盖表 2"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
             content, media, filename = store.report_content(sid, format, measured_model, measured_zeta, tolerance,
                                                             confidence, {"grade": closure_grade, "a_mm": gnss_a,
                                                                          "b_ppm": gnss_b, "gnss_rule": gnss_rule,
-                                                                         "terrain": terrain})
+                                                                         "terrain": terrain, "gnss_grade": gnss_grade,
+                                                                         "edition": edition, "max_async_n": max_async_n,
+                                                                         "mean_length_km": mean_length_km})
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -593,6 +599,11 @@ def create_app(
         gnss_b: float = Query(5.0, ge=0.0, le=1000.0, description="GNSS 标称比例误差 b（ppm）"),
         gnss_rule: str = Query("gb18314", pattern="^(gb18314|gb50026)$", description="异步环限差：gb18314 = 3√n·σ，gb50026 = 2√n·σ"),
         terrain: str = Query("plain", pattern="^(plain|mountain)$", description="水准地形：mountain = 山区限差（三 / 四等 ±15√L / ±25√L）"),
+        gnss_grade: Optional[str] = Query(None, max_length=8, description="GNSS 级别 B/C/D/E，表 3 边数上限与表 2 平均边长"),
+        edition: str = Query("2024", pattern="^(2009|2024)$", description="GB/T 18314 版本，默认 2024"),
+        max_async_n: Optional[int] = Query(None, ge=3, le=1000, description="自定义边数上限，覆盖表 3"),
+        mean_length_km: Optional[float] = Query(None, gt=0, le=1e6, description="自定义平均边长上限 km，覆盖表 2"),
+        infer_session: bool = Query(True, description="有观测起止时间且无 session 时，按时间重叠推断时段"),
         format: str = Query("json", pattern="^(json|md)$"),
     ) -> Response:
         from ..closures import ClosureError, closures_from_payload, closures_markdown
@@ -601,7 +612,10 @@ def create_app(
         try:
             result = closures_from_payload(snapshot(store.project_path, sid)["payload"], grade=grade,
                                            a_mm=gnss_a, b_ppm=gnss_b,
-                                           gnss_rule=gnss_rule, terrain=terrain)
+                                           gnss_rule=gnss_rule, terrain=terrain,
+                                           gnss_grade=gnss_grade, edition=edition,
+                                           max_async_n=max_async_n, mean_length_km=mean_length_km,
+                                           infer_session=infer_session)
         except ClosureError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if format == "md":

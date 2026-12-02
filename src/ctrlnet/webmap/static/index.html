@@ -124,16 +124,20 @@
         <button id="design-ellipse-run" class="btn btn-secondary" type="button" title="设计（先验）误差椭圆：σ0 = 1、χ² 置信系数（95% 点位 2.4477），按上面的模型 / ζ / 相对限差；不需要观测值">设计（先验）椭圆</button>
       </div>
       <details class="measured-import" id="closure-check">
-        <summary>闭合差检核（平差前：水准环 / 附合路线，GNSS 独立环 / 重复基线）</summary>
+        <summary>闭合差检核（平差前：水准环 / 附合路线，GNSS 同步环 / 异步环 / 重复基线）</summary>
         <div class="measured-controls">
           <label title="水准环线、附合路线、往返测段闭合差限差 ±k√L mm（L 为路线长 km，需要 length_km）">水准等级 <select id="closure-grade"><option value="2">二等 4√L</option><option value="3" selected>三等 12√L</option><option value="4">四等 20√L</option></select></label>
           <label title="平原：三 / 四等 ±12√L / ±20√L；山区：环线与附合路线 ±15√L / ±25√L（GB/T 12898-2009 表 9，山区 = 高程超过 1000 m 或最大高差超过 400 m；二等无山区限差）">地形 <select id="closure-terrain"><option value="plain" selected>平原</option><option value="mountain">山区</option></select></label>
           <label title="GB/T 18314 异步环 3√n·σ（默认）；工程测量规范 GB 50026-2007 §3.2.11 为 2√n·σ。同步环（基线有 session 列）按附录 F：√3/5·σ、3/5·σ">异步环限差 <select id="closure-gnss-rule"><option value="gb18314" selected>GB/T 18314 3√n</option><option value="gb50026">GB 50026 2√n</option></select></label>
           <label title="GB/T 18314：σ = √(a² + (b·d)²)，d 为实际平均边长；按外业接收机标称精度填写">GNSS a <input id="closure-gnss-a" type="number" min="0" step="0.5" value="10" style="width:4em"> mm</label>
           <label>b <input id="closure-gnss-b" type="number" min="0" step="0.5" value="5" style="width:4em"> ppm</label>
+          <label title="GB/T 18314 表 3：最简异步环（2009 含附合路线）边数应不大于 B/C 6、D 8、E 10。留空只列出边数、不判定超限。A 级不在表 3。自定义上限覆盖表 3。">GNSS 级别 <select id="closure-gnss-grade"><option value="" selected>未指定</option><option value="B">B 级（≤6 边）</option><option value="C">C 级（≤6 边）</option><option value="D">D 级（≤8 边）</option><option value="E">E 级（≤10 边）</option><option value="A">A 级（表 3 无）</option></select></label>
+          <label title="表 3 边数上限 2009 与 2024 相同。表 2 平均边长：2009 为 B 50、C 20、D 5、E 3 km（教学材料转录）；2024 为 B 50、C 15、D 5、E 2 km。2024 另规定最短边不宜小于平均边长的 2/3。">规范 <select id="closure-edition"><option value="2024" selected>GB/T 18314-2024</option><option value="2009">GB/T 18314-2009</option></select></label>
+          <label title="覆盖表 3。2024 条文未写附合路线，自定义上限同时用于异步环和附合路线。留空则用表 3 或（未指定级别时）不判定。">边数上限 <input id="closure-max-n" type="number" min="3" step="1" placeholder="自定义" style="width:4.5em"></label>
           <button id="closure-run" class="btn" type="button">检核闭合差</button>
           <a id="closure-md" class="btn btn-secondary" href="#" hidden>下载 Markdown</a>
         </div>
+        <p class="measured-hint" id="closure-session-hint">GNSS 基线可带 <code>session</code>（观测时段）列：同一时段的环按同步环检核，不同时段组成的环按异步环检核。导入 CSV/JSON 表头用 <code>session</code>（或 <code>sess</code>）；也可带观测起止时间 <code>start</code>、<code>end</code>（ISO 或 YYYY-MM-DD HH:MM[:SS]），没有 session 时软件按时间重叠自动分时段（这是本软件的规则，不是规范给出的算法）。没有 session、也没有成对起止时间时，全部独立环按异步环检核，结果里会写明未做同步环检核。</p>
         <pre class="measured-status" id="closure-status" style="white-space:pre-wrap">按当前方案的水准 / GNSS 三维观测检核。</pre>
         <div id="closure-result"></div>
       </details>
@@ -192,7 +196,7 @@
           </span>
           <button id="measured-import-run" class="btn" type="button">导入</button>
         </div>
-        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…。外业斜距可加 zenith,hi,ht 列（distance_type=slope），勾选“归算至投影面”后按 斜距→椭球面→线尺度比、方向加 t−T 改正（需工程 CRS 为横轴墨卡托：UTM、CGCS2000 / 西安 80 / 北京 54 分带，或自定义 TM）。详见 docs/field_io.md、docs/grid_reduction.md。</p>
+        <p class="measured-hint">CSV 表头：type,id,from,backsight,to,value,unit,sigma,a_mm,b_ppm（角度 dms/deg/gon/rad，距离 m/ft/usft）；水准行 type=leveling,value=高差(m),sigma 或 length_km；GNSS 三维基线 type=gnss3d,dx,dy,dz,sxx…szz（m²）或 sigma_x_mm…，可选 session（观测时段，同步/异步环判定）、start、end（观测起止时间；没有 session 时按时间重叠自动分时段）。外业斜距可加 zenith,hi,ht 列（distance_type=slope），勾选“归算至投影面”后按 斜距→椭球面→线尺度比、方向加 t−T 改正（需工程 CRS 为横轴墨卡托：UTM、CGCS2000 / 西安 80 / 北京 54 分带，或自定义 TM）。详见 docs/field_io.md、docs/grid_reduction.md。</p>
       </details>
       <details class="measured-import" id="helmert-block">
         <summary>坐标基准转换（七参数 / 三参数）</summary>

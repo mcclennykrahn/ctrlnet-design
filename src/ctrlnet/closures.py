@@ -23,6 +23,15 @@ points (附合路线), plus repeated measurements of the same segment / baseline
   without any session labels behaves exactly as before (all independent loops asynchronous).
   Asynchronous limits: 3√n·σ / 3√(3n)·σ (GB/T 18314); option ``rule="gb50026"`` uses 2√n·σ / 2√(3n)·σ
   (GB 50026-2007 §3.2.11, 工程测量规范).
+  When ``gnss_grade`` is B/C/D/E, each asynchronous loop's side count is checked against Table 3
+  (6 / 6 / 8 / 10). Under the 2009 wording this also applies to 附合路线; the 2024 wording names
+  only 异步环, so routes are listed but not failed unless the user sets a custom ``max_async_n``.
+  Network-shape indicators (mean / min / max adjacent length) are always reported; mean is compared
+  with Table 2 when a grade is set, max ≤ 2× the network's own mean (不宜, both editions), and
+  min ≥ 2/3 of that mean only under the 2024 edition. Coefficients that could not be read from an
+  official page image are annotated; the user may override ``max_async_n`` and ``mean_length_km``.
+  If baselines have observation start/end times but no ``session``, overlapping intervals are grouped
+  into sessions (a software rule, not an algorithm given by the standard).
 * Levelling in 山区 (GB/T 12898-2009 表 9): 附合路线 / 环线闭合差 三等 ±15√L, 四等 ±25√L mm (山区 = 高程超过
   1000 m 或路线最大高差超过 400 m); 往返测不符值 stay at the plain 12√K / 20√K. GB/T 12897 (二等) has no 山区
   column. When the segments carry ``n_stations`` the limit can be expressed per station count: with s stations
@@ -37,6 +46,8 @@ the same point pair are compared separately and represented once in the graph.
 from __future__ import annotations
 
 import heapq
+import re
+from datetime import datetime
 from math import sqrt
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -48,6 +59,24 @@ GRADE_NAMES = {"2": "二等", "3": "三等", "4": "四等"}
 LEVELING_MOUNTAIN_K = {"3": 15.0, "4": 25.0}  # 附合路线 / 环线闭合差 山区 k [mm/√km], GB/T 12898-2009 表 9
 GNSS_ASYNC_K = {"gb18314": 3.0, "gb50026": 2.0}  # asynchronous loop W_X,Y,Z ≤ k√n·σ, W_S ≤ k√(3n)·σ
 STATIONS_PER_KM = 16.0  # GB 50026 条文说明 4.2.1 (4): "通常每千米按 16 站计算"
+# GB/T 18314 表 3：最简异步环（2024 条文作“异步环”）边数上限。2009 与 2024 数字相同。
+# 2009 §6.1.3：“各级 GPS 网最简异步观测环或附合路线的边数应不大于表 3”；
+#   表 3 栏名“闭合环或附合路线的边数/条”，B/C/D/E = 6/6/8/10。
+#   长安大学《GPS 原理及应用》第 5 章讲义按 2009 表转录同一组数。
+# 2024 §6.1.3：“B、C、D、E 级 GNSS 网异步环的边数应不大于表 3”；
+#   表 3 栏名“异步环的边数/条”，B/C/D/E = 6/6/8/10。2024 条文未写附合路线。
+# A 级不在表 3（2024：A 级按 GB/T 28588，本模块不录入未核对的上限）。
+GNSS_ASYNC_N_MAX = {"B": 6, "C": 6, "D": 8, "E": 10}
+# 表 2 相邻点间平均距离（km），条文为“应不大于”。
+# 2009 §5.2.2：B 50、C 20、D 5、E 3（教学讲义对 2009 表 2 的转录；未打开国家标准纸质/官方 PDF 原页，
+#   允许自定义。2024 前言称修订了 C、E 级平均距离，与 C 20→15、E 3→2 相符）。
+# 2024 §5.3.2：B 50、C 15、D 5、E 2（公开全文转载）。
+GNSS_MEAN_LENGTH_KM = {
+    "2009": {"B": 50.0, "C": 20.0, "D": 5.0, "E": 3.0},
+    "2024": {"B": 50.0, "C": 15.0, "D": 5.0, "E": 2.0},
+}
+GNSS_MAX_TO_MEAN = 2.0  # 2009 §6.1.4、2024 §6.2.1：相邻点间距离最长不宜超过该网平均点间距的 2 倍
+GNSS_MIN_TO_MEAN_2024 = 2.0 / 3.0  # 仅 2024 §6.2.1：最短不宜小于该网平均点间距的 2/3
 
 
 class ClosureError(ValueError):
@@ -325,6 +354,208 @@ def leveling_closures(points: Sequence[Mapping[str, Any]], observations: Sequenc
                      "mw_applicable": len(pure) > 20})
 
 
+
+def gnss_grade_key(grade: Any) -> Optional[str]:
+    """B / C / D / E / A (also 中文、大小写). Empty / None → None (no Table-3 verdict)."""
+    if grade in (None, ""):
+        return None
+    text = str(grade).strip().upper().replace("级", "").replace("等", "")
+    aliases = {"乙": "B", "丙": "C", "丁": "D", "戊": "E", "甲": "A"}
+    text = aliases.get(text, text)
+    if text in ("B", "C", "D", "E", "A"):
+        return text
+    raise ClosureError(f"GNSS 级别 {grade!r} 无法识别（B / C / D / E / A，或留空）")
+
+
+def parse_obs_time(value: Any) -> Optional[datetime]:
+    """Parse an observation start/end time. Accepts datetime or ISO / 'YYYY-MM-DD HH:MM[:SS]'.
+
+    Unparseable non-empty values raise ClosureError so a typo is not silently dropped.
+    Empty / None → None. Bare numbers are not interpreted (epoch vs GPS week would be a guess).
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, (int, float)):
+        raise ClosureError(f"观测时间 {value!r} 是纯数字，未按时刻解释（避免把历元或周计数当成时钟）")
+    text = str(value).strip()
+    if not text:
+        return None
+    text = text.replace("Z", "+00:00").replace("/", "-")
+    text = re.sub(r"\s+", " ", text)
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    raise ClosureError(f"观测时间无法解析：{value!r}（请用 ISO 或 YYYY-MM-DD HH:MM[:SS]）")
+
+
+def _intervals_overlap(a0: datetime, a1: datetime, b0: datetime, b1: datetime) -> bool:
+    if a1 < a0:
+        a0, a1 = a1, a0
+    if b1 < b0:
+        b0, b1 = b1, b0
+    # drop tz if only one side is aware, so a mixed import still compares clock times
+    def naive(t):
+        return t.replace(tzinfo=None) if t.tzinfo is not None and (a0.tzinfo is None or b0.tzinfo is None or
+                                                                   a1.tzinfo is None or b1.tzinfo is None) else t
+    a0, a1, b0, b1 = naive(a0), naive(a1), naive(b0), naive(b1)
+    try:
+        return a0 <= b1 and b0 <= a1
+    except TypeError:
+        return a0.replace(tzinfo=None) <= b1.replace(tzinfo=None) and b0.replace(tzinfo=None) <= a1.replace(tzinfo=None)
+
+
+def infer_sessions(rows: Sequence[Mapping[str, Any]], *, overwrite: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Group GNSS baselines whose [start, end] intervals overlap into the same session.
+
+    This is a software grouping rule, not an algorithm written in GB/T 18314. The standard defines
+    观测时段 as the continuous interval at a station and 同步观测 as two or more receivers observing
+    at the same time; it does not prescribe how to cluster baseline records. A labelled ``session`` is
+    kept unless ``overwrite`` is true. Baselines without both start and end stay unlabelled.
+    Session ids are T1, T2, … in order of earliest start (or auto-T* if T* already exists).
+    """
+    out = [dict(r) for r in rows]
+    timed = []
+    skipped = 0
+    for i, r in enumerate(out):
+        kind = str(r.get("type") or r.get("kind") or "gnss3d").lower()
+        if kind not in ("gnss3d", "gnss", "gps", ""):
+            continue
+        if r.get("session") and not overwrite:
+            continue
+        start = parse_obs_time(r.get("start") or r.get("start_time") or r.get("t_start") or r.get("obs_start"))
+        end = parse_obs_time(r.get("end") or r.get("end_time") or r.get("t_end") or r.get("obs_end"))
+        if start is None or end is None:
+            if start is not None or end is not None:
+                skipped += 1
+            continue
+        timed.append((i, start, end, start if start <= end else end))
+    parent = list(range(len(timed)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for a in range(len(timed)):
+        for b in range(a + 1, len(timed)):
+            if _intervals_overlap(timed[a][1], timed[a][2], timed[b][1], timed[b][2]):
+                parent[find(a)] = find(b)
+    groups: Dict[int, List[int]] = {}
+    for k in range(len(timed)):
+        groups.setdefault(find(k), []).append(k)
+    existing = {str(r.get("session")) for r in out if r.get("session")}
+    ordered = sorted(groups, key=lambda g: (min(timed[k][3] for k in groups[g]), g))
+    assigned = []
+    for n, g in enumerate(ordered, start=1):
+        sid = f"T{n}"
+        if sid in existing:
+            sid = f"auto-T{n}"
+        assigned.append(sid)
+        for k in groups[g]:
+            out[timed[k][0]]["session"] = sid
+            out[timed[k][0]]["session_source"] = "inferred"
+    meta = {
+        "inferred": bool(assigned),
+        "n_inferred": sum(1 for i, *_ in timed),
+        "n_sessions": len(assigned),
+        "session_ids": assigned,
+        "n_incomplete_times": skipped,
+        "rule": ("将观测起止时间区间有重叠的基线归为同一 session（连通块）。这是本软件的分组规则，"
+                 "不是 GB/T 18314 给出的算法。已有 session 标签的基线未改写。"
+                 if not overwrite else
+                 "将观测起止时间区间有重叠的基线归为同一 session（连通块，含改写已有标签）。"
+                 "这是本软件的分组规则，不是 GB/T 18314 给出的算法。"),
+    }
+    if skipped:
+        meta["note"] = f"{skipped} 条基线只有起或止时刻之一，未参与自动分时段（需要同时有 start 和 end）。"
+    return out, meta
+
+
+def network_shape(obs: Sequence[Mapping[str, Any]], *, grade: Optional[str] = None,
+                  edition: str = "2024", mean_length_km: Optional[float] = None) -> Dict[str, Any]:
+    """Adjacent-side length indicators of a GNSS net (unique undirected baselines)."""
+    edition = str(edition or "2024").strip()
+    if edition not in GNSS_MEAN_LENGTH_KM:
+        raise ClosureError("规范版本须为 2009 或 2024")
+    lengths: Dict[frozenset, List[float]] = {}
+    for o in obs:
+        key = frozenset((o["from"], o["to"]))
+        if len(key) != 2:
+            continue
+        lengths.setdefault(key, []).append(float(o["length"]))
+    sides = sorted(float(sum(v) / len(v)) for v in lengths.values())
+    n_sides = len(sides)
+    mean = (sum(sides) / n_sides) if n_sides else None
+    mn = sides[0] if sides else None
+    mx = sides[-1] if sides else None
+    table = GNSS_MEAN_LENGTH_KM[edition]
+    nominal = table.get(grade) if grade in table else None
+    if mean_length_km is not None:
+        try:
+            nominal = float(mean_length_km)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError("自定义平均边长上限须为数字（km）") from exc
+        if not (0 < nominal <= 1e6):
+            raise ClosureError("自定义平均边长上限应在 (0, 1e6] km")
+    mean_km = None if mean is None else mean / 1000.0
+    mean_ok = None if (mean_km is None or nominal is None) else (mean_km <= nominal + 1e-12)
+    max_ok = None if (mean is None or mx is None or mean <= 0) else (mx <= GNSS_MAX_TO_MEAN * mean + 1e-9)
+    min_ok = None
+    if edition == "2024" and mean is not None and mn is not None and mean > 0:
+        min_ok = mn >= GNSS_MIN_TO_MEAN_2024 * mean - 1e-9
+    notes = []
+    if grade == "A":
+        notes.append("A 级不在 GB/T 18314 表 2 / 表 3（2024 规定 A 级按 GB/T 28588），未套用这两张表的数字。")
+    if grade in table and mean_length_km is None:
+        src = ("2009 表 2 数字转引自公开教学材料对原文的转录，未打开官方 PDF 原页"
+               if edition == "2009" else "2024 表 2 取自公开全文转载")
+        notes.append(f"{src}：{grade} 级相邻点间平均距离应不大于 {table[grade]:g} km。")
+    elif mean_length_km is not None:
+        notes.append(f"平均边长上限为用户自定义 {nominal:g} km。")
+    notes.append("相邻点间距离最长不宜超过该网平均点间距的 2 倍"
+                 + ("（2009 §6.1.4 / 2024 §6.2.1）" if edition == "2009" else "（2024 §6.2.1）")
+                 + ("；最短不宜小于该网平均点间距的 2/3（仅 2024 §6.2.1；2009 没有这条）" if edition == "2024"
+                    else "。2009 没有最短边相对平均边长的条文，不做该项判定"))
+    return {
+        "edition": edition, "grade": grade, "n_unique_sides": n_sides,
+        "mean_km": mean_km,
+        "min_km": None if mn is None else mn / 1000.0,
+        "max_km": None if mx is None else mx / 1000.0,
+        "nominal_mean_km": None if nominal is None else float(nominal),
+        "mean_ok": mean_ok, "max_span_ok": max_ok, "min_span_ok": min_ok,
+        "max_ratio_limit": GNSS_MAX_TO_MEAN,
+        "min_ratio_limit": GNSS_MIN_TO_MEAN_2024 if edition == "2024" else None,
+        "n_warnings": sum(1 for v in (mean_ok, max_ok, min_ok) if v is False),
+        "notes": notes,
+    }
+
+
+def _n_limit_for(kind: str, grade: Optional[str], edition: str, custom: Optional[int]) -> Tuple[Optional[int], Optional[str]]:
+    """Return (n_max, note) for a loop/route. custom overrides the table for both kinds."""
+    if custom is not None:
+        return custom, "用户自定义边数上限"
+    if grade is None or grade == "A":
+        return None, ("A 级不在表 3，未判定边数上限" if grade == "A" else None)
+    n_max = GNSS_ASYNC_N_MAX[grade]
+    if kind == "loop":
+        return n_max, f"GB/T 18314-{edition} 表 3 {grade} 级"
+    if kind == "route":
+        if edition == "2009":
+            return n_max, f"GB/T 18314-2009 §6.1.3 / 表 3 含附合路线，{grade} 级"
+        return None, ("GB/T 18314-2024 §6.1.3 / 表 3 条文只写异步环的边数，未写附合路线；"
+                      "附合路线边数只列出、不按表 3 判定。若要检核，请设自定义边数上限。")
+    return None, None
+
+
 def _session_split(obs: List[Dict[str, Any]]):
     """Per labelled session: all triangles / other simple cycles (同步环 candidates) and the redundant baselines.
 
@@ -384,14 +615,32 @@ def _session_split(obs: List[Dict[str, Any]]):
 
 
 def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping[str, Any]], *,
-                  a_mm: float = 10.0, b_ppm: float = 5.0, rule: str = "gb18314") -> Dict[str, Any]:
-    """Synchronous / independent-loop / route / repeat-baseline misclosures of a GNSS network (GB/T 18314)."""
+                  a_mm: float = 10.0, b_ppm: float = 5.0, rule: str = "gb18314",
+                  gnss_grade: Any = None, edition: str = "2024",
+                  max_async_n: Optional[int] = None, mean_length_km: Optional[float] = None,
+                  infer_session: bool = True) -> Dict[str, Any]:
+    """Synchronous / independent-loop / route / repeat-baseline misclosures of a GNSS network (GB/T 18314).
+
+    ``gnss_grade`` B/C/D/E applies Table 3 side-count caps and Table 2 mean-length limits of ``edition``
+    (2009 or 2024, default 2024). ``max_async_n`` / ``mean_length_km`` override the tables when set.
+    """
     if not (a_mm >= 0 and b_ppm >= 0) or (a_mm == 0 and b_ppm == 0):
         raise ClosureError("接收机标称精度 a、b 不能为负，也不能同时为 0")
     rule = str(rule or "gb18314").strip().lower()
     if rule not in GNSS_ASYNC_K:
         raise ClosureError("异步环限差规则须为 gb18314（3√n·σ）或 gb50026（2√n·σ）")
     k_async = GNSS_ASYNC_K[rule]
+    edition = str(edition or "2024").strip()
+    if edition not in GNSS_MEAN_LENGTH_KM:
+        raise ClosureError("规范版本须为 2009 或 2024")
+    gkey = gnss_grade_key(gnss_grade)
+    if max_async_n is not None:
+        try:
+            max_async_n = int(max_async_n)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError("自定义边数上限须为正整数") from exc
+        if max_async_n < 3:
+            raise ClosureError("自定义边数上限至少为 3")
     names = [str(p.get("name") or p.get("id") or "") for p in points]
     known = {}
     for n, p in zip(names, points):
@@ -411,14 +660,21 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
             raise ClosureError(f"基线 {r.get('id') or i + 1}: 端点或分量无效")
         vec = np.array(d, dtype=float)
         sess = str(r.get("session") or r.get("sess") or "").strip()
-        obs.append({"id": str(r.get("id") or r.get("label") or f"BL{i + 1}"), "from": frm, "to": to,
-                    "value": vec, "length": float(np.linalg.norm(vec)), "weight": float(np.linalg.norm(vec)),
-                    "session": sess or None})
+        start = r.get("start") or r.get("start_time") or r.get("t_start") or r.get("obs_start")
+        end = r.get("end") or r.get("end_time") or r.get("t_end") or r.get("obs_end")
+        row = {"id": str(r.get("id") or r.get("label") or f"BL{i + 1}"), "from": frm, "to": to,
+               "value": vec, "length": float(np.linalg.norm(vec)), "weight": float(np.linalg.norm(vec)),
+               "session": sess or None, "start": start, "end": end}
+        obs.append(row)
     if not obs:
         raise ClosureError("没有基线")
+    infer_meta = None
+    if infer_session:
+        obs, infer_meta = infer_sessions(obs)
     mean_km = float(np.mean([o["length"] for o in obs])) / 1000.0
     sigma = sqrt(a_mm ** 2 + (b_ppm * mean_km) ** 2)
     labelled = [o for o in obs if o["session"]]
+    shape = network_shape(obs, grade=gkey, edition=edition, mean_length_km=mean_length_km)
     sync_loops, redundant = _session_split(obs) if labelled else ([], set())
     loops, repeats = _closures(names, known, [o for o in obs if o["id"] not in redundant])
     out_loops = []
@@ -429,10 +685,14 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
         lim_c = sqrt(n) / 5 * sigma if sync else k_async * sqrt(n) * sigma
         lim_s = sqrt(3 * n) / 5 * sigma if sync else k_async * sqrt(3 * n) * sigma
         ws = float(np.linalg.norm(w))
-        ok = bool(np.all(np.abs(w) <= lim_c + 1e-9) and ws <= lim_s + 1e-9)
+        w_ok = bool(np.all(np.abs(w) <= lim_c + 1e-9) and ws <= lim_s + 1e-9)
+        n_lim, n_src = _n_limit_for(lp["kind"], gkey, edition, max_async_n)
+        n_ok = None if n_lim is None else (n <= n_lim)
+        ok = w_ok and (n_ok is not False)
         out_loops.append({"kind": lp["kind"], "route": _route_text(lp), "known": lp["known"],
                           "session": lp.get("session"),
                           "observations": [i if s > 0 else f"−{i}" for i, s in lp["obs"]], "n": n,
+                          "n_limit": n_lim, "n_ok": n_ok, "n_limit_source": n_src, "w_ok": w_ok,
                           "length_km": sum(lp["lengths"]) / 1000.0,
                           "wx_mm": float(w[0]), "wy_mm": float(w[1]), "wz_mm": float(w[2]), "ws_mm": ws,
                           "limit_component_mm": lim_c, "limit_mm": lim_s, "ok": ok,
@@ -452,14 +712,31 @@ def gnss_closures(points: Sequence[Mapping[str, Any]], baselines: Sequence[Mappi
                  + "；重复基线 d_s ≤ 2√2·σ")
     n_sess = len({o["session"] for o in labelled})
     sessions = {"n_sessions": n_sess, "n_labelled": len(labelled), "n_unlabelled": len(obs) - len(labelled),
-                "redundant": sorted(redundant), "note": None}
+                "redundant": sorted(redundant), "note": None, "inferred": infer_meta}
     if not labelled:
         sessions["note"] = ("基线没有 session（观测时段）字段，无法区分同步环与异步环：全部独立环按异步环限差检核，"
-                            "没有做同步环检核。给基线加 session 列后可自动判定。")
+                            "没有做同步环检核。给基线加 session 列，或在有观测起止时间时由软件按时间重叠自动推断。")
     elif not sync_loops:
         sessions["note"] = "已标注 session，但没有任何时段含 3 台以上接收机同步形成的闭合环，无同步环可检核。"
+    if infer_meta and infer_meta.get("inferred"):
+        extra = (f"已按观测起止时间重叠推断 {infer_meta['n_sessions']} 个时段（{infer_meta['n_inferred']} 条基线）："
+                 + "、".join(infer_meta["session_ids"]) + "。" + infer_meta["rule"])
+        sessions["note"] = (sessions["note"] + " " + extra) if sessions.get("note") and not sync_loops else extra
+        if infer_meta.get("note"):
+            sessions["note"] += " " + infer_meta["note"]
+    elif infer_meta and infer_meta.get("note"):
+        sessions["note"] = ((sessions["note"] + " ") if sessions.get("note") else "") + infer_meta["note"]
+    table3 = None
+    if max_async_n is not None:
+        table3 = {"n_max": max_async_n, "source": "用户自定义", "applies_to": "异步环和附合路线"}
+    elif gkey in GNSS_ASYNC_N_MAX:
+        table3 = {"n_max": GNSS_ASYNC_N_MAX[gkey], "source": f"GB/T 18314-{edition} 表 3 {gkey} 级",
+                  "applies_to": "异步环和附合路线" if edition == "2009" else "异步环（2024 条文未写附合路线）"}
+    elif gkey == "A":
+        table3 = {"n_max": None, "source": "A 级不在表 3", "applies_to": None}
     return _summary({"network": "gnss3d", "a_mm": a_mm, "b_ppm": b_ppm, "mean_baseline_km": mean_km,
                      "sigma_mm": sigma, "rule": rule_text, "async_rule": rule, "sessions": sessions,
+                     "gnss_grade": gkey, "edition": edition, "table3": table3, "shape": shape,
                      "loops": out_loops, "repeats": out_rep})
 
 
@@ -489,12 +766,42 @@ def normalize_closure_options(options: Optional[Mapping[str, Any]] = None) -> Di
         raise ClosureError("异步环限差规则须为 gb18314 或 gb50026")
     if terrain not in ("plain", "mountain"):
         raise ClosureError("terrain 须为 plain 或 mountain")
-    return {"grade": gkey or f"{k:g}", "a_mm": a, "b_ppm": b, "gnss_rule": rule, "terrain": terrain}
+    edition = str(o.get("edition") or "2024").strip()
+    if edition not in GNSS_MEAN_LENGTH_KM:
+        raise ClosureError("规范版本须为 2009 或 2024")
+    gnss_grade = gnss_grade_key(o.get("gnss_grade"))
+    max_async_n = o.get("max_async_n")
+    if max_async_n not in (None, ""):
+        try:
+            max_async_n = int(max_async_n)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError("自定义边数上限须为正整数") from exc
+        if max_async_n < 3:
+            raise ClosureError("自定义边数上限至少为 3")
+    else:
+        max_async_n = None
+    mean_lim = o.get("mean_length_km")
+    if mean_lim not in (None, ""):
+        try:
+            mean_lim = float(mean_lim)
+        except (TypeError, ValueError) as exc:
+            raise ClosureError("自定义平均边长上限须为数字（km）") from exc
+        if not (0 < mean_lim <= 1e6):
+            raise ClosureError("自定义平均边长上限应在 (0, 1e6] km")
+    else:
+        mean_lim = None
+    infer = o.get("infer_session")
+    infer_session = True if infer in (None, "", True, "true", "1", 1, "yes") else False
+    return {"grade": gkey or f"{k:g}", "a_mm": a, "b_ppm": b, "gnss_rule": rule, "terrain": terrain,
+            "gnss_grade": gnss_grade, "edition": edition, "max_async_n": max_async_n,
+            "mean_length_km": mean_lim, "infer_session": infer_session}
 
 
 def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm: float = 10.0,
                           b_ppm: float = 5.0, gnss_rule: str = "gb18314", terrain: str = "plain",
-                          stations_per_km: float = STATIONS_PER_KM) -> Dict[str, Any]:
+                          stations_per_km: float = STATIONS_PER_KM, gnss_grade: Any = None,
+                          edition: str = "2024", max_async_n: Optional[int] = None,
+                          mean_length_km: Optional[float] = None, infer_session: bool = True) -> Dict[str, Any]:
     """Closure checks of a project snapshot payload (levelling rows + heights, GNSS 3-D rows + ecef)."""
     from .store import _observation_kind
     rows = [r for r in payload.get("observations") or [] if r.get("enabled", True)]
@@ -507,7 +814,10 @@ def closures_from_payload(payload: Mapping[str, Any], *, grade: Any = "3", a_mm:
     gn = [r for r in rows if _observation_kind(r) == "gnss3d"]
     if gn:
         pts = [dict(p, name=p["id"]) for p in payload.get("ecef") or []]
-        out["networks"].append(gnss_closures(pts, gn, a_mm=a_mm, b_ppm=b_ppm, rule=gnss_rule))
+        out["networks"].append(gnss_closures(pts, gn, a_mm=a_mm, b_ppm=b_ppm, rule=gnss_rule,
+                                             gnss_grade=gnss_grade, edition=edition,
+                                             max_async_n=max_async_n, mean_length_km=mean_length_km,
+                                             infer_session=infer_session))
     out["n_failed"] = sum(n["n_failed"] for n in out["networks"])
     return out
 
@@ -559,13 +869,33 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
                           + (f"，{sess['n_unlabelled']} 条无 session 各自按独立观测处理" if sess["n_unlabelled"] else "")
                           + "）；同一时段只有 m−1 条基线独立，其余冗余基线不进异步环"
                           + (f"（{', '.join(sess['redundant'])}）" if sess["redundant"] else "") + "。", ""]
+            sh = net.get("shape") or {}
+            if sh:
+                parts = [f"网形：独立边 {sh.get('n_unique_sides', 0)} 条"]
+                if sh.get("mean_km") is not None:
+                    parts.append(f"平均边长 {sh['mean_km']:.3f} km（最短 {sh['min_km']:.3f}，最长 {sh['max_km']:.3f}）")
+                if sh.get("nominal_mean_km") is not None:
+                    parts.append(f"表 2 / 自定义上限 {sh['nominal_mean_km']:g} km，平均边长{_ok(sh.get('mean_ok'))}")
+                if sh.get("max_span_ok") is not None:
+                    parts.append(f"最长相对平均边长{_ok(sh['max_span_ok'])}（不宜超过 2 倍）")
+                if sh.get("min_span_ok") is not None:
+                    parts.append(f"最短相对平均边长{_ok(sh['min_span_ok'])}（不宜短于 2/3，2024）")
+                lines += ["；".join(parts) + "。", ""]
+                for note in sh.get("notes") or []:
+                    lines += [note, ""]
+            t3 = net.get("table3")
+            if t3 and t3.get("n_max"):
+                lines += [f"边数上限：{t3['n_max']} 条（{t3['source']}，适用于{t3['applies_to']}）。", ""]
+            elif t3 and t3.get("source"):
+                lines += [t3["source"] + "。", ""]
             lines += ["| 类型 | 路线 | 边数 n | W_X | W_Y | W_Z | W_S (mm) | 限差 分量 / W_S (mm) | 结论 |",
                       "|---|---|---|---|---|---|---|---|---|"]
             kind_name = {"loop": "异步环", "sync_loop": "同步环", "route": "附合"}
             for lp in net["loops"]:
+                ncell = str(lp['n']) + (f" / {lp['n_limit']}" if lp.get("n_limit") is not None else "")
                 lines.append(f"| {kind_name[lp['kind']] if sess.get('n_sessions') else ('环' if lp['kind'] == 'loop' else '附合')}"
-                             f"{'（' + lp['session'] + '）' if lp.get('session') else ''} | {lp['route']} | {lp['n']} | {lp['wx_mm']:+.1f} | {lp['wy_mm']:+.1f} | "
-                             f"{lp['wz_mm']:+.1f} | {lp['ws_mm']:.1f} | {lp['limit_component_mm']:.1f} / {lp['limit_mm']:.1f} | {_ok(lp['ok'])} |")
+                             f"{'（' + lp['session'] + '）' if lp.get('session') else ''} | {lp['route']} | {ncell} | {lp['wx_mm']:+.1f} | {lp['wy_mm']:+.1f} | "
+                             f"{lp['wz_mm']:+.1f} | {lp['ws_mm']:.1f} | {lp['limit_component_mm']:.1f} / {lp['limit_mm']:.1f} | {_closure_verdict(lp)} |")
             for rp in net["repeats"]:
                 lines.append(f"| 重复 | {rp['from']} – {rp['to']}（{' / '.join(rp['ids'])}） | 1 | | | | d_s {rp['ds_mm']:.1f} | "
                              f"{rp['limit_mm']:.1f} | {_ok(rp['ok'])} |")
@@ -575,3 +905,16 @@ def closures_markdown(res: Mapping[str, Any], heading: str = "##") -> str:
 
 def _ok(v: Optional[bool]) -> str:
     return "—" if v is None else ("合格" if v else "**超限**")
+
+
+def _closure_verdict(lp: Mapping[str, Any]) -> str:
+    bits = []
+    if lp.get("n_ok") is False:
+        bits.append(f"边数 {lp['n']}＞{lp['n_limit']}")
+    if lp.get("w_ok") is False or (lp.get("w_ok") is None and lp.get("ok") is False and lp.get("n_ok") is not False):
+        bits.append("闭合差")
+    if bits:
+        return "**超限**（" + "，".join(bits) + "）"
+    if lp.get("n_limit") is not None and lp.get("n_ok") is None:
+        return _ok(lp.get("ok")) + "（边数未按表 3 判定）"
+    return _ok(lp.get("ok"))

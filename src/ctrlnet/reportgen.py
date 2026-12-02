@@ -835,7 +835,11 @@ def _collect(
     closures, closure_note = None, None
     try:
         closures = closures_from_payload(snap["payload"], grade=copts["grade"], a_mm=copts["a_mm"], b_ppm=copts["b_ppm"],
-                                        gnss_rule=copts["gnss_rule"], terrain=copts["terrain"])
+                                        gnss_rule=copts["gnss_rule"], terrain=copts["terrain"],
+                                        gnss_grade=copts.get("gnss_grade"), edition=copts.get("edition") or "2024",
+                                        max_async_n=copts.get("max_async_n"),
+                                        mean_length_km=copts.get("mean_length_km"),
+                                        infer_session=copts.get("infer_session", True))
     except (ClosureError, KeyError, TypeError, ValueError) as exc:  # never sink the whole report
         closure_note = f"闭合差无法检核：{exc}"
     design_figure, design_scale = None, 1.0
@@ -1320,6 +1324,14 @@ def _closure_args(data: Mapping[str, Any]) -> str:
             out += f" --gnss-rule {o['gnss_rule']}"
         if "leveling" in nets and o.get("terrain", "plain") != "plain":
             out += f" --terrain {o['terrain']}"
+        if "gnss3d" in nets and o.get("gnss_grade"):
+            out += f" --gnss-grade {o['gnss_grade']}"
+        if "gnss3d" in nets and o.get("edition") and o.get("edition") != "2024":
+            out += f" --edition {o['edition']}"
+        if "gnss3d" in nets and o.get("max_async_n"):
+            out += f" --max-async-n {o['max_async_n']}"
+        if "gnss3d" in nets and o.get("mean_length_km"):
+            out += f" --mean-length-km {o['mean_length_km']:g}"
     return out
 
 
@@ -1874,11 +1886,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="异步环限差：gb18314 = 3√n·σ（默认），gb50026 = 2√n·σ（工程测量规范）")
     parser.add_argument("--terrain", choices=("plain", "mountain"), default="plain",
                         help="水准地形：mountain 时三 / 四等环线与附合路线用山区限差 ±15√L / ±25√L（GB/T 12898 表 9）")
+    parser.add_argument("--gnss-grade", default="", help="GNSS 级别 B/C/D/E（表 3 / 表 2），留空不按级别判定边数")
+    parser.add_argument("--edition", choices=("2009", "2024"), default="2024", help="GB/T 18314 版本，默认 2024")
+    parser.add_argument("--max-async-n", type=int, default=None, help="自定义边数上限")
+    parser.add_argument("--mean-length-km", type=float, default=None, help="自定义平均边长上限 km")
     args = parser.parse_args(argv)
     from .closures import ClosureError, normalize_closure_options
     try:
         closure_options = normalize_closure_options({"grade": args.closure_grade, "a_mm": args.gnss_a, "b_ppm": args.gnss_b,
-                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain})
+                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain,
+                                                     "gnss_grade": args.gnss_grade or None, "edition": args.edition,
+                                                     "max_async_n": args.max_async_n,
+                                                     "mean_length_km": args.mean_length_km})
     except ClosureError as exc:
         parser.error(str(exc))
     if args.measured_tolerance:

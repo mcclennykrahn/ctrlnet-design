@@ -919,6 +919,11 @@
     const ga = document.getElementById("closure-gnss-a"), gb = document.getElementById("closure-gnss-b");
     if (ga && gb && (Number(ga.value) !== 10 || Number(gb.value) !== 5) && ga.value !== "" && gb.value !== "")
       query += "&gnss_a=" + encodeURIComponent(ga.value) + "&gnss_b=" + encodeURIComponent(gb.value);
+    const ggrade = document.getElementById("closure-gnss-grade"), edition = document.getElementById("closure-edition");
+    if (ggrade && ggrade.value) query += "&gnss_grade=" + encodeURIComponent(ggrade.value);
+    if (edition && edition.value && edition.value !== "2024") query += "&edition=" + encodeURIComponent(edition.value);
+    const maxn = document.getElementById("closure-max-n");
+    if (maxn && maxn.value.trim()) query += "&max_async_n=" + encodeURIComponent(maxn.value.trim());
     document.getElementById("report-html").href = "/api/report" + query + "&format=html";
     document.getElementById("report-md").href = "/api/report" + query + "&format=md";
     document.getElementById("report-docx").href = "/api/report" + query + "&format=docx";
@@ -1743,6 +1748,7 @@
         box.hidden = true;
         status.textContent = "已导入 " + data.imported + " 条（" + data.format + "，" + (data.mode === "replace" ? "替换" : "合并") +
           "）：更新 " + data.updated + "，新增 " + data.added + "；方案现有 " + data.observations + " 条观测（版本 " + data.version + "）。点击“运行实测平差”（地图图层请刷新页面）。" +
+          (data.sessions && data.sessions.note ? " " + data.sessions.note : "") +
           reductionText(data.reduction) + (data.warnings && data.warnings.length ? " ⚠ " + data.warnings.join("；") : "");
         window.ctrlnetMeasuredImport = data;
       } catch (err) {
@@ -2000,16 +2006,25 @@
   function setupClosures() {
     const run = document.getElementById("closure-run"), status = document.getElementById("closure-status");
     const out = document.getElementById("closure-result"), md = document.getElementById("closure-md");
-    const query = (fmt) => "/api/closures?scenario=" + encodeURIComponent(state.selectedScenario) +
-      "&grade=" + encodeURIComponent(document.getElementById("closure-grade").value) +
-      "&terrain=" + encodeURIComponent(document.getElementById("closure-terrain").value) +
-      "&gnss_rule=" + encodeURIComponent(document.getElementById("closure-gnss-rule").value) +
-      "&gnss_a=" + encodeURIComponent(document.getElementById("closure-gnss-a").value || "10") +
-      "&gnss_b=" + encodeURIComponent(document.getElementById("closure-gnss-b").value || "5") + (fmt ? "&format=" + fmt : "");
+    const query = (fmt) => {
+      let q = "/api/closures?scenario=" + encodeURIComponent(state.selectedScenario) +
+        "&grade=" + encodeURIComponent(document.getElementById("closure-grade").value) +
+        "&terrain=" + encodeURIComponent(document.getElementById("closure-terrain").value) +
+        "&gnss_rule=" + encodeURIComponent(document.getElementById("closure-gnss-rule").value) +
+        "&gnss_a=" + encodeURIComponent(document.getElementById("closure-gnss-a").value || "10") +
+        "&gnss_b=" + encodeURIComponent(document.getElementById("closure-gnss-b").value || "5") +
+        "&edition=" + encodeURIComponent(document.getElementById("closure-edition").value || "2024");
+      const ggrade = document.getElementById("closure-gnss-grade").value;
+      if (ggrade) q += "&gnss_grade=" + encodeURIComponent(ggrade);
+      const maxn = (document.getElementById("closure-max-n").value || "").trim();
+      if (maxn) q += "&max_async_n=" + encodeURIComponent(maxn);
+      return q + (fmt ? "&format=" + fmt : "");
+    };
     const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
     const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
     const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
-    ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-gnss-rule"].forEach(id => {
+    ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-gnss-rule",
+     "closure-gnss-grade", "closure-edition", "closure-max-n"].forEach(id => {
       const el = document.getElementById(id);
       el.addEventListener("change", updateReportLinks); el.addEventListener("input", updateReportLinks);
     });
@@ -2028,6 +2043,21 @@
             "：" + (net.n_sync_loops ? "同步环 " + net.n_sync_loops + "、" : "") + "独立环 " + net.n_loops + "、附合路线 " + net.n_routes + "、" + (lev ? "往返/重复测段 " : "重复基线 ") + net.n_repeats +
             "；" + (net.n_failed ? net.n_failed + " 项超限" : "已检核项全部合格") + (net.n_unchecked ? "；" + net.n_unchecked + " 项缺 length_km 未判定" : ""));
           if (!lev && net.sessions && net.sessions.note) lines.push(net.sessions.note);
+          else if (!lev && net.sessions && net.sessions.n_sessions) {
+            lines.push("观测时段 " + net.sessions.n_sessions + " 个（" + net.sessions.n_labelled + " 条基线有 session"
+              + (net.sessions.n_unlabelled ? "，" + net.sessions.n_unlabelled + " 条无 session 各自按独立观测处理" : "") + "）。");
+          }
+          if (!lev && net.shape) {
+            const sh = net.shape;
+            let s = "网形：独立边 " + (sh.n_unique_sides || 0) + " 条";
+            if (sh.mean_km != null) s += "，平均边长 " + fmt(sh.mean_km, 3) + " km（最短 " + fmt(sh.min_km, 3) + "，最长 " + fmt(sh.max_km, 3) + "）";
+            if (sh.nominal_mean_km != null) s += "，表 2 / 自定义上限 " + sh.nominal_mean_km + " km（平均边长 " + (sh.mean_ok ? "合格" : "超限") + "）";
+            if (sh.max_span_ok === false) s += "；最长边不宜超过平均边长的 2 倍（提醒）";
+            if (sh.min_span_ok === false) s += "；最短边不宜短于平均边长的 2/3（2024，提醒）";
+            lines.push(s + "。");
+            (sh.notes || []).forEach(n => lines.push(n));
+          }
+          if (!lev && net.table3 && net.table3.n_max) lines.push("边数上限：" + net.table3.n_max + " 条（" + net.table3.source + "，适用于" + net.table3.applies_to + "）。");
           if (lev && net.terrain_note) lines.push(net.terrain_note);
           if (lev && net.mw_mm !== null) lines.push("每千米全中误差 M_W = " + fmt(net.mw_mm, 2) + " mm（" + net.mw_loops + " 个环" + (net.mw_applicable ? "" : "，环数 ≤ 20 仅供参考") + "）");
           const wrap = document.createElement("div"); wrap.className = "measured-table-wrap";
@@ -2040,11 +2070,18 @@
           net.loops.forEach(lp => {
             const tr = document.createElement("tr"); const [v, cls] = verdict(lp.ok);
             cell(tr, lp.kind === "sync_loop" ? "同步环" + (lp.session ? "（" + lp.session + "）" : "")
-              : lp.kind === "loop" ? (!lev && net.sessions && net.sessions.n_sessions ? "异步环" : "环") : "附合"); cell(tr, lp.route); cell(tr, String(lp.n));
+              : lp.kind === "loop" ? (!lev && net.sessions && net.sessions.n_sessions ? "异步环" : "环") : "附合"); cell(tr, lp.route);
+            cell(tr, String(lp.n) + (lp.n_limit != null ? " / " + lp.n_limit : ""));
             if (lev) { cell(tr, num(lp.length_km, 3)); cell(tr, num(lp.w_mm, 1)); cell(tr, num(lp.limit_mm, 1)); }
             else { cell(tr, num(lp.wx_mm, 1)); cell(tr, num(lp.wy_mm, 1)); cell(tr, num(lp.wz_mm, 1)); cell(tr, num(lp.ws_mm, 1));
                    cell(tr, num(lp.limit_component_mm, 1) + " / " + num(lp.limit_mm, 1)); }
-            cell(tr, v, cls); body.append(tr);
+            if (!lev && !lp.ok && (lp.n_ok === false || lp.w_ok === false)) {
+              const bits = [];
+              if (lp.n_ok === false) bits.push("边数 " + lp.n + "＞" + lp.n_limit);
+              if (lp.w_ok === false) bits.push("闭合差");
+              cell(tr, "超限（" + bits.join("，") + "）", cls);
+            } else cell(tr, v, cls);
+            body.append(tr);
           });
           net.repeats.forEach(rp => {
             const tr = document.createElement("tr"); const [v, cls] = verdict(rp.ok);

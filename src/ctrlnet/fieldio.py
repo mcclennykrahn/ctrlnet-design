@@ -129,6 +129,10 @@ _ALIASES = {
     "value": "value", "obs": "value", "observation": "value", "unit": "unit", "units": "unit",
     "sigma": "sigma", "sigma_arcsec": "sigma", "a_mm": "a_mm", "sigma_mm": "a_mm", "b_ppm": "b_ppm",
     "id": "id", "name": "id", "type": "type", "session": "session", "sess": "session",
+    "start": "start", "start_time": "start", "t_start": "start", "obs_start": "start",
+    "begin": "start", "time_start": "start",
+    "end": "end", "end_time": "end", "t_end": "end", "obs_end": "end",
+    "finish": "end", "time_end": "end", "stop": "end",
     "dx": "dX", "dy": "dY", "dz": "dZ", "length_km": "length_km", "sigma_per_km_mm": "sigma_per_km_mm",
     "n_stations": "n_stations", "sigma_per_station_mm": "sigma_per_station_mm",
     "sxx": "sxx", "sxy": "sxy", "sxz": "sxz", "syy": "syy", "syz": "syz", "szz": "szz",
@@ -229,6 +233,10 @@ def _vertical_or_3d(kind: str, row: Mapping[str, Any], require_value: bool) -> D
         raise ValueError("缺少基线分量 dx/dy/dz")
     if str(row.get("session") or "").strip():
         obs["session"] = str(row["session"]).strip()
+    if str(row.get("start") or "").strip():
+        obs["start"] = str(row["start"]).strip()
+    if str(row.get("end") or "").strip():
+        obs["end"] = str(row["end"]).strip()
     if all(row.get(k) not in (None, "") for k in _COV_KEYS):
         obs["cov"] = [float(row[k]) for k in _COV_KEYS]
     elif all(row.get(k) not in (None, "") for k in ("sigma_x_mm", "sigma_y_mm", "sigma_z_mm")):
@@ -456,12 +464,26 @@ def parse_gsi(text: str, *, a_mm: Optional[float] = None, b_ppm: Optional[float]
 def parse_observations(text: str, fmt: str, *, require_value: bool = True, **options: Any) -> List[Dict[str, Any]]:
     fmt = str(fmt).lower()
     if fmt == "csv":
-        return parse_csv(text, require_value=require_value)
-    if fmt == "json":
-        return parse_json(text)
-    if fmt == "gsi":
-        return parse_gsi(text, **options)
-    raise FieldImportError(f"未知导入格式 {fmt!r}（{', '.join(FORMATS_IN)}）")
+        rows = parse_csv(text, require_value=require_value)
+    elif fmt == "json":
+        rows = parse_json(text)
+    elif fmt == "gsi":
+        rows = parse_gsi(text, **options)
+    else:
+        raise FieldImportError(f"未知导入格式 {fmt!r}（{', '.join(FORMATS_IN)}）")
+    return _with_inferred_sessions(rows)
+
+
+def _with_inferred_sessions(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """If GNSS baselines have start/end and no session, group overlapping intervals (software rule)."""
+    if not any((r.get("start") and r.get("end") and not r.get("session")) for r in rows):
+        return rows
+    from .closures import ClosureError, infer_sessions
+    try:
+        out, _meta = infer_sessions(rows)
+    except ClosureError as exc:
+        raise FieldImportError(str(exc)) from exc
+    return out
 
 
 def guess_format(filename: str) -> str:
@@ -526,7 +548,7 @@ def merge_observations(existing: Sequence[Mapping[str, Any]], imported: Sequence
         target = result[idx]
         for key in _VALUE_KEYS:
             target.pop(key, None)
-        for key in _VALUE_KEYS + _PRIOR_KEYS + _RAW_KEYS:
+        for key in _VALUE_KEYS + _PRIOR_KEYS + _RAW_KEYS + ("session", "start", "end", "session_source"):
             if key in obs:
                 target[key] = obs[key]
         # the reduction record always describes the value now stored (drop a stale one)
@@ -571,6 +593,15 @@ def import_observations(path: Path | str, scenario_id: Optional[str], text: str,
     updated = update_observations(path, sid, merged, expected_version=scenario.get("version"))
     summary.update({"scenario": sid, "format": fmt, "imported": len(imported),
                     "observations": len(updated.get("observations") or []), "version": updated.get("version")})
+    n_sess = sum(1 for o in imported if o.get("session"))
+    n_inf = sum(1 for o in imported if o.get("session_source") == "inferred")
+    n_times = sum(1 for o in imported if o.get("start") or o.get("end"))
+    if n_sess or n_times:
+        summary["sessions"] = {"n_labelled": n_sess, "n_inferred": n_inf, "n_with_times": n_times,
+                               "note": (f"{n_sess} 条基线有 session（观测时段）"
+                                        + (f"，其中 {n_inf} 条由起止时间重叠自动推断" if n_inf else "")
+                                        + ("；同步环 / 异步环按此时段判定。" if n_sess else
+                                           "；没有 session，闭合差将全部按异步环检核。"))}
     if reduction is not None:
         summary["reduction"] = reduction
     elif _has_raw(imported):

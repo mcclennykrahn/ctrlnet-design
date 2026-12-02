@@ -324,6 +324,12 @@ def _observation_model_data(row: Mapping[str, Any]) -> Dict[str, Any]:
         data["cov"] = flat
         if str(pick("session", "sess", default="")).strip():  # observation session label (同步/异步环判定)
             data["session"] = str(pick("session", "sess")).strip()
+        if str(pick("session_source", default="")).strip():
+            data["session_source"] = str(pick("session_source")).strip()
+        if str(pick("start", "start_time", "t_start", "obs_start", default="")).strip():
+            data["start"] = str(pick("start", "start_time", "t_start", "obs_start")).strip()
+        if str(pick("end", "end_time", "t_end", "obs_end", default="")).strip():
+            data["end"] = str(pick("end", "end_time", "t_end", "obs_end")).strip()
         values = [pick(k, k.lower()) for k in ("dX", "dY", "dZ")]
         if all(v is not None for v in values):
             data.update({"dX": float(values[0]), "dY": float(values[1]), "dZ": float(values[2])})
