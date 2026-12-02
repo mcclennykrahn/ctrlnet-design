@@ -1,5 +1,8 @@
 """Transverse Mercator CRS families without pyproj (forward / inverse via :mod:`ctrlnet.geodesy`).
 
+Chinese systems (CGCS2000 / Xian 1980 / Beijing 1954, 6° and 3° Gauss-Krüger, EPSG:4491-4554, 2327-2390,
+2401-2442, 21413-21423, 21453-21463) come from the EPSG table in :mod:`ctrlnet.china_crs` for every code the
+hand-written branches below do not cover (the branches and the table are checked against each other in the tests).
 Supported: WGS84 UTM north/south (EPSG:32601-32660 / 32701-32760); CGCS2000 3-degree Gauss-Krueger
 without zone prefix (EPSG:4534-4554, CM 75..135 E) and with zone prefix (EPSG:4513-4533, zones 25..45); GDA94 / GDA2020 MGA (EPSG:28348-28358 / 7846-7859, GRS80);
 ED50 / UTM 28N-38N (EPSG:23028-23038); Beijing 1954 3-degree GK (EPSG:2401-2442); ETRS89 / UTM 28N-38N
@@ -64,7 +67,8 @@ def tm_params(crs: Any) -> Optional[Dict[str, Any]]:
         zone = 25 + (code - 4513)
         return {"crs": f"EPSG:{code}", "ellipsoid": "CGCS2000", "cm": 3.0 * zone, "k0": 1.0,
                 "fe": zone * 1_000_000.0 + 500000.0, "fn": 0.0, "zone_width": 3.0}
-    return None
+    from .china_crs import tm_params_for  # CGCS2000 / Xian 1980 / Beijing 1954 6° and 3° Gauss-Krüger from the EPSG table
+    return tm_params_for(code)
 
 
 def tm_forward(lat_deg: float, lon_deg: float, p: Dict[str, Any]) -> Tuple[float, float]:

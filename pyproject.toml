@@ -55,7 +55,7 @@ where = ["src"]
 include = ["ctrlnet*"]
 
 [tool.setuptools.package-data]
-"ctrlnet" = ["helmert_library.json", "epsg_extent_polygons.json"]
+"ctrlnet" = ["helmert_library.json", "epsg_extent_polygons.json", "china_crs.json"]
 "ctrlnet.webmap" = [
     "static/*.html",
     "static/*.css",

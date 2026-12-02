@@ -25,7 +25,7 @@ def test_provenance_and_entries_complete():
     assert p["source"].startswith("EPSG Dataset v") and "PROJ 9.8.1" in p["via"]
     assert p == REF["provenance"]
     entries = transformations()
-    assert len(entries) == 17 and len({e.code for e in entries}) == 17
+    assert len(entries) == 22 and len({e.code for e in entries}) == 22
     for e in entries:
         d = e.data
         assert d["method_code"] and d["area_of_use"]["name"] and d["source_crs"]["code"] and d["target_crs"]["code"]
@@ -69,7 +69,7 @@ def test_unit_conversions_from_epsg_units():
 def test_search_and_errors():
     uk = [e.code for e in search_transformations(lat=51.5, lon=-0.1)]
     assert 1314 in uk and 1305 not in uk
-    assert [e.code for e in search_transformations("beijing")] == [15918]
+    assert [e.code for e in search_transformations("beijing")] == [15918, 15919, 15920, 15921, 15935, 15936]
     # bounding boxes crossing the antimeridian (Pulkovo 1942 → WGS 84 (16): west 19.57, east −168.97)
     fsu = get_transformation(15865)
     assert fsu.in_bbox(60.0, 179.0) and fsu.in_bbox(60.0, -170.0) and not fsu.in_bbox(60.0, -100.0)
@@ -160,11 +160,12 @@ def test_cli_and_api(tmp_path, capsys):
     from ctrlnet.webmap.app import create_app
     c = TestClient(create_app(db))
     lib = c.get("/api/helmert/library").json()
-    assert len(lib["transformations"]) == 17 and lib["provenance"]["via"].startswith("PROJ")
+    assert len(lib["transformations"]) == 22 and lib["provenance"]["via"].startswith("PROJ")
     assert all(t["area_check"] == "polygon" and t["extent_code"] for t in lib["transformations"])
     near = [t["code"] for t in c.get("/api/helmert/library", params={"lat": 37.2, "lon": 108.5}).json()["transformations"]]
-    # Ordos basin and the world-wide ITRF entry; the FSU bounding box also spans northern China but its polygon does not
-    assert near == [15918, 7790]
+    # both Ordos basin entries (15918, 15936) and the world-wide ITRF entry; the FSU bounding box also spans northern
+    # China but its polygon does not
+    assert near == [15918, 7790, 15936]
     r = c.post("/api/helmert/preview", json={"epsg": 15918, "target_crs": "EPSG:32649"})
     assert r.status_code == 200 and r.json()["record"]["library"]["epsg"] == "EPSG:15918"
     assert c.post("/api/helmert/preview", json={"epsg": 4242}).status_code == 422
@@ -185,7 +186,7 @@ def test_extent_polygons():
     assert p["source"].startswith("EPSG registry API") and p["quantisation_deg"] == 1e-5
     data = _load()["extents"]
     codes = {e.data["area_of_use"]["extent_code"] for e in transformations()}
-    assert codes == {int(c) for c in data} and len(codes) == 16
+    assert codes == {int(c) for c in data} and len(codes) == 20
     assert all(r["bbox_matches_proj_db"] for r in data.values())
     total = 0
     for c in codes:
@@ -196,7 +197,7 @@ def test_extent_polygons():
         assert la[0] >= s - 0.01 and la[1] <= n + 0.01
         if w <= e:
             assert lo[0] >= w - 0.01 and lo[1] <= e + 0.01
-    assert total == 239726
+    assert total == 242803
     assert extent_polygon(999999) is None
     # cross-check against shapely on the unquantised polygons (scripts/epsg_extent_check.py)
     chk = json.loads((Path(__file__).parent / "data" / "helmert" / "epsg_extent_check.json").read_text(encoding="utf-8"))

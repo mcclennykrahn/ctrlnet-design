@@ -909,6 +909,261 @@
     "west": -73.38,
     "east": -59.8
    }
+  },
+  {
+   "code": 15919,
+   "name": "Beijing 1954 to WGS 84 (2)",
+   "method": "Position Vector transformation (geog2D domain)",
+   "method_code": 9606,
+   "model": "7p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": 15.53,
+    "ty": -113.82,
+    "tz": -41.38,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.814,
+    "ds": -0.38
+   },
+   "accuracy_m": 15.0,
+   "operation_version": "BP-Chn YS",
+   "source_crs": {
+    "code": 4214,
+    "name": "Beijing 1954",
+    "type": "geographic 2D",
+    "datum": "Beijing 1954",
+    "ellipsoid": {
+     "code": 7024,
+     "name": "Krassowsky 1940",
+     "a": 6378245.0,
+     "inv_f": 298.3
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "extent_code": 3469,
+    "name": "China - offshore - Yellow Sea",
+    "south": 31.23,
+    "north": 37.4,
+    "west": 119.23,
+    "east": 125.06
+   }
+  },
+  {
+   "code": 15920,
+   "name": "Beijing 1954 to WGS 84 (3)",
+   "method": "Position Vector transformation (geog2D domain)",
+   "method_code": 9606,
+   "model": "7p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": 31.4,
+    "ty": -144.3,
+    "tz": -74.8,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.814,
+    "ds": -0.38
+   },
+   "accuracy_m": 15.0,
+   "operation_version": "GSI-Chn SCS",
+   "source_crs": {
+    "code": 4214,
+    "name": "Beijing 1954",
+    "type": "geographic 2D",
+    "datum": "Beijing 1954",
+    "ellipsoid": {
+     "code": 7024,
+     "name": "Krassowsky 1940",
+     "a": 6378245.0,
+     "inv_f": 298.3
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "extent_code": 3470,
+    "name": "China - offshore - Pearl River basin",
+    "south": 18.31,
+    "north": 22.89,
+    "west": 110.13,
+    "east": 116.76
+   }
+  },
+  {
+   "code": 15921,
+   "name": "Beijing 1954 to WGS 84 (4)",
+   "method": "Geocentric translations (geog2D domain)",
+   "method_code": 9603,
+   "model": "3p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": 15.8,
+    "ty": -154.4,
+    "tz": -82.3,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.0,
+    "ds": 0.0
+   },
+   "accuracy_m": 1.0,
+   "operation_version": "BGP-Chn Tarim",
+   "source_crs": {
+    "code": 4214,
+    "name": "Beijing 1954",
+    "type": "geographic 2D",
+    "datum": "Beijing 1954",
+    "ellipsoid": {
+     "code": 7024,
+     "name": "Krassowsky 1940",
+     "a": 6378245.0,
+     "inv_f": 298.3
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "extent_code": 3507,
+    "name": "China - Tarim - 77.5°E to 88°E and 37°N to 42°N",
+    "south": 37.0,
+    "north": 41.99,
+    "west": 77.45,
+    "east": 88.0
+   }
+  },
+  {
+   "code": 15935,
+   "name": "Beijing 1954 to WGS 84 (5)",
+   "method": "Position Vector transformation (geog2D domain)",
+   "method_code": 9606,
+   "model": "7p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": 18.0,
+    "ty": -136.8,
+    "tz": -73.7,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.814,
+    "ds": -0.38
+   },
+   "accuracy_m": 10.0,
+   "operation_version": "Shlt-Chn BeiBu",
+   "source_crs": {
+    "code": 4214,
+    "name": "Beijing 1954",
+    "type": "geographic 2D",
+    "datum": "Beijing 1954",
+    "ellipsoid": {
+     "code": 7024,
+     "name": "Krassowsky 1940",
+     "a": 6378245.0,
+     "inv_f": 298.3
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "extent_code": 3561,
+    "name": "China - offshore - Bei Bu",
+    "south": 17.81,
+    "north": 21.69,
+    "west": 107.15,
+    "east": 110.17
+   }
+  },
+  {
+   "code": 15936,
+   "name": "Beijing 1954 to WGS 84 (6)",
+   "method": "Geocentric translations (geog2D domain)",
+   "method_code": 9603,
+   "model": "3p",
+   "convention": "position_vector",
+   "parameters": {
+    "tx": 11.911,
+    "ty": -154.833,
+    "tz": -80.079,
+    "rx": 0.0,
+    "ry": 0.0,
+    "rz": 0.0,
+    "ds": 0.0
+   },
+   "accuracy_m": 1.0,
+   "operation_version": "Sino-Chn Ord",
+   "source_crs": {
+    "code": 4214,
+    "name": "Beijing 1954",
+    "type": "geographic 2D",
+    "datum": "Beijing 1954",
+    "ellipsoid": {
+     "code": 7024,
+     "name": "Krassowsky 1940",
+     "a": 6378245.0,
+     "inv_f": 298.3
+    }
+   },
+   "target_crs": {
+    "code": 4326,
+    "name": "WGS 84",
+    "type": "geographic 2D",
+    "datum": "World Geodetic System 1984 ensemble",
+    "ellipsoid": {
+     "code": 7030,
+     "name": "WGS 84",
+     "a": 6378137.0,
+     "inv_f": 298.257223563
+    }
+   },
+   "area_of_use": {
+    "extent_code": 3466,
+    "name": "China - Ordos basin",
+    "south": 35.0,
+    "north": 39.0,
+    "west": 107.0,
+    "east": 110.01
+   }
   }
  ]
 }

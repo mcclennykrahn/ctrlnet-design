@@ -82,7 +82,7 @@ V_P 为旋转中心（Molodensky–Badekas 用；普通 Helmert 时 V_P = 0）�
 
 ## 内置参数库（EPSG）
 
-`src/ctrlnet/helmert_library.json` 收录 17 个常用的三参数 / 七参数 / 时间相关 / Molodensky–Badekas 转换。
+`src/ctrlnet/helmert_library.json` 收录 22 个常用的三参数 / 七参数 / 时间相关 / Molodensky–Badekas 转换。
 这些参数**不是手抄的**：`scripts/helmert_library_build.py` 从 PROJ 9.8.1 自带的 `proj.db`（pyproj 3.8.0，
 EPSG Dataset v12.029，2025-10-02）中直接读出，并按 `unit_of_measure.conv_factor` 换算成 m / 角秒 / ppm（速率按年）。
 每条记录保存：
@@ -101,6 +101,11 @@ EPSG Dataset v12.029，2025-10-02）中直接读出，并按 `unit_of_measure.co
 | EPSG:1173 | NAD27 to WGS 84 (4) | Geocentric translations (geog2D domain) | 10.0 | USA - CONUS - onshore |
 | EPSG:1305 | Tokyo to WGS 84 (5) | Geocentric translations (geog2D domain) | 4.0 | South Korea - onshore |
 | EPSG:15918 | Beijing 1954 to WGS 84 (1) | Geocentric translations (geog2D domain) | 1.0 | China - Ordos basin |
+| EPSG:15919 | Beijing 1954 to WGS 84 (2) | Position Vector transformation (geog2D domain) | 15.0 | China - offshore - Yellow Sea |
+| EPSG:15920 | Beijing 1954 to WGS 84 (3) | Position Vector transformation (geog2D domain) | 15.0 | China - offshore - Pearl River basin |
+| EPSG:15921 | Beijing 1954 to WGS 84 (4) | Geocentric translations (geog2D domain) | 1.0 | China - Tarim - 77.5°E to 88°E and 37°N to 42°N |
+| EPSG:15935 | Beijing 1954 to WGS 84 (5) | Position Vector transformation (geog2D domain) | 10.0 | China - offshore - Bei Bu |
+| EPSG:15936 | Beijing 1954 to WGS 84 (6) | Geocentric translations (geog2D domain) | 1.0 | China - Ordos basin |
 | EPSG:1311 | ED50 to WGS 84 (18) | Position Vector transformation (geog2D domain) | 1.0 | Europe - common offshore |
 | EPSG:1626 | ED50 to ETRS89 (4) | Position Vector transformation (geog2D domain) | 1.0 | Denmark - onshore |
 | EPSG:1314 | OSGB36 to WGS 84 (6) | Position Vector transformation (geog2D domain) | 2.0 | UK - Great Britain onshore and nearshore; Isle of Man |
@@ -140,7 +145,7 @@ EPSG Dataset v12.029，2025-10-02）中直接读出，并按 `unit_of_measure.co
 
 **验证**：
 * 对每个条目，在其适用区域内取 5 个点，与 PROJ 按同一 EPSG 代码（`urn:ogc:def:coordinateOperation:EPSG::<code>`）
-  的计算结果比较，共 17 个条目 85 个点。参考数据在 `tests/data/helmert/library_proj_reference.json`。
+  的计算结果比较，共 22 个条目 110 个点。参考数据在 `tests/data/helmert/library_proj_reference.json`。
   * 最大差 1.6×10⁻⁹ m（EPSG:1626）。
   * 地心坐标条目按历元 2026.0 比较，此时的位移分别为：6276 为 2.00 m，7790 为 5.2 mm，8049 为 0.36 m。
   * 反向转换往返误差小于 10⁻¹¹°。
@@ -228,7 +233,7 @@ GN7-2 示例的说明：
 
 ## 限制
 
-* 内置参数库只有 17 个条目，其余参数需由用户提供或由公共点估计。NTv2 / GeoTIFF 水平格网改正见
+* 内置参数库只有 22 个条目，其余参数需由用户提供或由公共点估计。NTv2 / GeoTIFF 水平格网改正见
   [gridshift.md](gridshift.md)；格网文件需由用户提供（BETA2007、ntv2_0 等），库中的七参数只能达到表中精度。
 * 区域多边形量化到 10⁻⁵°，离边界约 1 m 以内的点判断可能与 EPSG 原多边形不同。多边形取自 EPSG API 的当前版本，
   不是 v12.029 发布时的快照（范围框已核对一致）。
@@ -236,3 +241,52 @@ GN7-2 示例的说明：
 * 权按点或按分量给定，不支持点间或分量间的相关权阵。粗差检验按分量做 w/τ 检验（各分量的检验互相相关，
   未做多重检验校正）；剔除以点为单位。
 * 七参数之外的模型（仿射、多项式）不在本模块范围内。
+
+## 中国常用坐标系（CGCS2000 / Xian 1980 / Beijing 1954）
+
+`src/ctrlnet/china_crs.json` 由 `scripts/china_crs_build.py` 从 PROJ 9.8.1 的 `proj.db`（EPSG Dataset v12.029，
+2025-10-02）读出，没有手抄任何参数：6 个地理 CRS（4490 / 4480 / 4479 / 4610 / 4214 / 4555）、192 个投影 CRS，以及
+EPSG 对这几个基准的**全部**坐标操作。
+
+| 基准 | 椭球 | 高斯-克吕格 6° 带 | 3° 带 |
+|---|---|---|---|
+| CGCS2000（EPSG:4490） | CGCS2000（a=6378137，与 GRS80 相同） | 22 个（含带号 13–23 与 CM 75E–135E） | 42 个（带号 25–45 与 CM 75E–135E） |
+| Xian 1980（EPSG:4610） | IAG 1975（a=6378140，1/f=298.257） | 22 个 | 42 个 |
+| Beijing 1954（EPSG:4214） | Krassowsky 1940（a=6378245，1/f=298.3） | 22 个 | 42 个 |
+
+* 都是横轴墨卡托（EPSG 方法 9807）：k0 = 1，纬度原点 0，中央经线 6° 带 = 6z−3、3° 带 = 3z；"带号"版本 FE = z·10⁶+500000，
+  "CM xxE" 版本 FE = 500000。已弃用的 21473–21483 不收录；"New Beijing"（EPSG:4555）只作为信息给出。
+* 命令：`ctrlnet crs list --datum xian1980 --width 3`、`ctrlnet crs info 2384`、
+  `ctrlnet crs project 4548 --lat 30.5 --lon 117.4`（同基准纯投影，加 `--east --north` 反算）、
+  `ctrlnet crs status xian1980 cgcs2000`。API：`/api/crs/china`、`/api/crs/china/{code}`、`/api/crs/transformation`。
+  工程 CRS 写成上面任一 EPSG 代码，`ctrlnet` 的投影、归算、基准转换和网络底图都自动取到对应椭球与中央经线。
+* **投影验证**：`tests/data/china_crs_proj_reference.json` 是 PROJ 对 192 个 CRS × 3 个点的正反算（基准的地理 CRS ↔ 投影 CRS，
+  同基准纯投影）。ctrlnet 的 Krüger n⁶ 级数与 PROJ 相比：正算最大差 2.8×10⁻⁹ m，反算最大差 3.2×10⁻⁹ m。
+  另有 CM 上子午线弧长的独立闭式公式核对（差 0.08 mm）。
+
+### EPSG 有没有公布转换参数
+
+`china_crs.json` 的操作列表是证据。EPSG v12.029 中这几个基准的坐标操作只有 6 条，都是 **Beijing 1954 → WGS 84**，
+且都是区域性的（鄂尔多斯盆地 15918 / 15936、黄海 15919、珠江口盆地 15920、塔里木 15921、北部湾 15935），
+均在上面的内置库里（`ctrlnet helmert library --at 37 108`）。
+
+| 转换 | EPSG 状态 | ctrlnet 的做法 |
+|---|---|---|
+| Xian 1980 ↔ CGCS2000 | **没有**公开参数（PROJ 只给精度未知的零平移 ballpark） | 不提供、不编造；用公共点自行解算 |
+| Beijing 1954 ↔ CGCS2000 | **没有** | 同上 |
+| CGCS2000 ↔ WGS 84 | **没有**（PROJ 视同一框架的零平移，精度未知） | 同上；需要时用公共点或 ITRF 站坐标 |
+| Xian 1980 ↔ WGS 84 | **没有** | 同上 |
+| Beijing 1954 → WGS 84 | 6 条区域参数，精度 1–15 m | `ctrlnet helmert project --epsg <代码>`，只在适用区域内 |
+
+没有公开参数的转换，流程是：
+
+```bash
+# 公共点 CSV：两套坐标都已知的点（经纬度 + 大地高，或空间直角坐标），覆盖整个工程范围
+ctrlnet helmert estimate common.csv --src-ellipsoid IAG75 --dst-ellipsoid CGCS2000 \
+        --model 7p --pivot centroid --symmetric --snoop --out fit.json
+ctrlnet helmert project proj.sqlite --params fit.json --target-crs EPSG:4548 --out proj_cgcs.sqlite
+```
+
+参数只在公共点覆盖的范围内有效；`ctrlnet crs status <源> <目标>` 会把这段说明直接打印出来。测试里用合成的"真值"参数
+（`tests/test_china_crs.py` 里的 `TRUTH`，**不是**真实的转换参数）验证了这条流水线：16 个含 3 mm 噪声的公共点，
+独立检核点上的坐标与真值相差最大 2.4 mm。

@@ -67,6 +67,7 @@ ctrlnet package --help                                     # 工程包导出 / �
 | §17.8 投影到 UTM 16N 后用联合平差引擎重算 | 与 ECEF 引擎相差 ≤ 1.9e-9 m |
 | 联合平差合成网，300 次蒙特卡洛 | σ̂0² 均值 0.982（期望 1 ± 0.019），χ² 拒绝 14/300（期望约 15），P6 的 σH 实测 2.585 mm、先验 2.650 mm |
 | 平差前闭合差检核：水准环 / 路线、GNSS 同步环 / 异步环（按基线 `session`）、山区限差 | 手算算例：同步三边环限差 1.7321 / 3.0 mm（附录 F），含 AB 的两个三角形 W_X = 1.5 mm 合格、2.0 mm 超限；异步 6 边环 3√6σ = 36.742 mm（GB 50026 为 24.495 mm）；山区 W = +28 mm 的环，三等平原 24 mm 超限、山区 30 mm 合格 |
+| 中国坐标系：CGCS2000 / Xian 1980 / Beijing 1954 的 192 个 6° / 3° 高斯-克吕格 EPSG（EPSG Dataset v12.029，proj.db 读出） | 对照 PROJ 9.8.1 的正反算（192 CRS × 3 点）最大差 2.8e-9 m / 3.2e-9 m；EPSG 对这些基准只有 6 条 Beijing 1954→WGS 84 区域参数，Xian 1980 ↔ CGCS2000 等没有公开参数，只提供公共点解算流程 |
 
 ## 文档
 
@@ -75,6 +76,7 @@ ctrlnet package --help                                     # 工程包导出 / �
 | 实测平差（平面）、Pope τ、报告第 12 节 | [docs/measured_adjustment.md](docs/measured_adjustment.md) |
 | 联合平差（平面 + 水准 + GNSS，ζ 模型） | [docs/hybrid_adjustment.md](docs/hybrid_adjustment.md) |
 | 导入导出格式（CSV / JSON / GSI / GeoJSON / DXF），水准与 GNSS 行 | [docs/field_io.md](docs/field_io.md) |
+| 中国坐标系、EPSG 有无公布转换参数、公共点解算流程（`ctrlnet crs`） | [docs/helmert.md](docs/helmert.md#中国常用坐标系cgcs2000--xian-1980--beijing-1954) |
 | 底图（DEM / 影像 / OSM / MBTiles） | [docs/basemaps.md](docs/basemaps.md) |
 | 方案生命周期 | [docs/scenario-lifecycle.md](docs/scenario-lifecycle.md) |
 | 完整参考手册：全部模块、设计 / 优化 / DEM / 配准 / 工程包 / 论文模式 | [docs/reference.md](docs/reference.md) |
@@ -86,6 +88,7 @@ ctrlnet package --help                                     # 工程包导出 / �
 - 联合平差的平面观测必须先归算到格网；ζ 模型有 none / given / constant / plane，以及导入的
   大地水准面/高程异常格网 grid / grid_offset（`ctrlnet geoid import`，GTX / ISG 2.0 / ESRI ASCII / GeoTIFF，双线性内插）；只做 Baarda w 检验，不做稳健估计。联合设计精度（先验 σ、r_i、MDB）：`ctrlnet adjust --model hybrid`（不加 --measured）或面板「联合设计精度」。
 - 闭合差检核：同步环 / 异步环的区分依赖基线的 `session` 列，没有时全部按异步环检核并在结果里写明；同步环限差 √3/5·σ、3/5·σ 来自 GB/T 18314-2009 附录 F，n 边同步环的一般式取自 GB 50026-2007 §3.2.11；水准山区限差只实现 GB/T 12898 表 9 的三 / 四等 ±15√L / ±25√L，没有按山区测站数取整（4√n、6√n）。
+- 中国坐标系：Xian 1980 ↔ CGCS2000、Beijing 1954 ↔ CGCS2000、CGCS2000 ↔ WGS 84 在 EPSG 里没有公布参数，ctrlnet 不提供也不编造，只给公共点解算流程；Beijing 1954 → WGS 84 只有 6 条区域参数（精度 1–15 m）；已弃用的 EPSG 21473–21483 与 New Beijing（4555）不作投影；不含垂直基准和 NADCON 类格网。
 - 水准测段串联时，粗差无法定位到具体是哪一段，报告会把这种情况列出来。
 - 网页只服务本机，没有多用户权限。Esri 影像底图用于商业部署时，需要自己的 ArcGIS 许可。
 - 原论文的复现页面（`/thesis`）作为可选模块保留，见参考手册。

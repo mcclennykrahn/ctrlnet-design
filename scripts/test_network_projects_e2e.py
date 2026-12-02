@@ -16,6 +16,7 @@ on the project, then (H3 + 80 mm, σ_t 3 mm, σ_s 1 mm) the symmetric adjustment
 exactly H3.
 """
 import json
+import math
 import re
 import shutil
 import os
@@ -114,6 +115,27 @@ def check_dashboard_level(page, before):
                                 'scale95': before['features'][0]['scale'], 'scale99': first['scale'],
                                 'reach_per_scale_ratio': (first['reach'] / first['scale'])
                                 / (before['features'][0]['reach'] / before['features'][0]['scale'])}}
+
+
+def check_china_crs(page, base):
+    """China CRS table via the live server (fetched from the page, same origin): forward / inverse of 8 CRS x 3 points
+    == PROJ 9.8.1 (tests/data/china_crs_proj_reference.json), and EPSG's 'no public parameters' answers."""
+    ref = json.loads((ROOT / 'tests' / 'data' / 'china_crs_proj_reference.json').read_text(encoding='utf-8'))
+    pick = [c for c in ref['crs'] if c['code'] in (4490, 4513, 4548, 2370, 2384, 21413, 2401, 21453)] or ref['crs'][:8]
+    worst = 0.0
+    for c in pick:
+        for pt in c['points']:
+            r = page.evaluate('async (u) => (await fetch(u)).json()', f"{base}/api/crs/china/{c['code']}?lat={pt['lat']}&lon={pt['lon']}&east={pt['E']}&north={pt['N']}")
+            worst = max(worst, abs(r['forward']['E'] - pt['E']), abs(r['forward']['N'] - pt['N']),
+                        abs(r['inverse']['lat'] - pt['lat_back']) * 111320.0, abs(r['inverse']['lon'] - pt['lon_back']) * 111320.0 * math.cos(math.radians(pt['lat_back'])))
+    assert worst < 1e-6, worst
+    st = page.evaluate('async (u) => (await fetch(u)).json()', base + '/api/crs/transformation?source=xian1980&target=cgcs2000')
+    assert st['status'] == 'none' and st['operations'] == [] and 'ctrlnet helmert estimate' in st['advice'], st
+    st2 = page.evaluate('async (u) => (await fetch(u)).json()', base + '/api/crs/transformation?source=beijing1954&target=wgs84')
+    assert st2['status'] == 'regional' and len(st2['operations']) == 6, st2
+    lst = page.evaluate('async (u) => (await fetch(u)).json()', base + '/api/crs/china?datum=cgcs2000&width=3')
+    assert len(lst['crs']) == 42
+    return {'crs_checked': len(pick), 'points': 3 * len(pick), 'worst_vs_proj_m': worst}
 
 
 def check_closures(page, base, kind):
@@ -684,7 +706,7 @@ def run_helmert_panel(page):
     # the preview must say both; the time-dependent ITRF entry needs (and gets) a coordinate epoch
     page.wait_for_function('window.ctrlnetHelmertLibrary')
     lib_count = page.evaluate('window.ctrlnetHelmertLibrary')
-    assert lib_count == 17, lib_count
+    assert lib_count == 22, lib_count
     page.select_option('#helmert-library', '15918')
     lib_info = page.inner_text('#helmert-library-info')
     assert 'Ordos' in lib_info and 'EPSG Dataset v12.029' in lib_info and '按 EPSG 区域多边形 3466 判断' in lib_info, lib_info
@@ -991,6 +1013,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                                 'removed': gd['snooping']['removed']}
                 page.locator('#measured-panel').screenshot(path=str(out / 'hybrid-grid-measured-panel.png'))
             rec['closures'] = check_closures(page, base, kind)
+            rec['china_crs'] = check_china_crs(page, base)
             if kind in ('gnss', 'mixed', 'hybrid'):
                 rec['ellipses'] = check_ellipses(page, kind)
                 rec['design_ellipses'] = check_design_ellipses(page, kind)

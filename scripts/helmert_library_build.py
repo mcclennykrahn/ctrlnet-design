@@ -31,7 +31,8 @@ import pyproj
 from pyproj import Transformer
 
 ROOT = Path(__file__).resolve().parents[1]
-CODES = [1133, 1173, 1305, 15918, 1311, 1626, 1314, 1776, 4833, 1753, 15929, 15865, 8048, 6276, 7790, 8049, 1771]
+CODES = [1133, 1173, 1305, 15918, 1311, 1626, 1314, 1776, 4833, 1753, 15929, 15865, 8048, 6276, 7790, 8049, 1771,
+         15919, 15920, 15921, 15935, 15936]   # + Beijing 1954 to WGS 84 (2)-(6): all EPSG has for Beijing 1954
 ARCSEC = 4.84813681109536e-06          # rad
 YEAR_S = None                          # filled from unit_of_measure (EPSG:1029 year)
 METHOD = {   # EPSG method code -> (model, convention, time_dependent, molodensky_badekas)

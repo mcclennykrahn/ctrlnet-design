@@ -614,6 +614,50 @@ def create_app(
                 "Content-Disposition": 'attachment; filename="closures_%s.md"' % safe, "Cache-Control": "no-store"})
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/crs/china", summary="中国常用坐标系（CGCS2000 / Xian 1980 / Beijing 1954 的 6° 与 3° 高斯-克吕格，EPSG Dataset）")
+    def china_crs_list(
+        datum: Optional[str] = Query(None, max_length=20, description="cgcs2000 | xian1980 | beijing1954"),
+        width: Optional[int] = Query(None, description="分带宽度 3 或 6", ge=3, le=6),
+    ) -> JSONResponse:
+        from .. import china_crs
+        if width not in (None, 3, 6) or (datum and china_crs.datum_key(datum) not in ("cgcs2000", "xian1980", "beijing1954")):
+            raise HTTPException(status_code=422, detail="datum 须为 cgcs2000 / xian1980 / beijing1954，width 须为 3 或 6")
+        return JSONResponse({"provenance": china_crs.provenance(), "crs": china_crs.list_projected(datum, width)},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/crs/china/{code}", summary="一个中国坐标系的 EPSG 参数；给 lat/lon 或 east/north 时同时做同基准内投影正反算")
+    def china_crs_info(
+        code: str,
+        lat: Optional[float] = Query(None, ge=-90.0, le=90.0), lon: Optional[float] = Query(None, ge=-180.0, le=360.0),
+        east: Optional[float] = Query(None), north: Optional[float] = Query(None),
+    ) -> JSONResponse:
+        from .. import china_crs
+        from ..tmcrs import tm_forward, tm_inverse, tm_params
+        rec = china_crs.projected_crs(code)
+        if rec is None:
+            geo = china_crs.geographic_crs(code)
+            if geo is None:
+                raise HTTPException(status_code=404, detail=f"EPSG:{code} 不在中国坐标系表里")
+            return JSONResponse(geo, headers={"Cache-Control": "no-store"})
+        out = {"crs": rec, "provenance": china_crs.provenance()}
+        p = tm_params(rec["epsg"])
+        if lat is not None and lon is not None:
+            e, n = tm_forward(lat, lon, p)
+            out["forward"] = {"lat": lat, "lon": lon, "E": e, "N": n}
+        if east is not None and north is not None:
+            la, lo = tm_inverse(east, north, p)
+            out["inverse"] = {"E": east, "N": north, "lat": la, "lon": lo}
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/crs/transformation", summary="两个基准（cgcs2000 / xian1980 / beijing1954 / wgs84）之间 EPSG 有没有公布转换参数")
+    def china_crs_transformation(source: str = Query(..., max_length=20), target: str = Query(..., max_length=20)) -> JSONResponse:
+        from .. import china_crs
+        try:
+            res = china_crs.transformation_status(source, target)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(res, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/plan", summary="外业观测计划 / 极坐标放样表（网格 → 全站仪读数：水平角、平距、斜距、天顶距）")
     def field_plan(
         scenario: Optional[str] = Query(None, description="方案 id 或名称"),
