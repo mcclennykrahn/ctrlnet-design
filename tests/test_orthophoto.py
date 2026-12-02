@@ -217,3 +217,67 @@ def test_uint8_rejects_display_range(tmp_path):
     with pytest.raises(ValueError, match='uint16'):
         orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=(0, 255))
     assert not out.exists()
+
+
+@pytest.mark.parametrize('count', [2, 4])
+@pytest.mark.parametrize('coverage', ['alpha', 'mask', 'nodata'])
+def test_uint16_alpha_independent_of_display_range(tmp_path, count, coverage):
+    """Opacity uses the full uint16 range, never the radiometric contrast range."""
+    from rasterio.enums import ColorInterp
+    src, out = tmp_path/'alpha16.tif', tmp_path/'alpha16.mbtiles'
+    with rasterio.open(src, 'w', driver='GTiff', width=256, height=256,
+                       count=count, dtype='uint16', crs='EPSG:3857',
+                       nodata=0 if coverage == 'nodata' else None,
+                       transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT,
+                                             WEB_MERCATOR_LIMIT, 256, 256)) as dst:
+        dst.colorinterp = ((ColorInterp.gray, ColorInterp.alpha) if count == 2 else
+                           (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha))
+        data = np.full((count, 256, 256), 3000, dtype='uint16')
+        # Transparent, quarter, half and opaque coverage, all at the same intensity.
+        for i, opacity in enumerate([0, 16448, 32896, 65535]):
+            data[-1, :, i*64:(i+1)*64] = opacity
+        if coverage == 'nodata':
+            data[:-1, :64] = 0
+        dst.write(data)
+        if coverage == 'mask':
+            mask = np.full((256, 256), 255, dtype='uint8')
+            mask[:64] = 0
+            dst.write_mask(mask)
+    before = src.read_bytes()
+    if coverage != 'alpha':
+        with pytest.raises(ValueError, match='合并为 alpha'):
+            orthophoto_to_mbtiles(src, out, [0, 1], attribution='synthetic',
+                                  display_range=(1000, 5000))
+        assert not out.exists()
+        assert not list(tmp_path.glob('.orthophoto-*'))
+        assert src.read_bytes() == before
+        return
+    assert main(['tiles', 'import-orthophoto', str(src), str(out), '--min-zoom', '0',
+                 '--max-zoom', '1', '--attribution', 'Synthetic uint16 alpha fixture',
+                 '--display-range', '1000', '5000']) == 0
+    assert src.read_bytes() == before
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        for x, alpha in [(32, 0), (96, 64), (160, 128), (224, 255)]:
+            assert tile[128, x, 3] == alpha
+            if alpha:
+                np.testing.assert_array_equal(tile[128, x, :3], [128, 128, 128])
+        world = np.array(Image.open(io.BytesIO(db.get_tile(0, 0, 0))))
+        assert world[192, 64, 3] == 0  # Outside the orthophoto footprint.
+        assert world[64, 208, 3] == 128
+
+
+def test_uint16_alpha_empty_and_missing_range_leave_no_cache(tmp_path):
+    from rasterio.enums import ColorInterp
+    src, out = tmp_path/'empty16.tif', tmp_path/'empty16.mbtiles'
+    with rasterio.open(src, 'w', driver='GTiff', width=32, height=32,
+                       count=2, dtype='uint16', crs='EPSG:3857',
+                       transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT,
+                                             WEB_MERCATOR_LIMIT, 32, 32)) as dst:
+        dst.colorinterp = (ColorInterp.gray, ColorInterp.alpha)
+        dst.write(np.zeros((2, 32, 32), dtype='uint16'))
+    for limits, message in [(None, 'display_range'), ((1000, 5000), '可见像素')]:
+        with pytest.raises(ValueError, match=message):
+            orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=limits)
+        assert not out.exists()
+        assert not list(tmp_path.glob('.orthophoto-*'))

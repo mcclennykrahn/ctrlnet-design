@@ -211,7 +211,21 @@ failed imports leave no partial cache. No source imagery is changed.
 
 Palette imports use nearest-neighbour resampling to preserve table colours; nodata and masks control transparency (GeoTIFF colour-table alpha is not supported).
 
-This importer does not scale 16-bit data or
-support polar / dateline-crossing coverage. It does not infer rights from the file;
+Uint16 grayscale/RGB GeoTIFFs (including gray+alpha/RGBA) require an explicit
+`--display-range LOW HIGH` with `0 <= LOW < HIGH <= 65535`. Colour samples are
+linearly scaled to 0–255, clipped and rounded; source data is unchanged. For example:
+
+```bash
+ctrlnet tiles import-orthophoto survey16.tif survey.mbtiles \
+  --min-zoom 12 --max-zoom 16 --display-range 1000 5000 \
+  --attribution "Survey provider; permitted local use"
+```
+
+Alpha always uses the full 0–65535 range (0 transparent, 65535 opaque), independent
+of display contrast. Uint16 alpha combined with nodata or an independent mask is
+rejected: merge those coverage definitions into alpha before import. Uint16 palette,
+signed/float samples and automatic contrast are unsupported.
+
+The importer does not support polar / dateline-crossing coverage. It does not infer rights from the file;
 provide the source and applicable licence yourself. Empty/transparent tiles are
 omitted, so the existing coverage/failure status can report missing tiles honestly.

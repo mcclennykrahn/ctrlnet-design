@@ -21,14 +21,18 @@ env['PYTHONPATH'] = str(ROOT / 'src')
 cache = Path(env['CTRLNET_DB']).parent / 'orthophoto_test.mbtiles'
 source = cache.with_suffix('.tif')
 uint16 = os.environ.get('CTRLNET_E2E_UINT16') == '1'
+alpha16 = uint16 and os.environ.get('CTRLNET_E2E_ALPHA') == '1'
 palette = os.environ.get('CTRLNET_E2E_PALETTE') == '1'
 gray = os.environ.get('CTRLNET_E2E_GRAYSCALE') == '1'
 label = 'Synthetic grayscale orthophoto fixture' if gray else 'Synthetic orthophoto fixture'
 if uint16:
     label = 'Synthetic uint16 scaled orthophoto fixture'
+    if alpha16:
+        label = 'Synthetic uint16 alpha orthophoto fixture'
 if palette:
     label = 'Synthetic palette orthophoto fixture'
-with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=1 if gray or palette else 3,
+color_count = 1 if gray or palette else 3
+with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=color_count + int(alpha16),
                    dtype='uint16' if uint16 else 'uint8', crs='EPSG:4326',
                    transform=from_bounds(70, 15, 140, 55, 512, 512)) as dst:
     pixels = np.zeros((1 if gray or palette else 3, 512, 512), dtype='uint8')
@@ -40,8 +44,13 @@ with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=1 i
         pixels[2] = np.indices((512, 512))[1] % 256
     if uint16:
         pixels = pixels.astype('uint16') * 257
-        dst.colorinterp = ((rasterio.enums.ColorInterp.gray,) if gray else
-                           (rasterio.enums.ColorInterp.red, rasterio.enums.ColorInterp.green, rasterio.enums.ColorInterp.blue))
+        dst.colorinterp = (((rasterio.enums.ColorInterp.gray,) if gray else
+                           (rasterio.enums.ColorInterp.red, rasterio.enums.ColorInterp.green, rasterio.enums.ColorInterp.blue)) +
+                           ((rasterio.enums.ColorInterp.alpha,) if alpha16 else ()))
+        if alpha16:
+            alpha = np.full((1, 512, 512), 32896, dtype='uint16')
+            alpha[:, :, :256] = 65535
+            pixels = np.concatenate((pixels, alpha), axis=0)
     dst.write(pixels)
     if palette:
         dst.write_colormap(1, {i: (i, 255-i, 100, 255) for i in range(256)})
