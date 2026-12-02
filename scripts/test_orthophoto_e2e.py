@@ -1,0 +1,72 @@
+"""GeoTIFF import browser check; synthetic imagery, no real-world imagery claim."""
+import numpy as np
+import rasterio
+from rasterio.transform import from_bounds
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from playwright.sync_api import sync_playwright
+from ctrlnet.cli import main
+from e2e_database import isolated_environment
+from e2e_browser import chrome_executable
+from test_thesis_e2e import _free_port, _wait_server
+
+ROOT = Path(__file__).resolve().parents[1]
+out = Path(os.environ.get('VISUAL_ARTIFACTS', '/tmp/ctrlnet-orthophoto-mbtiles'))
+out.mkdir(parents=True, exist_ok=True)
+env = isolated_environment()
+env['PYTHONPATH'] = str(ROOT / 'src')
+cache = Path(env['CTRLNET_DB']).parent / 'orthophoto_test.mbtiles'
+source = cache.with_suffix('.tif')
+with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=3,
+                   dtype='uint8', crs='EPSG:4326',
+                   transform=from_bounds(70, 15, 140, 55, 512, 512)) as dst:
+    pixels = np.zeros((3, 512, 512), dtype='uint8')
+    pixels[0] = 30
+    pixels[1] = 120
+    pixels[2] = np.indices((512, 512))[1] % 256
+    dst.write(pixels)
+assert main(['tiles', 'import-orthophoto', str(source), str(cache), '--min-zoom', '4',
+             '--max-zoom', '6', '--attribution', 'Synthetic orthophoto fixture; test use only']) == 0
+port = _free_port()
+base = f'http://127.0.0.1:{port}'
+server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:app',
+                           '--port', str(port), '--log-level', 'error'], env=env)
+try:
+    _wait_server(base + '/api/health')
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chrome_executable(), args=['--no-sandbox'])
+        for path, selector in [('/', '#dashboard-basemap'), ('/thesis', '#basemap-select')]:
+            page = browser.new_page(viewport={'width': 1440, 'height': 900})
+            responses, errors = [], []
+            page.on('pageerror', lambda err: errors.append(str(err)))
+            page.on('response', lambda response: responses.append(response)
+                    if '/tiles/orthophoto_test/' in response.url else None)
+            page.goto(base + path, wait_until='networkidle')
+            page.wait_for_function("document.querySelectorAll('%s option[value=\"mbtiles:orthophoto_test\"]').length === 1" % selector)
+            page.select_option(selector, 'mbtiles:orthophoto_test')
+            page.wait_for_function("window.ctrlnetBasemap.id === 'mbtiles:orthophoto_test' && window.ctrlnetBasemap.state === 'ready'")
+            rendered = page.evaluate("""Array.from(document.querySelectorAll('img.leaflet-tile'))
+                .filter(img => img.src.includes('/tiles/orthophoto_test/') && img.complete && img.naturalWidth === 256).length""")
+            assert rendered > 0
+            assert responses and all(r.status == 200 and r.headers['content-type'] == 'image/png' for r in responses)
+            assert any('Synthetic orthophoto fixture' in text for text in
+                       page.locator('.leaflet-control-attribution').all_inner_texts())
+            assert 'Synthetic orthophoto fixture' in page.locator('#dashboard-basemap-licence' if path == '/' else '#basemap-licence').inner_text()
+            if path == '/thesis':
+                assert not page.is_checked('#basemap-dem-overlay')
+                assert page.locator('#map img.leaflet-image-layer').count() == 0
+                page.check('#basemap-dem-overlay')
+                assert page.locator('#map img.leaflet-image-layer').count() == 1
+                page.uncheck('#basemap-dem-overlay')
+                assert page.locator('#map img.leaflet-image-layer').count() == 0
+            assert not errors, errors
+            page.screenshot(path=str(out / ('dashboard-orthophoto.png' if path == '/' else 'editor-orthophoto.png')))
+            print(f'{path}: {rendered} synthetic GeoTIFF tiles rendered; HTTP image/png; no page errors')
+            page.close()
+        browser.close()
+finally:
+    server.terminate()
+    server.wait(timeout=10)

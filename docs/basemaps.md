@@ -78,5 +78,29 @@ External 512px raster tiles remain supported. The Python cache writer accepts
 256px PNG/JPEG and prevents mixing formats within a cache.
 
 `ctrlnet tiles imagery.mbtiles --out xyz` exports original bytes with `.png` or `.jpg`
-extensions according to the payload. This does not download public-service imagery
-or import orthophoto GeoTIFFs; orthophoto import remains a separate roadmap gap.
+extensions according to the payload. This never downloads public-service imagery.
+
+
+## Import a local orthophoto GeoTIFF
+
+Install `ctrlnet[tiles]`, then convert imagery you are permitted to cache:
+
+```sh
+ctrlnet tiles import-orthophoto survey.tif survey.mbtiles --min-zoom 12 --max-zoom 18 --max-tiles 4096 --attribution "Survey provider · licensed for this project"
+```
+
+Put the output beside the project database (or in `tiles_dir`) and reload the maps.
+Select **离线 MBTiles · survey** on dashboard or editor. Source/licence text appears
+in the map attribution and below the selector, escaped as plain text.
+
+The importer accepts georeferenced uint8 RGB/RGBA GeoTIFFs in a GDAL-supported CRS,
+warps each 256px tile to Web Mercator with bilinear resampling, and retains alpha /
+nodata transparency in PNG. It reads local files only. Zooms are explicit (0–30);
+the default 4096-tile ceiling rejects oversized requests before writing. Crop the
+source or narrow zooms for larger surveys. The output must not already exist;
+failed imports leave no partial cache. No source imagery is changed.
+
+This first importer does not scale 16-bit data, interpret palette/gray rasters, or
+support polar / dateline-crossing coverage. It does not infer rights from the file;
+provide the source and applicable licence yourself. Empty/transparent tiles are
+omitted, so the existing coverage/failure status can report missing tiles honestly.

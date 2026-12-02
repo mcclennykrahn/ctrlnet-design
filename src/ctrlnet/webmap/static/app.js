@@ -1047,7 +1047,8 @@
     tiles.resources.forEach(resource => {
       const m = resource.metadata, id = "mbtiles:" + resource.name;
       sources[id] = {url:"/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", kind:"mbtiles",
-        label:"离线 MBTiles · " + resource.name, attribution:"本地 MBTiles · " + esc(resource.name),
+        label:"离线 MBTiles · " + resource.name, attribution:esc(m.attribution || ("本地 MBTiles · " + resource.name)),
+        licence_note:m.attribution || "本地影像；使用前请核对来源许可",
         minNativeZoom:Number(m.minzoom || 0), maxNativeZoom:Number(m.maxzoom || 18), bounds:B.parseBounds(m.bounds)};
       offlineGroup.append(new Option(sources[id].label + " · " + m.bounds + " · z" + m.minzoom + "–" + m.maxzoom, id));
     });

@@ -200,7 +200,7 @@
         window.ctrlnetBasemap.state = "ready";
         return;
       }
-      const tileLayer = source.kind === "mbtiles" ? bases[id].getLayers()[1] : bases[id];
+      const tileLayer = source.kind === "mbtiles" ? bases[id].getLayers()[0] : bases[id];
       status.textContent = prefix + "正在加载 " + source.label + "…（WGS84 / EPSG:3857）";
       watch = B.watchTiles(tileLayer, {
         onLoading: () => { if (gen === generation) status.textContent = prefix + "正在加载 " + source.label + "…"; },
@@ -211,7 +211,7 @@
         },
         onPartial: (stats) => {
           if (gen !== generation) return;
-          status.textContent = prefix + source.label + (stats.timedOut ? " · 加载超时，已加载 " + stats.loaded + " 个瓦片，其他请求尚未完成" : " · 部分瓦片失败（" + stats.errors + "/" + stats.total + "）") + (source.kind === "mbtiles" ? "；范围外显示 DEM" : "");
+          status.textContent = prefix + source.label + (stats.timedOut ? " · 加载超时，已加载 " + stats.loaded + " 个瓦片，其他请求尚未完成" : " · 部分瓦片失败（" + stats.errors + "/" + stats.total + "）") + (source.kind === "mbtiles" ? "；可选叠加 DEM 晕渲" : "");
           window.ctrlnetBasemap = { id, state: "partial", loaded: stats.loaded, errors: stats.errors, timedOut: !!stats.timedOut, failure: options.failure || null };
         },
         onFail: (reason) => {
@@ -231,9 +231,8 @@
       for (const resource of resources) {
         const m = resource.metadata, bounds = B.parseBounds(m.bounds);
         const id = "mbtiles:" + resource.name;
-        bases[id] = L.layerGroup([L.imageOverlay("/api/thesis/basemap.png", imageBounds),
-          L.tileLayer("/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", { minNativeZoom: Number(m.minzoom || 0), maxNativeZoom: Number(m.maxzoom || 18), maxZoom: 20, bounds: [[bounds[1],bounds[0]],[bounds[3],bounds[2]]], attribution: "本地 MBTiles · " + escapeHtml(resource.name) })]);
-        meta[id] = { label: "离线 MBTiles · " + resource.name, short_label: "MBTiles", kind: "mbtiles" };
+        bases[id] = L.layerGroup([L.tileLayer("/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", { minNativeZoom: Number(m.minzoom || 0), maxNativeZoom: Number(m.maxzoom || 18), maxZoom: 20, bounds: [[bounds[1],bounds[0]],[bounds[3],bounds[2]]], attribution: escapeHtml(m.attribution || ("本地 MBTiles · " + resource.name)) })]);
+        meta[id] = { label: "离线 MBTiles · " + resource.name, short_label: "MBTiles", kind: "mbtiles", licence_note: m.attribution || "本地影像；使用前请核对来源许可" };
         offlineGroup.append(new Option("离线 MBTiles · " + resource.name + "（" + bounds.map(v => v.toFixed(2)).join(",") + "；z" + m.minzoom + "–" + m.maxzoom + "）", id));
       }
       for (const source of config.sources) {

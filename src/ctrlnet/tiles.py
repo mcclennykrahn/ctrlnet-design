@@ -142,3 +142,88 @@ def render_native_overlay(path, bounds, crs, size=512):
     buf = io.BytesIO()
     Image.fromarray(np.moveaxis(target, 0, -1)).save(buf, format='PNG')
     return buf.getvalue()
+
+
+def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096):
+    """Warp a local uint8 RGB/RGBA GeoTIFF into bounded, transparent PNG tiles.
+
+    No remote sources or overwrite. Publish only a complete cache; retain nodata and
+    alpha through GDAL's warped VRT rather than allocating the full warped raster.
+    """
+    import os
+    import tempfile
+    import rasterio
+    from rasterio.enums import ColorInterp, Resampling
+    from rasterio.vrt import WarpedVRT
+    from rasterio.warp import transform_bounds
+
+    source, path = Path(source), Path(path)
+    if not source.is_file():
+        raise ValueError('需要本地 GeoTIFF 文件')
+    if path.exists():
+        raise ValueError('输出文件已存在')
+    if not attribution or not attribution.strip():
+        raise ValueError('需要影像来源 / 许可说明 attribution')
+    if max_tiles < 1:
+        raise ValueError('max_tiles 必须为正数')
+    zooms = sorted(set(zooms))
+    if not zooms:
+        raise ValueError('至少指定一个 zoom')
+    for z in zooms:
+        xyz_to_tms(z, 0)
+    temporary = None
+    try:
+        with rasterio.open(source) as src:
+            if src.driver != 'GTiff' or src.crs is None:
+                raise ValueError('需要带 CRS 的 GeoTIFF')
+            expected = (ColorInterp.red, ColorInterp.green, ColorInterp.blue)
+            if (src.count not in (3, 4) or src.colorinterp[:3] != expected
+                    or (src.count == 4 and src.colorinterp[3] != ColorInterp.alpha)
+                    or any(dtype != 'uint8' for dtype in src.dtypes)):
+                raise ValueError('仅支持 uint8 RGB / RGBA 正射影像')
+            # Reject pole/dateline-spanning footprints rather than silently clipping them.
+            west, south, east, north = transform_bounds(src.crs, 'EPSG:4326', *src.bounds, densify_pts=41)
+            if not (-180 <= west < east <= 180 and -85.05112878 <= south < north <= 85.05112878):
+                raise ValueError('影像范围必须在 Web Mercator 覆盖内且不跨日期变更线')
+            left, bottom, right, top = transform_bounds(src.crs, 'EPSG:3857', *src.bounds, densify_pts=41)
+            limit = WEB_MERCATOR_LIMIT
+            jobs = []
+            for z in zooms:
+                n, span = 2**z, 2*limit/2**z
+                x0, x1 = max(0, math.floor((left+limit)/span)), min(n-1, math.ceil((right+limit)/span)-1)
+                y0, y1 = max(0, math.floor((limit-top)/span)), min(n-1, math.ceil((limit-bottom)/span)-1)
+                if len(jobs)+(x1-x0+1)*(y1-y0+1) > max_tiles:
+                    raise ValueError('瓦片数量超过上限；请减小 zoom 或裁剪影像')
+                jobs.extend((z, x, y) for x in range(x0, x1+1) for y in range(y0, y1+1))
+            fd, temporary = tempfile.mkstemp(prefix='.orthophoto-', suffix='.mbtiles', dir=path.parent)
+            os.close(fd)
+            with MBTiles(temporary) as db:
+                db.set_metadata({'name': path.stem, 'attribution': attribution.strip(),
+                                 'description': 'Local orthophoto GeoTIFF import',
+                                 'bounds': ','.join(map(str, (west, south, east, north))),
+                                 'minzoom': min(zooms), 'maxzoom': max(zooms)})
+                for z, x, y in jobs:
+                    span = 2*limit/2**z
+                    tile_left, tile_top = -limit+x*span, limit-y*span
+                    # WarpedVRT disallows boundless reads: a tile-sized destination VRT
+                    # supplies transparent pixels outside the source footprint.
+                    from rasterio.transform import from_bounds as affine_bounds
+                    with WarpedVRT(src, crs='EPSG:3857', transform=affine_bounds(
+                            tile_left, tile_top-span, tile_left+span, tile_top, 256, 256),
+                            width=256, height=256, add_alpha=src.count == 3,
+                            resampling=Resampling.bilinear) as tile_vrt:
+                        pixels = tile_vrt.read()
+                    if not pixels[3].any():
+                        continue
+                    buffer = io.BytesIO()
+                    Image.fromarray(np.moveaxis(pixels, 0, -1)).save(buffer, format='PNG')
+                    db.put_tile(z, x, y, buffer.getvalue())
+                count = db.connection.execute('SELECT count(*) FROM tiles').fetchone()[0]
+                if not count:
+                    raise ValueError('指定 zoom 未产生可见像素；请提高 zoom')
+            # Atomic no-clobber publication on the same filesystem.
+            os.link(temporary, path)
+            return count
+    finally:
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)

@@ -1,0 +1,110 @@
+"""Synthetic georeferenced imagery; no external imagery/accuracy claims."""
+import io
+import numpy as np
+import pytest
+import rasterio
+from rasterio.transform import from_bounds
+from PIL import Image
+from ctrlnet.tiles import MBTiles, orthophoto_to_mbtiles, WEB_MERCATOR_LIMIT
+from ctrlnet.cli import main
+
+
+def raster(path, *, crs='EPSG:3857', count=3, dtype='uint8', alpha=False):
+    limit = WEB_MERCATOR_LIMIT
+    data = np.zeros((count, 256, 256), dtype=dtype)
+    data[0] = 200
+    data[1] = 70
+    data[2] = 20
+    if count == 4:
+        data[3, :, 128:] = 255
+    with rasterio.open(path, 'w', driver='GTiff', width=256, height=256,
+                       count=count, dtype=dtype, crs=crs,
+                       transform=from_bounds(0, 0, limit, limit, 256, 256)) as dst:
+        dst.write(data)
+
+
+def test_exact_tile_georeferencing_and_cli(tmp_path, capsys):
+    src, out = tmp_path/'ortho.tif', tmp_path/'ortho.mbtiles'
+    raster(src)
+    assert main(['tiles', 'import-orthophoto', str(src), str(out), '--min-zoom', '1',
+                 '--max-zoom', '1', '--attribution', 'Synthetic fixture, test use']) == 0
+    with MBTiles(out, readonly=True) as db:
+        assert db.metadata['attribution'] == 'Synthetic fixture, test use'
+        assert db.metadata['name'] == 'ortho'
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        np.testing.assert_array_equal(tile[128, 128], [200, 70, 20, 255])
+        assert db.get_tile(1, 0, 1) is None
+        assert db.connection.execute('SELECT count(*) FROM tiles').fetchone()[0] == 1
+    before = out.read_bytes()
+    with pytest.raises(ValueError, match='已存在'):
+        orthophoto_to_mbtiles(src, out, [1], attribution='test')
+    assert out.read_bytes() == before
+
+
+def test_alpha_partial_coverage(tmp_path):
+    src, out = tmp_path/'alpha.tif', tmp_path/'alpha.mbtiles'
+    raster(src, count=4)
+    orthophoto_to_mbtiles(src, out, [0, 1], attribution='test')
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        assert tile[128, 64, 3] == 0
+        assert tile[128, 192, 3] == 255
+        world = np.array(Image.open(io.BytesIO(db.get_tile(0, 0, 0))))
+        assert world[192, 64, 3] == 0
+        assert world[64, 224, 3] == 255
+
+
+def test_geographic_reprojection_and_mask(tmp_path):
+    src, out = tmp_path/'geo.tif', tmp_path/'geo.mbtiles'
+    with rasterio.open(src, 'w', driver='GTiff', width=32, height=32, count=3,
+                       dtype='uint8', crs='EPSG:4326', nodata=0,
+                       transform=from_bounds(10, 10, 20, 20, 32, 32)) as dst:
+        data = np.full((3, 32, 32), 170, dtype='uint8')
+        data[:, :16] = 0
+        dst.write(data)
+    orthophoto_to_mbtiles(src, out, [4], attribution='synthetic')
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(4, 8, 7))))
+        # Independent lon/lat -> XYZ pixel calculation.
+        def pixel(lon, lat):
+            x = (lon+180)/360*16
+            y = (1-np.arcsinh(np.tan(np.radians(lat)))/np.pi)/2*16
+            return tile[int((y-7)*256), int((x-8)*256)]
+        assert pixel(15, 12)[3] == 255
+        assert pixel(15, 18)[3] == 0
+        assert pixel(5, 12)[3] == 0
+
+
+@pytest.mark.parametrize('case', ['limit', 'empty', 'attribution', 'crs', 'dtype'])
+def test_invalid_import_leaves_no_output(tmp_path, case):
+    src, out = tmp_path/'src.tif', tmp_path/'out.mbtiles'
+    raster(src, crs=None if case == 'crs' else 'EPSG:3857',
+           dtype='uint16' if case == 'dtype' else 'uint8')
+    with pytest.raises(ValueError):
+        orthophoto_to_mbtiles(src, out, [] if case == 'empty' else [1, 2],
+            attribution='' if case == 'attribution' else 'test',
+            max_tiles=1 if case == 'limit' else 100)
+    assert not out.exists()
+    assert not list(tmp_path.glob('.orthophoto-*'))
+
+
+def test_mask_and_atomic_failure(tmp_path, monkeypatch):
+    src, out = tmp_path/'mask.tif', tmp_path/'mask.mbtiles'
+    raster(src)
+    with rasterio.open(src, 'r+') as dst:
+        mask = np.full((256, 256), 255, dtype='uint8')
+        mask[:, :128] = 0
+        dst.write_mask(mask)
+    orthophoto_to_mbtiles(src, out, [1], attribution='test')
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        assert tile[128, 64, 3] == 0
+        assert tile[128, 192, 3] == 255
+    out.unlink()
+    def fail(*args, **kwargs):
+        raise OSError('simulated write failure')
+    monkeypatch.setattr(MBTiles, 'put_tile', fail)
+    with pytest.raises(OSError, match='simulated'):
+        orthophoto_to_mbtiles(src, out, [1], attribution='test')
+    assert not out.exists()
+    assert not list(tmp_path.glob('.orthophoto-*'))

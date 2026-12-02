@@ -248,7 +248,28 @@ def new_main(argv=None):
 
 
 def tiles_main(argv=None):
-    parser = argparse.ArgumentParser(prog="ctrlnet tiles", description="检查离线 MBTiles 或导出 XYZ PNG/JPEG 目录（需要 tiles extra）")
+    if argv and argv[0] == "import-orthophoto":
+        parser = argparse.ArgumentParser(prog="ctrlnet tiles import-orthophoto")
+        parser.add_argument("source", type=Path, help="本地 uint8 RGB/RGBA GeoTIFF")
+        parser.add_argument("output", type=Path, help="新 MBTiles 文件（不覆盖）")
+        parser.add_argument("--min-zoom", type=int, required=True)
+        parser.add_argument("--max-zoom", type=int, required=True)
+        parser.add_argument("--max-tiles", type=int, default=4096)
+        parser.add_argument("--attribution", required=True, help="来源与许可说明；仅导入获准缓存的影像")
+        args = parser.parse_args(argv[1:])
+        from .tiles import orthophoto_to_mbtiles
+        try:
+            if not 0 <= args.min_zoom <= args.max_zoom <= 30:
+                raise ValueError("需要 0 <= min-zoom <= max-zoom <= 30")
+            count = orthophoto_to_mbtiles(args.source, args.output,
+                range(args.min_zoom, args.max_zoom+1), attribution=args.attribution,
+                max_tiles=args.max_tiles)
+        except (ValueError, OSError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({"path": str(args.output), "count": count}, ensure_ascii=False))
+        return 0
+    parser = argparse.ArgumentParser(prog="ctrlnet tiles", description="检查离线 MBTiles、导出 XYZ；import-orthophoto 导入 GeoTIFF（需要 tiles extra）")
     parser.add_argument("path", type=Path, help="MBTiles 文件")
     parser.add_argument("--out", type=Path, help="可选 XYZ 导出目录")
     args = parser.parse_args(argv)
