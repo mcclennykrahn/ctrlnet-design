@@ -279,7 +279,7 @@ def new_main(argv=None):
 def tiles_main(argv=None):
     if argv and argv[0] == "import-orthophoto":
         parser = argparse.ArgumentParser(prog="ctrlnet tiles import-orthophoto")
-        parser.add_argument("source", type=Path, help="本地 uint8 RGB/RGBA 或灰度（可含 alpha）GeoTIFF")
+        parser.add_argument("source", type=Path, help="本地 uint8 RGB/RGBA、灰度（可含 alpha）或调色板 GeoTIFF")
         parser.add_argument("output", type=Path, help="新 MBTiles 文件（不覆盖）")
         parser.add_argument("--min-zoom", type=int, required=True)
         parser.add_argument("--max-zoom", type=int, required=True)

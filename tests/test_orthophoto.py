@@ -142,13 +142,30 @@ def test_grayscale_intensity_and_transparency(tmp_path, mode):
             np.testing.assert_array_equal(tile[128, 64, :3], [0, 0, 0])
 
 
-def test_palette_is_rejected_without_output(tmp_path):
+@pytest.mark.parametrize('coverage', ['plain', 'nodata', 'mask'])
+def test_palette_colors_and_coverage(tmp_path, coverage):
     src, out = tmp_path/'palette.tif', tmp_path/'palette.mbtiles'
-    with rasterio.open(src, 'w', driver='GTiff', width=16, height=16,
-                       count=1, dtype='uint8', crs='EPSG:4326',
-                       transform=from_bounds(10, 10, 20, 20, 16, 16)) as dst:
-        dst.write(np.ones((1, 16, 16), dtype='uint8'))
-        dst.write_colormap(1, {0: (0, 0, 0, 255), 1: (255, 0, 0, 255)})
-    with pytest.raises(ValueError, match='uint8'):
-        orthophoto_to_mbtiles(src, out, [4], attribution='test')
-    assert not out.exists()
+    with rasterio.open(src, 'w', driver='GTiff', width=256, height=256,
+                       count=1, dtype='uint8', crs='EPSG:3857',
+                       nodata=0 if coverage == 'nodata' else None,
+                       transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT,
+                                             WEB_MERCATOR_LIMIT, 256, 256)) as dst:
+        indices = np.zeros((1, 256, 256), dtype='uint8')
+        indices[:, :, 128:] = 7
+        dst.write(indices)
+        dst.write_colormap(1, {0: (0, 0, 0, 255), 7: (23, 179, 91, 255)})
+        if coverage == 'mask':
+            mask = np.full((256, 256), 255, dtype='uint8')
+            mask[:, :128] = 0
+            dst.write_mask(mask)
+    orthophoto_to_mbtiles(src, out, [0, 1], attribution='Synthetic palette fixture')
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        np.testing.assert_array_equal(tile[128, 192], [23, 179, 91, 255])
+        assert tile[128, 64, 3] == (255 if coverage == 'plain' else 0)
+        if coverage == 'plain':
+            np.testing.assert_array_equal(tile[128, 64], [0, 0, 0, 255])
+        world = np.array(Image.open(io.BytesIO(db.get_tile(0, 0, 0))))
+        assert world[192, 64, 3] == 0
+        np.testing.assert_array_equal(world[64, 224], [23, 179, 91, 255])
+        assert set(map(tuple, world[world[:, :, 3] > 0, :3])) <= {(0, 0, 0), (23, 179, 91)}

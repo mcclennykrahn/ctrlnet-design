@@ -20,19 +20,24 @@ env = isolated_environment()
 env['PYTHONPATH'] = str(ROOT / 'src')
 cache = Path(env['CTRLNET_DB']).parent / 'orthophoto_test.mbtiles'
 source = cache.with_suffix('.tif')
+palette = os.environ.get('CTRLNET_E2E_PALETTE') == '1'
 gray = os.environ.get('CTRLNET_E2E_GRAYSCALE') == '1'
 label = 'Synthetic grayscale orthophoto fixture' if gray else 'Synthetic orthophoto fixture'
-with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=1 if gray else 3,
+if palette:
+    label = 'Synthetic palette orthophoto fixture'
+with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=1 if gray or palette else 3,
                    dtype='uint8', crs='EPSG:4326',
                    transform=from_bounds(70, 15, 140, 55, 512, 512)) as dst:
-    pixels = np.zeros((1 if gray else 3, 512, 512), dtype='uint8')
-    if gray:
+    pixels = np.zeros((1 if gray or palette else 3, 512, 512), dtype='uint8')
+    if gray or palette:
         pixels[0] = np.indices((512, 512))[1] % 256
     else:
         pixels[0] = 30
         pixels[1] = 120
         pixels[2] = np.indices((512, 512))[1] % 256
     dst.write(pixels)
+    if palette:
+        dst.write_colormap(1, {i: (i, 255-i, 100, 255) for i in range(256)})
 assert main(['tiles', 'import-orthophoto', str(source), str(cache), '--min-zoom', '4',
              '--max-zoom', '6', '--attribution', label + '; test use only']) == 0
 port = _free_port()
@@ -43,7 +48,7 @@ try:
     _wait_server(base + '/api/health')
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=chrome_executable(), args=['--no-sandbox'])
-        for path, selector in [('/', '#dashboard-basemap'), ('/thesis', '#basemap-select')]:
+        for path, selector in [('/', '#dashboard-basemap'), ('/editor', '#basemap-select'), ('/thesis', '#basemap-select')]:
             page = browser.new_page(viewport={'width': 1440, 'height': 900})
             responses, errors = [], []
             page.on('pageerror', lambda err: errors.append(str(err)))
@@ -68,7 +73,7 @@ try:
                 page.uncheck('#basemap-dem-overlay')
                 assert page.locator('#map img.leaflet-image-layer').count() == 0
             assert not errors, errors
-            page.screenshot(path=str(out / ('dashboard-orthophoto.png' if path == '/' else 'editor-orthophoto.png')))
+            page.screenshot(path=str(out / ('dashboard-orthophoto.png' if path == '/' else path.strip('/') + '-orthophoto.png')))
             print(f'{path}: {rendered} synthetic GeoTIFF tiles rendered; HTTP image/png; no page errors')
             page.close()
         browser.close()
