@@ -108,5 +108,5 @@ def test_frontend_prefers_file_and_persists_via_put():
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "state.project.basemap_preference" in app_js and '"/api/project/basemap"' in app_js
     thesis_js = (STATIC / "thesis.js").read_text(encoding="utf-8")
-    assert "state.data.basemap_preference" in thesis_js and '"/api/thesis/basemap"' in thesis_js
+    assert "state.data.basemap_preference" in thesis_js and 'API + "/basemap"' in thesis_js and 'api: "/api/thesis"' in thesis_js  # 同一脚本：默认论文前缀，/editor 由 window.CTRLNET_EDITOR 覆盖
     assert "applyBasemapPreference" in thesis_js

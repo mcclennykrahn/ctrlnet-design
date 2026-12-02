@@ -174,11 +174,15 @@ def create_app(
     thesis_db: Optional[Path | str] = None,
     tiles_dir: Optional[Path | str] = None,
     thesis: Optional[bool] = None,
+    editor_db: Optional[Path | str] = None,
 ) -> FastAPI:
     """构建应用。
 
     ``thesis``：是否挂载 ``/thesis`` 论文模式（默认 True，可用环境变量 ``CTRLNET_THESIS=0`` 关闭）。
     关闭后主应用不加载任何论文专用模块、不创建论文 SQLite，``/api/features`` 报告 ``thesis=false``。
+
+    中性编辑器 ``/editor``（API ``/api/editor/*``、共享工程 ``/api/editor/engineering/*``）始终可用，
+    且不依赖论文服务；其 SQLite 由 ``editor_db``（或 ``CTRLNET_EDITOR_DB``）指定，首次使用时才创建。
     """
     if thesis is None:
         thesis = os.environ.get("CTRLNET_THESIS", "1").strip().lower() not in ("0", "false", "no", "off")
@@ -253,7 +257,12 @@ def create_app(
 
     app.state.store = store
     app.state.thesis = None
-    app.state.features = {"thesis": bool(thesis)}
+    app.state.features = {
+        "thesis": bool(thesis),
+        "editor": True,
+        "editor_url": "/editor",
+        "engineering_base": "/api/engineering" if thesis else "/api/editor/engineering",
+    }
 
     @app.get("/api/features")
     def features():
@@ -1133,6 +1142,8 @@ def create_app(
             headers={"Cache-Control": "public, max-age=3600"},
         )
 
+    from .editor_mount import mount_editor
+    mount_editor(app, editor_db, store.project_path)
     if thesis:
         from .thesis_mount import mount_thesis
         mount_thesis(app, thesis_db)

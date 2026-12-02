@@ -1,6 +1,7 @@
-"""Chromium check for product mode: ``ctrlnet-web --no-thesis`` hides the thesis entry and bridge panel.
+"""Chromium check for product mode: ``ctrlnet-web --no-thesis`` replaces the thesis entry with the neutral editor.
 
-Default mode must still show both; --no-thesis must not create the thesis SQLite or load /thesis.
+Default mode must still show the thesis entry; --no-thesis must not create the thesis SQLite or load /thesis,
+keeps the engineering panel (neutral bridge) and points the editor entry at /editor.
 """
 import os
 import shutil
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 tmp = Path(tempfile.mkdtemp(prefix='ctrlnet-nothesis-'))
 project = tmp / 'demo.sqlite'
 shutil.copy(ROOT / 'data/sample/demo_project.sqlite', project)
-env = dict(os.environ, CTRLNET_THESIS_DB=str(tmp / 'thesis.sqlite'))
+env = dict(os.environ, CTRLNET_THESIS_DB=str(tmp / 'thesis.sqlite'), CTRLNET_EDITOR_DB=str(tmp / 'editor.sqlite'))
 env['PYTHONPATH'] = str(ROOT / 'src') + os.pathsep + env.get('PYTHONPATH', '')
 
 
@@ -39,6 +40,10 @@ def run(extra):
             page.wait_for_timeout(800)
             result = dict(panel=page.evaluate('!!document.getElementById("engineering-panel")'),
                           entry=page.evaluate('document.querySelectorAll(".editor-entry").length'),
+                          href=page.evaluate('(document.querySelector(".editor-entry") || {}).getAttribute ? document.querySelector(".editor-entry").getAttribute("href") : null'),
+                          text=page.evaluate('(document.querySelector(".editor-entry") || {textContent: ""}).textContent'),
+                          panel_text=page.evaluate('(document.getElementById("engineering-panel") || {innerText: ""}).innerText'),
+                          editor=page.request.get(base + '/editor').status,
                           thesis=page.request.get(base + '/thesis').status, errors=errors)
             browser.close()
         return result
@@ -49,12 +54,15 @@ def run(extra):
 
 default = run([])
 assert default['panel'] and default['entry'] == 1 and default['thesis'] == 200 and not default['errors'], default
+assert default['href'] == '/thesis' and '论文编辑器' in default['text'] and default['editor'] == 200, default
 assert (tmp / 'thesis.sqlite').exists()
 (tmp / 'thesis.sqlite').unlink()
 for suffix in ('-wal', '-shm'):
     (tmp / f'thesis.sqlite{suffix}').unlink(missing_ok=True)
 product = run(['--no-thesis'])
-assert not product['panel'] and product['entry'] == 0 and product['thesis'] == 404 and not product['errors'], product
+assert product['panel'] and product['entry'] == 1 and product['thesis'] == 404 and not product['errors'], product
+assert product['href'] == '/editor' and '论文' not in product['text'] and product['editor'] == 200, product
+assert '论文' not in product['panel_text'], product['panel_text'][:200]
 assert not (tmp / 'thesis.sqlite').exists(), 'thesis SQLite must not be created in --no-thesis mode'
-print('OK', default, product)
+print('OK', {k: v for k, v in default.items() if k != 'panel_text'}, {k: v for k, v in product.items() if k != 'panel_text'})
 shutil.rmtree(tmp, ignore_errors=True)

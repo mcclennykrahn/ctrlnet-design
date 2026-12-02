@@ -21,7 +21,8 @@ from ctrlnet.webmap.app import create_app
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "src" / "ctrlnet" / "webmap"
 DEMO_DB = ROOT / "data" / "sample" / "demo_project.sqlite"
-NEUTRAL = ("app.py", "project_bridge.py", "scenario_tree.py", "editor_core.py", "state.py", "estimation.py")
+NEUTRAL = ("app.py", "project_bridge.py", "scenario_tree.py", "editor_core.py", "editor_service.py", "editor_web.py",
+           "editor_mount.py", "state.py", "estimation.py")
 THESIS_ONLY = {"thesis_web", "thesis_mount", "ThesisService", "create_thesis_router", "ThesisRepository"}
 
 
@@ -57,16 +58,19 @@ def test_product_app_without_thesis_loads_no_thesis_modules_and_writes_nothing(t
     project = tmp_path / "demo.sqlite"
     shutil.copy(DEMO_DB, project)
     thesis_db = tmp_path / "must_not_exist.sqlite"
+    editor_db = tmp_path / "editor_lazy.sqlite"
     script = textwrap.dedent(f"""
         import json, sys
         from fastapi.testclient import TestClient
         from ctrlnet.webmap.app import create_app
-        app = create_app({str(project)!r}, thesis_db={str(thesis_db)!r}, thesis=False)
+        app = create_app({str(project)!r}, thesis_db={str(thesis_db)!r}, thesis=False, editor_db={str(editor_db)!r})
         with TestClient(app) as c:
             out = dict(
                 features=c.get('/api/features').json(),
                 root=c.get('/').status_code,
                 dashboard=c.get('/dashboard').status_code,
+                editor_page=c.get('/editor').status_code,
+                editor_state=c.get('/api/editor/state').status_code,
                 thesis_page=c.get('/thesis').status_code,
                 thesis_state=c.get('/api/thesis/state').status_code,
                 thesis_examples=c.get('/api/thesis/examples').status_code,
@@ -74,14 +78,15 @@ def test_product_app_without_thesis_loads_no_thesis_modules_and_writes_nothing(t
                 state_attr=app.state.thesis is None,
             )
         out['loaded'] = sorted(m for m in sys.modules if m.startswith('ctrlnet.webmap.') and
-                               any(t in m for t in ('thesis_web', 'thesis_mount', 'project_bridge')))
+                               any(t in m for t in ('thesis_web', 'thesis_mount')))
         print(json.dumps(out))
     """)
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-2000:]
     out = json.loads(result.stdout.strip().splitlines()[-1])
-    assert out["features"] == {"thesis": False}
-    assert out["root"] == out["dashboard"] == 200
+    assert out["features"] == {"thesis": False, "editor": True, "editor_url": "/editor",
+                               "engineering_base": "/api/editor/engineering"}
+    assert out["root"] == out["dashboard"] == out["editor_page"] == out["editor_state"] == 200
     assert out["thesis_page"] == out["thesis_state"] == out["thesis_examples"] == out["engineering"] == 404
     assert out["state_attr"] is True
     assert out["loaded"] == []
@@ -91,12 +96,12 @@ def test_product_app_without_thesis_loads_no_thesis_modules_and_writes_nothing(t
 def test_env_switch_disables_thesis(tmp_path, monkeypatch):
     monkeypatch.setenv("CTRLNET_THESIS", "0")
     with TestClient(create_app(DEMO_DB, thesis_db=tmp_path / "t.sqlite")) as c:
-        assert c.get("/api/features").json() == {"thesis": False}
+        assert c.get("/api/features").json()["thesis"] is False
         assert c.get("/thesis").status_code == 404
     assert not (tmp_path / "t.sqlite").exists()
     # explicit argument beats the environment
     with TestClient(create_app(DEMO_DB, thesis_db=tmp_path / "t2.sqlite", thesis=True)) as c:
-        assert c.get("/api/features").json() == {"thesis": True}
+        assert c.get("/api/features").json()["thesis"] is True
         assert c.get("/thesis").status_code == 200
 
 
@@ -113,7 +118,7 @@ def client(tmp_path):
 
 
 def test_default_mode_keeps_thesis_page_and_apis_and_presets_no_data(client):
-    assert client.get("/api/features").json() == {"thesis": True}
+    assert client.get("/api/features").json()["thesis"] is True
     page = client.get("/thesis")
     assert page.status_code == 200 and 'id="map"' in page.text
     state = client.get("/api/thesis/state").json()
@@ -156,7 +161,7 @@ def test_core_state_is_neutral_but_thesis_state_adds_basemap():
     state = editor_core._empty_state()
     assert state["name"] == "未命名工程" and state["points"] == []
     core = editor_core._public_state(state)
-    assert "basemap" not in core
+    assert "basemap" not in core  # 核心只有纯状态；中性服务与论文服务各自追加底图字段
     assert "basemap" in thesis_web._public_state(thesis_web._empty_state())
     assert thesis_web._empty_state()["name"] == "未命名论文工程"
     assert thesis_web.ThesisError is editor_core.EditorError

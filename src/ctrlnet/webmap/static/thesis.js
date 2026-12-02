@@ -3,6 +3,11 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
+  // 同一份脚本驱动 /thesis（论文模式，默认）与 /editor（中性编辑页，页面先设置 window.CTRLNET_EDITOR）。
+  const CFG = Object.assign({ api: "/api/thesis", neutral: false, scope: "editor:thesis", newName: "未命名论文工程",
+    exportName: "thesis-project.json" }, window.CTRLNET_EDITOR || {});
+  const API = CFG.api;
+  const OFFLINE_LABEL = CFG.neutral ? "无底图" : "离线 DEM";
   const state = {
     data: null,
     map: null,
@@ -103,7 +108,7 @@
     L.control.zoom({ position: "topleft" }).addTo(map);
     L.control
       .attribution({ position: "bottomleft", prefix: false })
-      .addAttribution("Copernicus DEM · 本地离线渲染")
+      .addAttribution(CFG.neutral ? "本地离线" : "Copernicus DEM · 本地离线渲染")
       .addTo(map);
     L.control
       .scale({ position: "bottomleft", metric: true, imperial: false, maxWidth: 170 })
@@ -124,17 +129,17 @@
     map.fitBounds(imageBounds);
 
     const badge = L.DomUtil.create("div", "map-badge-map");
-    badge.textContent = "离线 DEM";
+    badge.textContent = OFFLINE_LABEL;
     map.getContainer().appendChild(badge);
 
     // 轻量经纬网，帮助辨认徐州示例区域。
     const grid = L.layerGroup().addTo(map);
-    for (let lon = Math.ceil(west * 20) / 20; lon < east; lon += 0.05) {
+    for (let lon = Math.ceil(west * 20) / 20; !CFG.neutral && lon < east; lon += 0.05) {
       L.polyline([[south, lon], [north, lon]], {
         color: "#c5cec0", weight: 0.6, opacity: 0.5, dashArray: "2 5", interactive: false,
       }).addTo(grid);
     }
-    for (let lat = Math.ceil(south * 20) / 20; lat < north; lat += 0.05) {
+    for (let lat = Math.ceil(south * 20) / 20; !CFG.neutral && lat < north; lat += 0.05) {
       L.polyline([[lat, west], [lat, east]], {
         color: "#c5cec0", weight: 0.6, opacity: 0.5, dashArray: "2 5", interactive: false,
       }).addTo(grid);
@@ -158,15 +163,16 @@
     const B = window.CtrlnetBasemaps;
     const select = $("basemap-select"), status = $("basemap-status"), licence = $("basemap-licence");
     const overlayBox = $("basemap-dem-overlay"), overlayOpacity = $("basemap-dem-opacity"), overlayWrap = $("basemap-overlay");
-    const scope = "editor:thesis";
+    const scope = CFG.scope;
     const imageBounds = [[state.baseBounds[1], state.baseBounds[0]], [state.baseBounds[3], state.baseBounds[2]]];
-    const bases = { offline: state.offlineBase }, meta = { offline: { label: "离线 DEM", kind: "dem" } };
+    const bases = { offline: state.offlineBase }, meta = { offline: { label: OFFLINE_LABEL, kind: "dem" } };
     let active = "offline", watch = null, generation = 0, resources = [];
     // Own pane between tiles (200) and vectors (400) so points/lines stay above the hillshade.
     if (!state.map.getPane("demOverlayPane")) state.map.createPane("demOverlayPane").style.zIndex = 250;
-    const demOverlay = L.imageOverlay("/api/thesis/basemap.png", imageBounds, { opacity: 0.35, interactive: false, pane: "demOverlayPane" });
+    const demUrl = CFG.neutral ? "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=" : "/api/thesis/basemap.png";
+    const demOverlay = L.imageOverlay(demUrl, imageBounds, { opacity: 0.35, interactive: false, pane: "demOverlayPane" });
     const pref = B.mergePreference(B.loadPreference(scope), state.data && state.data.basemap_preference);
-    const persist = B.makePersister(scope, "/api/thesis/basemap", (ok, message) => {
+    const persist = B.makePersister(scope, API + "/basemap", (ok, message) => {
       window.ctrlnetBasemapSaved = { ok, message, at: Date.now() };
       if (!ok) console.warn("底图选择未写入工程草稿（仅保存在浏览器）：" + message);
     });
@@ -174,7 +180,7 @@
     overlayBox.checked = pref.demOverlay === true;
 
     function syncOverlay() {
-      const usable = active !== "offline";
+      const usable = active !== "offline" && !CFG.neutral;
       overlayWrap.hidden = !usable;
       demOverlay.setOpacity(Number(overlayOpacity.value) / 100);
       if (usable && overlayBox.checked) demOverlay.addTo(state.map); else state.map.removeLayer(demOverlay);
@@ -196,7 +202,7 @@
       if (bases[id]) bases[id].addTo(state.map);
       syncOverlay();
       if (id === "offline") {
-        status.textContent = prefix + "离线 DEM · 不请求网络";
+        status.textContent = prefix + OFFLINE_LABEL + " · 不请求网络";
         window.ctrlnetBasemap.state = "ready";
         return;
       }
@@ -217,7 +223,7 @@
         onFail: (reason) => {
           if (gen !== generation) return;
           const next = source.kind === "mbtiles" ? "offline" : B.pickOfflineFallback(resources, state.map.getBounds());
-          activate(next, { failure: source.label + " 瓦片未加载（" + reason + "），已回退" + (next === "offline" ? "离线 DEM" : "本地 MBTiles") });
+          activate(next, { failure: source.label + " 瓦片未加载（" + reason + "），已回退" + (next === "offline" ? OFFLINE_LABEL : "本地 MBTiles") });
         },
       });
     }
@@ -227,7 +233,7 @@
       select.textContent = "";
       const offlineGroup = document.createElement("optgroup"); offlineGroup.label = "离线（无需网络）";
       const onlineGroup = document.createElement("optgroup"); onlineGroup.label = "在线实景 / 地图（需联网）";
-      offlineGroup.append(new Option("离线 DEM", "offline"));
+      offlineGroup.append(new Option(OFFLINE_LABEL, "offline"));
       for (const resource of resources) {
         const m = resource.metadata, bounds = B.parseBounds(m.bounds);
         const id = "mbtiles:" + resource.name;
@@ -255,7 +261,7 @@
         if (filePref.basemap && bases[filePref.basemap] && filePref.basemap !== active) activate(filePref.basemap);
         else syncOverlay();
       };
-    } catch (err) { status.textContent = "底图配置失败；保留离线 DEM：" + err.message; }
+    } catch (err) { status.textContent = "底图配置失败；保留" + OFFLINE_LABEL + "：" + err.message; }
   }
 
   async function importCoordinateFile(event) {
@@ -266,7 +272,7 @@
       const text = await file.text();
       if (!window.confirm("导入将覆盖当前点/线/角/观测；请先命名保存。继续？")) return;
       setBusy(true);
-      const payload = await api("/api/thesis/import/coordinates", {method: "POST", body: {text, name: file.name}});
+      const payload = await api(API + "/import/coordinates", {method: "POST", body: {text, name: file.name}});
       state.nameDirty = false;
       state.gradeTouched = false;
       applyState(payload, {fit:true});
@@ -279,7 +285,7 @@
     if (state.busy) return;
     try {
       setBusy(true);
-      const payload = await api("/api/thesis/points", {
+      const payload = await api(API + "/points", {
         method: "POST",
         body: { lon: event.latlng.lng, lat: event.latlng.lat, snap_m:Number($("snap-m").value), snap_geometry_m:Number($("snap-geometry-m").value) },
       });
@@ -344,7 +350,7 @@
         setBusy(true);
         try {
           const ll = marker.getLatLng();
-          const payload = await api(`/api/thesis/points/${encodeURIComponent(point.id)}`, {
+          const payload = await api(`${API}/points/${encodeURIComponent(point.id)}`, {
             method:"PATCH", body:{lon:ll.lng, lat:ll.lat, snap_m:Number($("snap-m").value), snap_geometry_m:Number($("snap-geometry-m").value)}
           });
           applyState(payload); toast("已移动并按工程米制网格吸附；线角已刷新，请重新计算精度");
@@ -735,7 +741,7 @@
       },
       extra || {}
     );
-    const payloadState = await api("/api/thesis/network", { method: "POST", body: payload });
+    const payloadState = await api(API + "/network", { method: "POST", body: payload });
     const keep = Boolean(state.lastResult);
     applyState(payloadState, { keepResult: keep });
     if (keep) drawEllipses();
@@ -750,7 +756,7 @@
     }
     try {
       setBusy(true);
-      const payload = await api("/api/thesis/lines", {
+      const payload = await api(API + "/lines", {
         method: "POST",
         body: { from: String(from), to: String(to) },
       });
@@ -776,7 +782,7 @@
     }
     try {
       setBusy(true);
-      const payload = await api("/api/thesis/angles", {
+      const payload = await api(API + "/angles", {
         method: "POST",
         body: {
           backsight: String(backsight),
@@ -813,7 +819,7 @@
   async function toggleFixed(id, fixed) {
     try {
       setBusy(true);
-      const payload = await api(`/api/thesis/points/${encodeURIComponent(id)}`, {
+      const payload = await api(`${API}/points/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: { fixed },
       });
@@ -828,7 +834,7 @@
   async function deletePoint(id) {
     try {
       setBusy(true);
-      const payload = await api(`/api/thesis/points/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const payload = await api(`${API}/points/${encodeURIComponent(id)}`, { method: "DELETE" });
       applyState(payload);
       toast("已删除点及关联线、角");
     } catch (err) {
@@ -841,7 +847,7 @@
   async function deleteLine(id) {
     try {
       setBusy(true);
-      const payload = await api(`/api/thesis/lines/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const payload = await api(`${API}/lines/${encodeURIComponent(id)}`, { method: "DELETE" });
       applyState(payload);
       toast("已删除线");
     } catch (err) {
@@ -854,7 +860,7 @@
   async function deleteAngle(id) {
     try {
       setBusy(true);
-      const payload = await api(`/api/thesis/angles/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const payload = await api(`${API}/angles/${encodeURIComponent(id)}`, { method: "DELETE" });
       applyState(payload);
       toast("已删除角");
     } catch (err) {
@@ -898,7 +904,7 @@
     }
     $("result-message").textContent = message;
     $("result-note").textContent =
-      `Qxx/Qyy 为论文截图数值口径；严格 mm²：Qxx=${num(result.qxx_mm2, 4)}，` +
+      `${CFG.neutral ? "Qxx/Qyy 为缩放数值口径" : "Qxx/Qyy 为论文截图数值口径"}；严格 mm²：Qxx=${num(result.qxx_mm2, 4)}，` +
       `Qyy=${num(result.qyy_mm2, 4)}，M=${num(result.mp_mm, 2)} mm。` +
       `B 矩阵 ${result.B_shape[0]}×${result.B_shape[1]}，秩 ${result.rank}。`;
 
@@ -934,7 +940,7 @@
       setBusy(true);
       hideResult();
       await syncNetwork();
-      const result = await api("/api/thesis/calculate", { method: "POST" });
+      const result = await api(API + "/calculate", { method: "POST" });
       renderResult(result);
       toast(result.message || "精度计算完成");
     } catch (err) {
@@ -952,7 +958,7 @@
     try {
       setBusy(true);
       const payload = await api(
-        kind === "coords" ? "/api/thesis/export/coordinates" : "/api/thesis/export/angles"
+        kind === "coords" ? API + "/export/coordinates" : API + "/export/angles"
       );
       $("export-title").textContent = payload.format || "导出文本";
       $("export-text").textContent = payload.text || "";
@@ -985,7 +991,7 @@
 
   async function refreshProjects(selectName) {
     try {
-      const payload = await api("/api/thesis/projects");
+      const payload = await api(API + "/projects");
       const select = $("project-select");
       const current = selectName || select.value;
       select.innerHTML = '<option value="">已存工程…</option>';
@@ -1009,7 +1015,7 @@
     }
     try {
       setBusy(true);
-      const payload = await api("/api/thesis/projects/save", {
+      const payload = await api(API + "/projects/save", {
         method: "POST",
         body: { name },
       });
@@ -1035,7 +1041,7 @@
     }
     try {
       setBusy(true);
-      const payload = await api("/api/thesis/projects/load", {
+      const payload = await api(API + "/projects/load", {
         method: "POST",
         body: { name },
       });
@@ -1057,7 +1063,7 @@
       state.lastResult = null;
       state.nameDirty = false;
       state.gradeTouched = false;
-      const payload = await api(`/api/thesis/examples/${encodeURIComponent(key)}`, {
+      const payload = await api(`${API}/examples/${encodeURIComponent(key)}`, {
         method: "POST",
       });
       applyState(payload, { fit: true });
@@ -1077,9 +1083,9 @@
       state.lastResult = null;
       state.nameDirty = false;
       state.gradeTouched = false;
-      const payload = await api("/api/thesis/new", {
+      const payload = await api(API + "/new", {
         method: "POST",
-        body: { name: "未命名论文工程" },
+        body: { name: CFG.newName },
       });
       applyState(payload, { fit: true });
       toast("已新建空白工程");
@@ -1127,7 +1133,7 @@
   function bindEvents() {
     $("apply-projection").addEventListener("click", async () => {
       try {
-        applyState(await api("/api/thesis/projection", {method:"POST", body:{
+        applyState(await api(API + "/projection", {method:"POST", body:{
           central_meridian:Number($("projection-cm").value), zone_width:Number($("projection-width").value),
           convention:$("projection-convention").value, false_easting_m:Number($("projection-fe").value)}}));
         toast("投影已更新；平面坐标已重算");
@@ -1135,7 +1141,7 @@
     });
     $("export-json").addEventListener("click", () => {
       const blob = new Blob([JSON.stringify(state.data, null, 2)], {type:"application/json"});
-      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "thesis-project.json";
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = CFG.exportName;
       a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     });
     $("topology-file").addEventListener("change", async event => {
@@ -1145,7 +1151,7 @@
         if (file.size > 4000000) throw new Error("JSON 不得超过 4 MB");
         const body = JSON.parse(await file.text());
         if (!window.confirm("完整 JSON 将覆盖当前工程四库及观测。继续？")) return;
-        const payload = await api("/api/thesis/import/json", {method:"POST", body});
+        const payload = await api(API + "/import/json", {method:"POST", body});
         state.nameDirty = false; state.gradeTouched = true;
         applyState(payload, {fit:true});
         toast("JSON 拓扑导入成功");
@@ -1157,7 +1163,7 @@
         if (state.busy) return;
         setBusy(true);
         try {
-          const payload = await api("/api/thesis/history/" + direction, {method:"POST"});
+          const payload = await api(API + "/history/" + direction, {method:"POST"});
           state.nameDirty = false; state.gradeTouched = true;
           applyState(payload, {fit:true});
           toast(direction === "undo" ? "已撤销" : "已重做");
@@ -1169,7 +1175,7 @@
     $("project-name").addEventListener("input", () => {
       state.nameDirty = true;
     });
-    $("stage-select").addEventListener("change", () => applyStage($("stage-select").value));
+    if ($("stage-select")) $("stage-select").addEventListener("change", () => applyStage($("stage-select").value));
 
     $("point-body").addEventListener("change", (event) => {
       const select = event.target.closest("select[data-action='toggle-fixed']");
@@ -1319,8 +1325,8 @@
   async function boot() {
     try {
       const [payload, examples] = await Promise.all([
-        api("/api/thesis/state"),
-        api("/api/thesis/examples").catch(() => ({ examples: [] })),
+        api(API + "/state"),
+        CFG.neutral ? Promise.resolve({ examples: [] }) : api(API + "/examples").catch(() => ({ examples: [] })),
       ]);
       state.data = payload;
       state.examples = examples.examples || [];

@@ -18,7 +18,7 @@ import numpy as np
 
 from ..store import EDITOR_STATE_KEY  # noqa: F401  (re-exported)
 from ..geodesy import gauss_forward, gauss_inverse
-from ..thesis import GRADES, get_grade, suggest_grade
+from ..netgrades import GRADES, get_grade, suggest_grade
 
 DEFAULT_CENTRAL_MERIDIAN = 117.0
 # 旧版工程（局部小坐标）沿用的历史锚点；仅用于补齐缺失的经纬度，不是产品默认数据。
@@ -137,6 +137,23 @@ def _inverse_xy(state, x, y):
                          false_easting=0, ellipsoid=p["ellipsoid"])
 
 
+def _local_origin(state: Mapping[str, Any]) -> Tuple[float, float]:
+    """局部（小数值）平面坐标对应的经纬度锚点：优先用工程自带的 ``local_origin``，否则沿用历史默认值。"""
+    raw = state.get("local_origin") if isinstance(state, Mapping) else None
+    if isinstance(raw, Mapping):
+        lat = _finite(raw.get("lat"), "局部原点纬度")
+        lon = _finite(raw.get("lon"), "局部原点经度")
+        if not (-85 < lat < 85 and -180 <= lon <= 180):
+            raise EditorError("局部原点经纬度超出范围")
+        return lat, lon
+    return ORIGIN_LAT, ORIGIN_LON
+
+
+def _origin_xy(state: Mapping[str, Any]) -> Tuple[float, float]:
+    lat, lon = _local_origin(state)
+    return _project_xy(state, lat, lon)
+
+
 def _empty_state(name: str = DEFAULT_PROJECT_NAME) -> Dict[str, Any]:
     return {
         "schema": SCHEMA,
@@ -236,7 +253,7 @@ def _ensure_geometry(state: Dict[str, Any]) -> None:
             x, y = _project_xy(state, float(lat), float(lon))
             point["x"], point["y"] = x, y
         if (lon is None or lat is None) and x is not None and y is not None:
-            ox, oy = _project_xy(state, ORIGIN_LAT, ORIGIN_LON) if abs(float(x)) < 100000 else (0, 0)
+            ox, oy = _origin_xy(state) if abs(float(x)) < 100000 else (0, 0)
             lat, lon = _inverse_xy(state, float(x) + ox, float(y) + oy)
             point["lon"], point["lat"] = lon, lat
         if x is None or y is None or lon is None or lat is None:
@@ -276,8 +293,12 @@ def _refresh_derived(state: Dict[str, Any]) -> None:
         angle["value"] = _angle_value(state, angle)
 
 
-def _public_state(state: Dict[str, Any]) -> Dict[str, Any]:
-    """中性公开状态；``/thesis`` 页面在其上追加论文离线底图元数据（见 thesis_web）。"""
+LOCAL_NOTE = "局部平面坐标；经纬度仅用于地图显示，不代表真实位置"
+LEGACY_LOCAL_NOTE = "局部平面锚定徐州原点"  # 仅 /thesis 论文模式沿用（thesis_web 传入）
+
+
+def _public_state(state: Dict[str, Any], *, local_note: str = LOCAL_NOTE) -> Dict[str, Any]:
+    """中性公开状态；``/thesis`` 页面在其上追加论文离线底图元数据，并沿用历史局部坐标注记（见 thesis_web）。"""
     _ensure_geometry(state)
     _refresh_derived(state)
     network = state.get("network", {})
@@ -352,7 +373,7 @@ def _public_state(state: Dict[str, Any]) -> Dict[str, Any]:
     payload = {
         "projection": dict(_projection(state),
             local=any(abs(p["x"]) < 100000 for p in points),
-            note="局部平面锚定徐州原点" if any(abs(p["x"]) < 100000 for p in points) else "工程投影；WGS84 显示未应用基准七参数"),
+            note=local_note if any(abs(p["x"]) < 100000 for p in points) else "工程投影；WGS84 显示未应用基准七参数"),
         "schema": state.get("schema", SCHEMA),
         "name": state.get("name", DEFAULT_PROJECT_NAME),
         "created_at": state.get("created_at"),

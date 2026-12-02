@@ -58,9 +58,10 @@ def gnss_records(rows, points):
     return result
 
 
-def create_bridge_router(service):
-    router = APIRouter(prefix='/api/engineering')
-    path = service.repository.path
+def create_bridge_router(service, *, prefix='/api/engineering', path=None):
+    router = APIRouter(prefix=prefix)
+    if path is None:
+        path = service.repository.path
 
     @router.get('/projects')
     def projects():

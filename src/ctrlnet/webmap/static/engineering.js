@@ -1,11 +1,23 @@
 /* 共享工程桥接；选择仅保留在当前页面，不改变服务端地图工程。 */
 (async () => {
-  // 以 --no-thesis / CTRLNET_THESIS=0 启动时没有 /thesis 与共享工程桥接：不创建面板，并移除论文编辑器入口。
-  let features = {thesis: true};
-  try { const r = await fetch('/api/features'); if (r.ok) features = await r.json(); } catch (error) { /* 旧服务端：按有论文模式处理 */ }
-  if (features.thesis === false) { document.querySelectorAll('.editor-entry').forEach(e => e.remove()); return; }
+  // 共享工程桥接：/thesis 与默认仪表盘用论文草稿桥接（/api/engineering）；
+  // 中性编辑页 /editor 以及 --no-thesis 的仪表盘用中性桥接（/api/editor/engineering），不依赖论文服务。
+  let features = {thesis: true, engineering_base: '/api/engineering', editor_url: '/thesis'};
+  try { const r = await fetch('/api/features'); if (r.ok) features = Object.assign(features, await r.json()); } catch (error) { /* 旧服务端：按有论文模式处理 */ }
+  const onEditorPage = location.pathname === '/thesis' || location.pathname === '/editor';
+  const neutralPage = location.pathname === '/editor';
+  const base = neutralPage ? '/api/editor/engineering' : features.engineering_base;
+  const editorUrl = neutralPage ? '/editor' : (features.thesis === false ? '/editor' : '/thesis');
+  if (features.thesis === false) {
+    // 产品模式：入口指向中性编辑页
+    document.querySelectorAll('.editor-entry').forEach(e => {
+      e.setAttribute('href', '/editor');
+      const label = e.querySelector('strong');
+      if (label) label.innerHTML = '打开编辑器 <span aria-hidden="true">→</span>';
+    });
+  }
   const panel = document.createElement('details');
-  panel.open = location.pathname === '/thesis';
+  panel.open = onEditorPage;
   panel.id = 'engineering-panel';
   panel.style.cssText = 'background:#eef4f1;color:#163b34;padding:12px;margin:8px;position:relative;z-index:1000;font:14px sans-serif;max-height:460px;overflow:auto';
   panel.innerHTML = `<summary>工程… · 共享 SQLite 方案与快照</summary>
@@ -44,12 +56,15 @@
     <button id="engineering-estimate">运行实测估计</button></details>
     <label>比较对象 <select id="engineering-candidate"></select></label><button id="engineering-compare">比较方案</button>
     <pre id="engineering-summary" role="status" style="white-space:pre-wrap;max-height:230px;overflow:auto"></pre><details><summary>详细结果 JSON</summary><pre id="engineering-result" style="white-space:pre-wrap;max-height:180px;overflow:auto"></pre></details>`;
+  const plainWording = neutralPage || features.thesis === false;
+  const wording = text => plainWording ? text.replaceAll('论文编辑器', '编辑器').replaceAll('论文当前四库', '编辑器当前四库') : text;
+  if (plainWording) panel.innerHTML = wording(panel.innerHTML);
   document.body.prepend(panel);
-  if (location.pathname !== '/thesis') {
+  if (!onEditorPage) {
     panel.style.cssText += ';position:fixed;top:76px;left:320px;right:408px;z-index:2500;max-height:70vh;box-shadow:0 6px 24px #0008';
   }
   const $ = id => document.getElementById('engineering-' + id);
-  const thesis = location.pathname === '/thesis';
+  const thesis = onEditorPage;
   $('save').disabled = $('branch').disabled = !thesis;
   let projects = [];
   const output = value => {
@@ -82,7 +97,7 @@
   }
   $('add-gnss').onclick = () => { addGnss(); persistGnss(); };
   async function api(path, data) {
-    const response = await fetch('/api/engineering/' + path, data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+    const response = await fetch(base + '/' + path, data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
     const value = await response.json();
     if (!response.ok) throw new Error(value.detail || '请求失败');
     return value;
@@ -188,12 +203,12 @@
     await refresh(result); output(result);
   });
   $('open').onclick = run(async () => {
-    if (!confirm('用所选存储方案覆盖论文编辑器当前四库？')) return;
+    if (!confirm(wording('用所选存储方案覆盖论文编辑器当前四库？'))) return;
     const settings = await api('settings/' + encodeURIComponent($('scenario').value));
     sessionStorage.setItem('ctrlnet-open-gnss', JSON.stringify(settings.gnss));
     sessionStorage.setItem('ctrlnet-open-selection', JSON.stringify({project_id:$('project').value,scenario_id:$('scenario').value}));
     await api('open/' + encodeURIComponent($('scenario').value), {});
-    location.href = '/thesis';
+    location.href = editorUrl;
   });
   $('calculate').onclick = run(async () => output(await api('calculate/' + encodeURIComponent($('scenario').value), {datum:$('datum').value, confidence:JSON.parse($('confidence').value)})));
   let template = null;

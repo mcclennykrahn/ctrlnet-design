@@ -38,7 +38,7 @@ ctrlnet adjust  --project demo.sqlite --measured --model hybrid --zeta plane --f
 ctrlnet adjust  --project demo.sqlite --measured --model hybrid --zeta plane --format dxf --out hybrid.dxf
 ctrlnet report  --project demo.sqlite --out report --measured-model hybrid --measured-zeta plane --pdf
 ctrlnet serve   --project demo.sqlite          # http://127.0.0.1:8765 （只绑定本机地址）
-ctrlnet serve   --project demo.sqlite --no-thesis  # 产品模式：不挂载 /thesis 论文模式、不创建论文 SQLite（也可设 CTRLNET_THESIS=0）
+ctrlnet serve   --project demo.sqlite --no-thesis  # 产品模式：不挂载 /thesis 论文模式、不创建论文 SQLite（也可设 CTRLNET_THESIS=0）；中性编辑页 /editor 始终可用
 ```
 
 联合平差的结果：剔除粗差前 χ² = 61.23，超过临界值 30.14，整体检验拒绝；数据探测剔除 L34 后

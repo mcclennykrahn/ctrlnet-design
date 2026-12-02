@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>控制网编辑器 · 设计与精度估算</title>
+  <link rel="stylesheet" href="/static/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/static/thesis.css" />
+</head>
+<body data-stage="full">
+  <main class="thesis-layout">
+    <section class="map-side" aria-label="地图与原理说明">
+      <div class="map-card">
+        <div class="basemap-toolbar"><label>底图 <select id="basemap-select" aria-label="底图模式"><option value="offline">无底图</option></select></label>
+          <span id="basemap-overlay" class="basemap-overlay" hidden><label><input type="checkbox" id="basemap-dem-overlay"> 叠加 DEM 晕渲</label>
+            <input type="range" id="basemap-dem-opacity" min="0" max="100" step="5" value="35" aria-label="DEM 晕渲叠加不透明度"></span>
+          <span id="basemap-status" role="status" aria-live="polite">无底图 · 不请求网络</span>
+          <div id="basemap-licence" class="basemap-licence" hidden></div></div>
+        <div id="map"></div>
+        <div class="map-caption">
+          <span>空白底图；可在上方选择道路 / 卫星 / 本地瓦片（仅显式选择网络底图时才请求）</span>
+          <span class="map-caption-right">
+            <span id="map-coord">点击地图选点</span>
+            <a href="/dashboard">仪表盘</a>
+          </span>
+        </div>
+      </div>
+
+      <p class="offline-note">默认离线可用；仅选择网络底图时由浏览器请求公开 XYZ。地图经纬度按 WGS84 显示，不使用 BD-09 或百度私有 token。</p>
+    </section>
+
+    <aside class="library-side" aria-label="点线角网数据库">
+      <div class="project-bar">
+        <label class="project-name-label">工程
+          <input id="project-name" type="text" value="未命名工程" autocomplete="off" />
+        </label>
+        <button class="btn btn-gray" id="save-project" type="button">保存</button>
+        <button class="btn btn-gray" id="refresh-projects" type="button" title="刷新已存工程">刷新</button>
+        <button class="btn btn-gray" id="new-project" type="button" title="清空当前工程">新建</button>
+      </div>
+      <div class="project-load-controls">
+        <div class="saved-project-controls" role="group" aria-label="读取已存工程">
+          <select id="project-select" aria-label="已存工程"><option value="">已存工程…</option></select>
+          <button class="btn btn-gray" id="load-project" type="button">读取</button>
+        </div>
+      </div>
+
+      <div class="projection-controls" role="group" aria-labelledby="projection-heading">
+        <h2 id="projection-heading">投影设置 <span>经纬度 → 平面坐标</span></h2>
+        <label>中央子午线 °E <input id="projection-cm" type="number" value="117" step="0.1" min="-180" max="180"></label>
+        <label>带宽 <select id="projection-width"><option>3</option><option>6</option></select></label>
+        <label>约定 <select id="projection-convention"><option>gauss</option><option>utm</option></select></label>
+        <label>假东 m <input id="projection-fe" type="number" value="500000"></label>
+        <button class="btn" id="apply-projection" type="button">应用投影</button>
+        <span class="projection-help">保留经纬度重算平面；带外点拒绝且保留原工程。轴序 x北/y东。</span>
+      </div>
+      <div class="topology-tools">
+        <div class="topology-transfer" role="group" aria-label="拓扑文件">
+          <label>导入完整拓扑 JSON
+            <input id="topology-file" type="file" accept=".json" aria-describedby="topology-import-help">
+          </label>
+          <button class="btn" id="export-json" type="button">导出工程 JSON</button>
+          <p id="topology-import-help">ctrlnet.thesis.web/1：points、lines、angles、network、projection；导出文件即模板。覆盖四库及观测。</p>
+        </div>
+        <div class="topology-edit" role="group" aria-label="编辑历史和吸附设置">
+          <label>点/线段吸附
+            <small>米，0 关闭</small>
+            <input id="snap-geometry-m" type="number" min="0" max="1000" value="0">
+          </label>
+          <label>放点/拖动网格吸附
+            <small>米，0 关闭</small>
+            <input id="snap-m" type="number" min="0" max="1000" value="0">
+          </label>
+          <button class="btn" id="undo-mutation" type="button">撤销（持久化20步）</button>
+          <button class="btn" id="redo-mutation" type="button">重做</button>
+        </div>
+      </div>
+      <div id="projection-summary" class="projection-summary" role="status"></div>
+      <div class="project-load-row coordinate-import"><label>导入坐标 <input id="coordinate-file" type="file" accept=".txt,.csv" aria-describedby="coordinate-import-help" /></label>
+      <span id="coordinate-import-help">点号；x北，y东（m），按当前所选中央子午线/假东/gauss 或 utm 解算的绝对坐标。替换四库，类型初始为未知。</span></div>
+      <section class="panel" id="panel-points">
+        <header class="panel-title"><span>点库</span><span class="panel-count" id="point-count">0</span></header>
+        <div class="panel-body">
+          <div class="panel-hint">在地图上单击选点，点号自动递增；点可切换“未知/已知”。</div>
+          <dl class="point-summary" id="point-summary" hidden>
+            <div><dt>已知点</dt><dd id="point-known-count">0</dd></div>
+            <div><dt>未知点</dt><dd id="point-unknown-count">0</dd></div>
+          </dl>
+          <div class="table-wrap point-library-scroll" role="region" aria-label="点库坐标表，可滚动" tabindex="0">
+            <table class="data-table" id="point-table">
+              <thead><tr><th>点号</th><th>经度</th><th>纬度</th><th>x 北 m</th><th>y 东 m</th><th>类型</th><th>操作</th></tr></thead>
+              <tbody id="point-body"></tbody>
+            </table>
+            <div class="empty-row" id="point-empty"><strong>暂无点</strong><span>在地图上单击添加控制点，点号自动递增。</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-lines">
+        <header class="panel-title"><span>线库</span><span class="panel-count" id="line-count">0</span></header>
+        <div class="panel-body">
+          <div class="input-row">
+            <label>起点 <input id="line-start" type="number" min="1" step="1" inputmode="numeric" /></label>
+            <label>终点 <input id="line-end" type="number" min="1" step="1" inputmode="numeric" /></label>
+            <button class="btn btn-gray" id="add-line" type="button">构线</button>
+          </div>
+          <div class="table-wrap line-library-scroll" role="region" aria-label="线库观测表，可滚动" tabindex="0">
+            <table class="data-table" id="line-table">
+              <thead><tr><th>编号</th><th>起点</th><th>终点</th><th>距离 m</th><th>方位 °</th><th>操作</th></tr></thead>
+              <tbody id="line-body"></tbody>
+            </table>
+            <div class="empty-row" id="line-empty"><strong>暂无线</strong><span>输入起点和终点的点号，再点击“构线”。</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-angles">
+        <header class="panel-title"><span>角库</span><span class="panel-count" id="angle-count">0</span></header>
+        <div class="panel-body">
+          <div class="input-row">
+            <label>起点(后视) <input id="angle-back" type="number" min="1" step="1" inputmode="numeric" /></label>
+            <label>测站 <input id="angle-station" type="number" min="1" step="1" inputmode="numeric" /></label>
+            <label>终点(前视) <input id="angle-fore" type="number" min="1" step="1" inputmode="numeric" /></label>
+            <button class="btn btn-gray" id="add-angle" type="button">构角</button>
+          </div>
+          <div class="table-wrap angle-library-scroll" role="region" aria-label="角库观测表，可滚动" tabindex="0">
+            <table class="data-table" id="angle-table">
+              <thead><tr><th>编号</th><th>后视</th><th>测站</th><th>前视</th><th>角度 °</th><th>操作</th></tr></thead>
+              <tbody id="angle-body"></tbody>
+            </table>
+            <div class="empty-row" id="angle-empty"><strong>暂无角</strong><span>输入后视、测站和前视点号，再点击“构角”。</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-network">
+        <header class="panel-title"><span>网库</span><span class="panel-count" id="network-count">0</span></header>
+        <div class="panel-body">
+          <div class="network-top">
+            <label class="field-label">控制网等级
+              <select id="grade-select" title="默认等级表（二等～二级）仅作默认值，未与国家标准核对">
+                <option value="二等">二等</option>
+                <option value="三等">三等</option>
+                <option value="四等">四等</option>
+                <option value="一级">一级</option>
+                <option value="二级">二级</option>
+              </select>
+            </label>
+            <label class="field-label">限差 mm
+              <input id="tolerance-input" type="number" min="0.1" step="0.5" value="20" />
+            </label>
+            <div class="grade-suggestion" id="grade-suggestion">平均边长 —，建议等级 —。</div>
+          </div>
+
+          <div class="obs-grid">
+            <div class="obs-block">
+              <div class="obs-head"><strong>观测边</strong><span class="muted">未勾选＝仅图形边</span></div>
+              <div class="check-list" id="observed-edge-list"></div>
+            </div>
+            <div class="obs-block">
+              <div class="obs-head"><strong>观测角</strong><span class="muted">未勾选＝仅图形角</span></div>
+              <div class="check-list" id="observed-angle-list"></div>
+            </div>
+          </div>
+
+          <details class="optimize-box" id="optimize-box">
+            <summary>优化新增观测 <span class="yellow-dot"></span> 黄色显示</summary>
+            <div class="obs-grid">
+              <div class="obs-block">
+                <div class="obs-head"><strong>新增观测边</strong></div>
+                <div class="check-list" id="added-edge-list"></div>
+              </div>
+              <div class="obs-block">
+                <div class="obs-head"><strong>新增观测角</strong></div>
+                <div class="check-list" id="added-angle-list"></div>
+              </div>
+            </div>
+          </details>
+
+          <div class="calc-actions">
+            <button class="btn btn-gray btn-calc" id="calculate" type="button">精度计算</button>
+            <div class="calc-exports">
+              <button class="btn btn-gray" id="export-coords" type="button">导出坐标转换结果</button>
+              <button class="btn btn-gray" id="export-angles" type="button">导出角度拓扑</button>
+            </div>
+          </div>
+
+          <div class="result-box hidden" id="result-box" aria-live="polite">
+            <div class="result-head">
+              <span class="result-badge" id="result-badge">—</span>
+              <span class="result-weakest" id="result-weakest">最弱点 —</span>
+            </div>
+            <div class="result-grid">
+              <div><span class="result-label">Qxx</span><strong id="result-qxx">—</strong></div>
+              <div><span class="result-label">Qyy</span><strong id="result-qyy">—</strong></div>
+              <div><span class="result-label">M</span><strong id="result-m">—</strong></div>
+              <div><span class="result-label">观测数</span><strong id="result-nobs">—</strong></div>
+            </div>
+            <p class="result-message" id="result-message"></p>
+            <p class="result-note" id="result-note">Qxx/Qyy 为缩放数值口径；严格 mm² 值同时显示在接口中。</p>
+            <div class="ellipse-controls">
+              <label class="inline-check"><input id="show-ellipses" type="checkbox" checked /> 显示误差椭圆</label>
+              <label>放大倍数 <input id="ellipse-scale" type="number" min="1" step="100" value="2000" /></label>
+            </div>
+            <div class="result-subtitle" id="denom-title">边长相对中误差分母</div>
+            <p class="denom-scroll-hint" id="denom-scroll-hint">左右滚动查看限差 · 线号固定</p>
+            <div class="table-wrap result-table-wrap" tabindex="0" role="region" aria-labelledby="denom-title" aria-describedby="denom-scroll-hint">
+              <table class="data-table" id="denom-table">
+                <thead><tr><th>线号</th><th>端点</th><th>边长 m</th><th>分母</th><th>限差</th></tr></thead>
+                <tbody id="denom-body"></tbody>
+              </table>
+            </div>
+            <p class="result-message" id="weakest-edge"></p>
+          </div>
+          <div class="calc-error hidden" id="calc-error"></div>
+        </div>
+      </section>
+
+      <p class="offline-note sidebar-note">计算离线完成；Q=(BᵀPB)⁻¹。工程保存到本地 SQLite，不上传网络。</p>
+    </aside>
+  </main>
+
+  <div class="modal hidden" id="export-modal" role="dialog" aria-modal="true" aria-labelledby="export-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="export-title">导出文本</h2>
+        <button class="icon-button" id="close-export" type="button" aria-label="关闭">×</button>
+      </div>
+      <pre class="export-text" id="export-text" tabindex="0" role="region" aria-label="导出文本预览"></pre>
+      <div class="modal-actions">
+        <button class="btn btn-gray" id="copy-export" type="button">复制</button>
+        <button class="btn btn-gray" id="close-export-2" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/static/leaflet/leaflet.js"></script>
+  <script src="/static/basemaps.js"></script>
+  <script>window.CTRLNET_EDITOR = {api: "/api/editor", neutral: true, scope: "editor:neutral", newName: "未命名工程", exportName: "editor-project.json"};</script>
+  <script src="/static/thesis.js"></script>
+  <script src="/static/engineering.js"></script>
+</body>
+</html>
