@@ -205,3 +205,18 @@ def test_bridge_works_with_any_draft_provider_without_thesis_service(tmp_path):
         sid = saved.json()["scenario_id"]
         assert c.post("/api/engineering/open/" + sid).status_code == 200
         assert drafts["state"]["points"][0]["name"] == "A"
+
+
+def test_coordinate_and_angle_text_live_in_the_neutral_module_and_old_imports_still_work():
+    import ctrlnet.thesis as thesis
+    from ctrlnet import editor_text
+    from ctrlnet.webmap import editor_service
+    for name in ("parse_angle_topology", "export_angle_topology", "export_coordinate_text", "parse_coordinate_text"):
+        assert getattr(thesis, name) is getattr(editor_text, name), name
+    assert editor_service.parse_coordinate_text is editor_text.parse_coordinate_text
+    assert editor_service.export_coordinate_text is editor_text.export_coordinate_text
+    text = editor_text.export_coordinate_text({"1": (100.0, 200.0)}, names=["1"], precision=3)
+    assert editor_text.parse_coordinate_text(text)["1"] == (100.0, 200.0)
+    angles = editor_text.parse_angle_topology("[-1,1,2]", known_names=("8", "9"))
+    assert angles == [("1", "8", "2")]
+    assert editor_text.export_angle_topology(angles, known_names=("8", "9")) == "[-1,1,2]"

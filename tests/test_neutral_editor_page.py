@@ -238,3 +238,77 @@ def test_static_editor_assets_are_consistent():
     assert "window.CTRLNET_EDITOR" in js and "window.CTRLNET_EDITOR" in html
     eng = (STATIC / "engineering.js").read_text(encoding="utf-8")
     assert "/api/editor/engineering" in eng and "base + '/' + path" in eng
+
+
+def test_editor_has_no_preset_point_tolerance_and_does_not_judge(product):
+    """中性编辑页不预设 20 mm：未填写时只给数值，状态为「未设限差，不判定」。等级表没有点位限差字段，不编造。"""
+    from ctrlnet import netgrades
+    assert "tolerance" not in netgrades.ControlGrade.__dataclass_fields__
+    state = product.get("/api/editor/state").json()
+    assert state["network"].get("tolerance_mm") is None
+    build_square(product)
+    # build_square 为了其它用例显式写了 20，这里清掉
+    cleared = product.post("/api/editor/network", json={"tolerance_mm": None})
+    assert cleared.status_code == 200 and cleared.json()["network"]["tolerance_mm"] is None
+    result = product.post("/api/editor/calculate")
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["satisfied"] is None and body["tolerance_mm"] is None and body["tolerance_source"] is None
+    assert body["tolerance_text"] == "未设限差，不判定"
+    assert "未设限差，不判定" in body["message"] and body["mp_mm"] > 0
+
+
+def test_editor_tolerance_is_validated_saved_and_round_tripped(product):
+    build_square(product)
+    bad = product.post("/api/editor/network", json={"tolerance_mm": 0})
+    assert bad.status_code == 400 and "正" in bad.json()["detail"]
+    bad = product.post("/api/editor/network", json={"tolerance_mm": -5})
+    assert bad.status_code == 400
+    bad = product.post("/api/editor/network", json={"tolerance_mm": "x"})
+    assert bad.status_code == 400
+    too_big = product.post("/api/editor/network", json={"tolerance_mm": 1_000_001})
+    assert too_big.status_code == 400 and "1" in too_big.json()["detail"]
+    ok = product.post("/api/editor/network", json={"tolerance_mm": 30})
+    assert ok.status_code == 200 and ok.json()["network"]["tolerance_mm"] == 30.0
+    result = product.post("/api/editor/calculate").json()
+    assert result["tolerance_mm"] == 30.0
+    assert result["tolerance_source"] == "工程设定的点位限差（严格 mm）"
+    assert result["satisfied"] in (True, False)
+    assert "依据：工程设定的点位限差" in result["message"]
+    # 保存 / 新建 / 载入
+    saved = product.post("/api/editor/projects/save", json={"name": "带限差"})
+    assert saved.status_code == 200
+    product.post("/api/editor/new", json={})
+    assert product.get("/api/editor/state").json()["network"]["tolerance_mm"] is None
+    loaded = product.post("/api/editor/projects/load", json={"name": "带限差"}).json()
+    assert loaded["network"]["tolerance_mm"] == 30.0
+    # 导出再导入
+    exported = product.get("/api/editor/state").json()
+    product.post("/api/editor/new", json={})
+    imported = product.post("/api/editor/import/json", json=exported)
+    assert imported.status_code == 200 and imported.json()["network"]["tolerance_mm"] == 30.0
+    # 没有限差字段的旧状态导入后仍不判定（不补 20）
+    exported.pop("summary", None)
+    exported["network"] = dict(exported["network"])
+    exported["network"].pop("tolerance_mm", None)
+    product.post("/api/editor/new", json={})
+    again = product.post("/api/editor/import/json", json=exported)
+    assert again.status_code == 200 and again.json()["network"]["tolerance_mm"] is None
+
+
+def test_thesis_mode_keeps_the_20mm_default_and_wording(tmp_path):
+    with TestClient(create_app(DEMO_DB, thesis_db=tmp_path / "t.sqlite", editor_db=tmp_path / "e.sqlite")) as client:
+        empty = client.get("/api/thesis/state").json()
+        assert empty["network"]["tolerance_mm"] == 20.0
+        client.post("/api/thesis/examples/1")
+        assert client.get("/api/thesis/state").json()["network"]["tolerance_mm"] == 20.0
+        result = client.post("/api/thesis/calculate").json()
+        assert result["tolerance_mm"] == 20.0
+        assert result["satisfied"] is True
+        assert result["mp_paper_mm"] == pytest.approx(9.768, abs=0.01)
+        assert "依据" not in result["message"]
+        assert "tolerance_source" not in result
+        assert "（限差 20.0 mm）" in result["message"]
+        # 论文模式清空限差会回到 20，不能变成「不判定」
+        reset = client.post("/api/thesis/network", json={"tolerance_mm": None})
+        assert reset.status_code == 200 and reset.json()["network"]["tolerance_mm"] == 20.0

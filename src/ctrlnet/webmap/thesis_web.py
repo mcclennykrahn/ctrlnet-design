@@ -81,8 +81,8 @@ ThesisError = EditorError
 
 
 def _empty_state(name: str = "未命名论文工程") -> Dict[str, Any]:
-    """``/thesis`` 页面的空工程（仅默认名称带“论文”字样；不含任何点位或算例）。"""
-    return _core_empty_state(name)
+    """``/thesis`` 页面的空工程（仅默认名称带“论文”字样；不含任何点位或算例）。点位限差保持原 20 mm。"""
+    return _core_empty_state(name, tolerance_mm=20.0)
 
 
 def _basemap_payload() -> Dict[str, Any]:
@@ -105,6 +105,8 @@ def _basemap_payload() -> Dict[str, Any]:
 def _public_state(state: Dict[str, Any]) -> Dict[str, Any]:
     payload = _core_public_state(state, local_note=LEGACY_LOCAL_NOTE)
     payload["basemap"] = _basemap_payload()
+    if payload.get("network", {}).get("tolerance_mm") is None:
+        payload["network"]["tolerance_mm"] = 20.0  # 论文模式始终带原 20 mm 限差
     return payload
 
 
@@ -129,6 +131,7 @@ class ThesisService(EditorService):
     Q_UNIT = THESIS_Q_UNIT
     CALC_NOTE = THESIS_CALC_NOTE
     ENGINE = "legacy"  # 论文模式：旧核、旧口径不变
+    DEFAULT_TOLERANCE_MM = 20.0  # 论文模式保持原 20 mm 点位限差
     REPOSITORY = ThesisRepository
     GRADE_OPTIONS = False  # 论文模式：只用表 3-1，不提供标准表 / 自定义等级 / 局部原点设置
     AUTO_ZONE = False

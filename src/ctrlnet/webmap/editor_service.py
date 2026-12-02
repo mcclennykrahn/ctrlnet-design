@@ -19,13 +19,11 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from ..store import connect
-from ..thesis import (
+from ..editor_text import export_angle_topology, export_coordinate_text, parse_coordinate_text
+from ..thesis import (  # 论文模式计算核（legacy）；文本导入导出已迁到 editor_text
     build_network,
     check_tolerance,
     error_ellipse,
-    export_angle_topology,
-    export_coordinate_text,
-    parse_coordinate_text,
 )
 from ..netgrades import (
     CUSTOM_GRADE_NAME,
@@ -84,6 +82,11 @@ CALC_NOTE = (
 )
 ENGINE_LEGACY = "legacy"
 ENGINE_ADJUSTMENT = "adjustment"
+UNSET_TOLERANCE_TEXT = "未设限差，不判定"
+USER_TOLERANCE_SOURCE = "工程设定的点位限差（严格 mm）"
+THESIS_DEFAULT_TOLERANCE_MM = 20.0
+THESIS_TOLERANCE_SOURCE = "论文模式默认 20 mm"
+MAX_POINT_TOLERANCE_MM = 1_000_000.0  # 校验上限，防止把米当成毫米
 
 
 def _calculate_impl(
@@ -94,10 +97,11 @@ def _calculate_impl(
     added_edges: Sequence[str],
     added_angles: Sequence[str],
     grade_name: str,
-    tolerance_mm: float,
+    tolerance_mm: Optional[float] = None,
     q_unit: str = LEGACY_Q_UNIT,
     note: str = LEGACY_CALC_NOTE,
     engine: str = ENGINE_LEGACY,
+    default_tolerance_mm: Optional[float] = THESIS_DEFAULT_TOLERANCE_MM,
 ) -> Dict[str, Any]:
     network_cfg = state.get("network") if isinstance(state.get("network"), Mapping) else None
     grade = _grade_payload(grade_name, network_cfg)
@@ -136,14 +140,22 @@ def _calculate_impl(
         raise EditorError("请至少勾选一个观测角或观测边")
 
     if engine == ENGINE_ADJUSTMENT:
+        if tolerance_mm is None:
+            tolerance_mm, tolerance_source = _resolve_point_tolerance(
+                state.get("network") or {}, default_mm=default_tolerance_mm
+            )
+        else:
+            tolerance_source = USER_TOLERANCE_SOURCE
         return _calculate_strict(
             state, grade=grade, network_cfg=network_cfg, points=points, unknown=unknown, known=known,
             angles=angles, distances=distances, observed_edges=observed_edges, observed_angles=observed_angles,
             added_edges=added_edges, added_angles=added_angles, grade_name=grade_name,
-            tolerance_mm=tolerance_mm, q_unit=q_unit, note=note,
+            tolerance_mm=tolerance_mm, tolerance_source=tolerance_source, q_unit=q_unit, note=note,
         )
     if engine != ENGINE_LEGACY:
         raise EditorError(f"未知计算核：{engine!r}", status_code=400)
+    if tolerance_mm is None:
+        tolerance_mm = float(default_tolerance_mm if default_tolerance_mm is not None else THESIS_DEFAULT_TOLERANCE_MM)
     try:
         result = build_network(
             points,
@@ -309,12 +321,68 @@ def _calculate_impl(
     }
 
 
+def _check_tolerance(mp_mm: float, tolerance_mm: float) -> Tuple[bool, str]:
+    ok = float(mp_mm) <= float(tolerance_mm)
+    text = f"{mp_mm:.2f} mm {'≤' if ok else '>'} {tolerance_mm:.2f} mm"
+    return ok, ("满足精度要求：" if ok else "不满足精度要求：") + text
+
+
+
+def parse_point_tolerance_mm(value: Any) -> float:
+    """工程里填写的点位限差：必须是正的有限值，单位严格 mm。"""
+    number = _finite(value, "点位限差")
+    if number <= 0:
+        raise EditorError("点位限差必须为正")
+    if number > MAX_POINT_TOLERANCE_MM:
+        raise EditorError(f"点位限差不得超过 {MAX_POINT_TOLERANCE_MM:g} mm")
+    return number
+
+
+def _resolve_point_tolerance(
+    network: Mapping[str, Any],
+    *,
+    default_mm: Optional[float] = None,
+    default_source: Optional[str] = None,
+) -> Tuple[Optional[float], Optional[str]]:
+    """取出要用于判定的点位限差。等级表没有点位限差字段，这里不编造。
+
+    工程里写了 ``tolerance_mm`` 就用工程值；否则用调用方给出的默认值（论文模式 20 mm）。
+    中性编辑器默认值为空，此时不判定。
+    """
+    raw = (network or {}).get("tolerance_mm")
+    if raw is not None and raw != "":
+        return parse_point_tolerance_mm(raw), USER_TOLERANCE_SOURCE
+    if default_mm is not None:
+        return float(default_mm), default_source or THESIS_TOLERANCE_SOURCE
+    return None, None
+
+
+def _tolerance_verdict(mp_mm: float, tolerance_mm: Optional[float], source: Optional[str]) -> Dict[str, Any]:
+    if tolerance_mm is None:
+        return {
+            "satisfied": None,
+            "tolerance_mm": None,
+            "tolerance_source": None,
+            "tolerance_text": UNSET_TOLERANCE_TEXT,
+            "message_tail": UNSET_TOLERANCE_TEXT,
+        }
+    ok, text = _check_tolerance(mp_mm, float(tolerance_mm))
+    return {
+        "satisfied": bool(ok),
+        "tolerance_mm": float(tolerance_mm),
+        "tolerance_source": source,
+        "tolerance_text": text,
+        "message_tail": ("满足精度要求" if ok else "不满足精度要求") + f"（限差 {float(tolerance_mm):.1f} mm，依据：{source}）",
+    }
+
+
 def calculate_state(
     state: Mapping[str, Any],
     *,
     q_unit: str = LEGACY_Q_UNIT,
     note: str = LEGACY_CALC_NOTE,
     engine: str = ENGINE_LEGACY,
+    default_tolerance_mm: Optional[float] = THESIS_DEFAULT_TOLERANCE_MM,
 ) -> Dict[str, Any]:
     network = state.get("network", {}) if isinstance(state, Mapping) else {}
     points = state.get("points", [])
@@ -331,17 +399,11 @@ def calculate_state(
         added_edges=added_edges,
         added_angles=added_angles,
         grade_name=str(network.get("grade", "二级")),
-        tolerance_mm=float(network.get("tolerance_mm", 20.0)),
         q_unit=q_unit,
         note=note,
         engine=engine,
+        default_tolerance_mm=default_tolerance_mm,
     )
-
-
-def _check_tolerance(mp_mm: float, tolerance_mm: float) -> Tuple[bool, str]:
-    ok = float(mp_mm) <= float(tolerance_mm)
-    text = f"{mp_mm:.2f} mm {'≤' if ok else '>'} {tolerance_mm:.2f} mm"
-    return ok, ("满足精度要求：" if ok else "不满足精度要求：") + text
 
 
 def _calculate_strict(
@@ -359,9 +421,10 @@ def _calculate_strict(
     added_edges: Sequence[str],
     added_angles: Sequence[str],
     grade_name: str,
-    tolerance_mm: float,
+    tolerance_mm: Optional[float],
     q_unit: str,
     note: str,
+    tolerance_source: Optional[str] = None,
 ) -> Dict[str, Any]:
     """中性编辑器的计算：产品新平差引擎 + 严格单位（见 :mod:`ctrlnet.editor_engine`）。"""
     from ..exceptions import AdjustmentError, CtrlnetError
@@ -382,12 +445,9 @@ def _calculate_strict(
     cxx, cyy, cxy = prec.cov_mm2(weakest)
     qxx, qyy, qxy = prec.q(weakest)
     mp_mm = prec.mp_mm(weakest)
-    ok, tolerance_text = _check_tolerance(mp_mm, float(tolerance_mm))
-    message = (
-        f"最弱点 {weakest}：M={mp_mm:.2f} mm（{mp_mm / 10.0:.2f} cm），"
-        + ("满足精度要求" if ok else "不满足精度要求")
-        + f"（限差 {float(tolerance_mm):.1f} mm）"
-    )
+    verdict = _tolerance_verdict(mp_mm, tolerance_mm, tolerance_source)
+    ok, tolerance_text = verdict["satisfied"], verdict["tolerance_text"]
+    message = f"最弱点 {weakest}：M={mp_mm:.2f} mm（{mp_mm / 10.0:.2f} cm），" + verdict["message_tail"]
 
     ellipses = []
     for name in prec.unknown:
@@ -495,8 +555,9 @@ def _calculate_strict(
         "mp_mm": _round(mp_mm, 6),
         "mp_cm": _round(mp_mm / 10.0, 6),
         "mw_arcsec": mw,
-        "tolerance_mm": float(tolerance_mm),
-        "satisfied": bool(ok),
+        "tolerance_mm": verdict["tolerance_mm"],
+        "tolerance_source": verdict["tolerance_source"],
+        "satisfied": ok,
         "tolerance_text": tolerance_text,
         "message": message,
         "ellipse": {k: _round(v, 6) for k, v in prec.ellipse(weakest).items()},
@@ -652,6 +713,7 @@ class EditorService:
     Q_UNIT = Q_UNIT
     CALC_NOTE = CALC_NOTE
     ENGINE = ENGINE_ADJUSTMENT  # 中性编辑器：产品新平差引擎 + 严格单位；论文模式（ThesisService）仍用库级论文核
+    DEFAULT_TOLERANCE_MM = None  # 中性编辑页不预设 20 mm 点位限差；未填写则不判定
     REPOSITORY = EditorRepository
     GRADE_OPTIONS = True  # 中性编辑器：可选 GB 50026-2020 核对表、自定义等级与局部原点；论文模式（ThesisService）关闭
     AUTO_ZONE = True  # 中性编辑器：空工程首点按经度自动选 3° 带；论文模式（ThesisService）关闭，保持固定 117°E
@@ -677,7 +739,7 @@ class EditorService:
             conn.close()
 
     def _new_state(self, name: Optional[str] = None):
-        return _empty_state(name or self.DEFAULT_NAME)
+        return _empty_state(name or self.DEFAULT_NAME, tolerance_mm=self.DEFAULT_TOLERANCE_MM)
 
     VIEW_BOUNDS = [73.0, 18.0, 135.0, 54.0]  # 中性编辑页的初始视野（中国大陆范围），不含任何底图影像
 
@@ -948,9 +1010,15 @@ class EditorService:
             else:
                 self._check_grade_config(network)
             _grade_payload(network["grade"], network)
-            for key in ("tolerance_mm", "ellipse_scale"):
-                if _finite(network[key], key) <= 0:
-                    raise EditorError(f"{key} 必须为正数")
+            if network.get("tolerance_mm") is None or network.get("tolerance_mm") == "":
+                if self.DEFAULT_TOLERANCE_MM is None:
+                    network.pop("tolerance_mm", None)
+                else:
+                    network["tolerance_mm"] = float(self.DEFAULT_TOLERANCE_MM)
+            else:
+                network["tolerance_mm"] = parse_point_tolerance_mm(network["tolerance_mm"])
+            if _finite(network.get("ellipse_scale", 2000.0), "ellipse_scale") <= 0:
+                raise EditorError("ellipse_scale 必须为正数")
             for key in ("observed_edges", "added_edges", "observed_angles", "added_angles"):
                 allowed = {r["id"] for r in candidate["lines" if "edges" in key else "angles"]}
                 network[key] = _ids(network.get(key), allowed, key)
@@ -1163,11 +1231,15 @@ class EditorService:
             network["added_angles"] = _ids(
                 payload.get("added_angles"), known_angles, "新增观测角"
             )
-        if "tolerance_mm" in payload and payload["tolerance_mm"] is not None:
-            tolerance = _finite(payload["tolerance_mm"], "限差")
-            if tolerance <= 0:
-                raise EditorError("限差必须为正")
-            network["tolerance_mm"] = tolerance
+        if "tolerance_mm" in payload:
+            raw = payload["tolerance_mm"]
+            if raw is None or raw == "":
+                if self.DEFAULT_TOLERANCE_MM is None:
+                    network.pop("tolerance_mm", None)
+                else:
+                    network["tolerance_mm"] = float(self.DEFAULT_TOLERANCE_MM)
+            else:
+                network["tolerance_mm"] = parse_point_tolerance_mm(raw)
         if "ellipse_scale" in payload and payload["ellipse_scale"] is not None:
             scale = _finite(payload["ellipse_scale"], "误差椭圆放大倍数")
             if scale <= 0:
@@ -1258,7 +1330,10 @@ class EditorService:
     def calculate(self) -> Dict[str, Any]:
         with self._lock:
             _ensure_geometry(self.state)
-            result = calculate_state(self.state, q_unit=self.Q_UNIT, note=self.CALC_NOTE, engine=self.ENGINE)
+            result = calculate_state(
+                self.state, q_unit=self.Q_UNIT, note=self.CALC_NOTE, engine=self.ENGINE,
+                default_tolerance_mm=self.DEFAULT_TOLERANCE_MM,
+            )
             result["projection"] = _projection(self.state)
             return result
 

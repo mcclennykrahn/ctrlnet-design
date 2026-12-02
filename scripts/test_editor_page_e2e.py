@@ -82,6 +82,11 @@ try:
         assert m_value not in ('', '—'), m_value
         note = page.text_content('#result-note')
         assert '论文' not in note, note
+        badge = page.text_content('#result-badge').strip()
+        assert badge == '未设限差，不判定', badge
+        assert '未设限差，不判定' in page.text_content('#result-message')
+        assert page.evaluate('window.ctrlnetThesis.state.lastResult.satisfied') is None
+        assert page.evaluate('window.ctrlnetThesis.state.lastResult.tolerance_mm') is None
         # 新平差引擎、严格单位：接口给 units=strict，页面不再是缩放口径
         assert page.evaluate('window.ctrlnetThesis.state.lastResult.units') == 'strict'
         assert page.evaluate('window.ctrlnetThesis.state.lastResult.engine') == 'adjustment'
@@ -97,6 +102,15 @@ try:
         text = page.inner_text('#export-text')
         assert len(text.strip().splitlines()) >= 4, text
         page.click('#close-export')
+
+        # 4b) 填写点位限差后才判定（严格 mm，不预设 20）。输入框 change 会自动重算，不要再点计算（会叠套 setBusy，把按钮卡住）。
+        page.fill('#tolerance-input', '20')
+        page.locator('#tolerance-input').press('Tab')
+        page.wait_for_function("window.ctrlnetThesis.state.lastResult && window.ctrlnetThesis.state.lastResult.tolerance_mm === 20 && !window.ctrlnetThesis.state.busy", timeout=20000)
+        page.wait_for_function("!document.getElementById('save-project').disabled", timeout=5000)
+        assert page.evaluate('window.ctrlnetThesis.state.lastResult.satisfied') is False
+        assert '不满足精度要求' in page.text_content('#result-badge')
+        assert '依据：工程设定的点位限差' in page.text_content('#result-message')
 
         # 5) legacy named save + neutral engineering panel (shared engineering projects)
         page.fill('#project-name', '测试工程')

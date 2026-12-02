@@ -69,16 +69,29 @@
   }
 
   function setBusy(busy) {
-    state.busy = busy;
-    document.querySelectorAll("button").forEach((button) => {
-      if (button.dataset.keepEnabled === "1") return;
-      if (busy) button.dataset.wasDisabled = button.disabled ? "1" : "0";
-      if (busy) button.disabled = true;
-      else if (button.dataset.wasDisabled !== undefined) {
-        button.disabled = button.dataset.wasDisabled === "1";
-        delete button.dataset.wasDisabled;
-      }
-    });
+    // 可重入：限差输入框 change 会在已有结果时再次调用 calculate，内外层都会 setBusy。
+    // 若只记一次 wasDisabled，内层结束时会把按钮恢复成“禁用”，工具栏会卡住。
+    state.busyCount = (state.busyCount || 0) + (busy ? 1 : -1);
+    if (state.busyCount < 0) state.busyCount = 0;
+    const on = state.busyCount > 0;
+    state.busy = on;
+    if (on && !state.busyHeld) {
+      state.busyHeld = true;
+      document.querySelectorAll("button").forEach((button) => {
+        if (button.dataset.keepEnabled === "1") return;
+        button.dataset.wasDisabled = button.disabled ? "1" : "0";
+        button.disabled = true;
+      });
+    } else if (!on && state.busyHeld) {
+      state.busyHeld = false;
+      document.querySelectorAll("button").forEach((button) => {
+        if (button.dataset.keepEnabled === "1") return;
+        if (button.dataset.wasDisabled !== undefined) {
+          button.disabled = button.dataset.wasDisabled === "1";
+          delete button.dataset.wasDisabled;
+        }
+      });
+    }
   }
 
   // ------------------------------------------------------------------
@@ -645,7 +658,9 @@
       gradeSelect.value = summary.suggested_grade;
     }
     renderGradeConfig();
-    $("tolerance-input").value = network.tolerance_mm || 20;
+    $("tolerance-input").value = CFG.neutral
+      ? (network.tolerance_mm == null ? "" : network.tolerance_mm)
+      : (network.tolerance_mm || 20);
     $("show-ellipses").checked = network.show_ellipses !== false;
     if (document.activeElement !== $("ellipse-scale")) {
       $("ellipse-scale").value = network.ellipse_scale || 2000;
@@ -880,7 +895,11 @@
         observed_angles: collectChecks("observed-angle-list"),
         added_edges: collectChecks("added-edge-list"),
         added_angles: collectChecks("added-angle-list"),
-        tolerance_mm: Number($("tolerance-input").value) || 20,
+        tolerance_mm: (function () {
+          const raw = String($("tolerance-input").value || "").trim();
+          if (CFG.neutral) return raw === "" ? null : Number(raw);
+          return Number(raw) || 20;
+        })(),
         ellipse_scale: Number($("ellipse-scale").value) || 2000,
         show_ellipses: $("show-ellipses").checked,
       },
@@ -1035,8 +1054,13 @@
     $("calc-error").classList.add("hidden");
     $("result-box").classList.remove("hidden");
     const badge = $("result-badge");
-    badge.textContent = result.satisfied ? "满足精度要求" : "不满足精度要求";
-    badge.classList.toggle("fail", !result.satisfied);
+    if (result.satisfied == null) {
+      badge.textContent = "未设限差，不判定";
+      badge.classList.remove("fail");
+    } else {
+      badge.textContent = result.satisfied ? "满足精度要求" : "不满足精度要求";
+      badge.classList.toggle("fail", !result.satisfied);
+    }
     $("result-weakest").textContent = `最弱点 ${result.weakest_point}`;
     $("result-qxx").textContent = num(result.qxx, 4);
     $("result-qyy").textContent = num(result.qyy, 4);

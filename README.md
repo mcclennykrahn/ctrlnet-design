@@ -40,7 +40,7 @@ ctrlnet report  --project demo.sqlite --out report --measured-model hybrid --mea
 ctrlnet serve   --project demo.sqlite          # http://127.0.0.1:8765 （只绑定本机地址）
 ctrlnet serve   --project demo.sqlite --no-thesis  # 产品模式：不挂载 /thesis 论文模式、不创建论文 SQLite（也可设 CTRLNET_THESIS=0）；中性编辑页 /editor 始终可用
 # 中性编辑页 /editor：控制网等级默认用内置默认表（未与国标核对）；可选已核对的 GB 50026-2020 表，或自定义等级，并可设置局部坐标原点（详见 reports/product_netgrades_verification.md）
-# 中性编辑页 /editor 的平差计算走产品的新平差引擎，精度全部是严格单位：Qxx/Qyy 为 mm²/″²（点位协方差 mm² = mw²·Q），M、E、F 为 mm，限差判定也用严格 M，不再做 cm² 缩放；点库没有观测值，所以只给协方差、不改坐标。论文模式 /thesis 仍用库级论文核和论文数值口径（Q÷100、M÷10，边长分母 S/0.01 m）。同一拓扑两核换算后一致（差别只在论文核取 ρ=206265，约 1e-6），见 tests/test_editor_engine.py。
+# 中性编辑页 /editor 的平差计算走产品的新平差引擎，精度全部是严格单位：Qxx/Qyy 为 mm²/″²（点位协方差 mm² = mw²·Q），M、E、F 为 mm，限差判定也用严格 M，不再做 cm² 缩放；点库没有观测值，所以只给协方差、不改坐标。中性编辑页不预设 20 mm 点位限差：未填写时只显示数值、状态为「未设限差，不判定」；在工程里填写（严格 mm，随工程保存）后才判定并写明依据。等级表没有点位限差字段，不会按等级编造。论文模式 /thesis 仍用原 20 mm 和原口径。论文模式 /thesis 仍用库级论文核和论文数值口径（Q÷100、M÷10，边长分母 S/0.01 m）。同一拓扑两核换算后一致（差别只在论文核取 ρ=206265，约 1e-6），见 tests/test_editor_engine.py。坐标与角度拓扑文本的解析/导出在 ctrlnet.editor_text（ctrlnet.thesis 仍重新导出同名函数，旧导入可用）。
 ```
 
 联合平差的结果：剔除粗差前 χ² = 61.23，超过临界值 30.14，整体检验拒绝；数据探测剔除 L34 后

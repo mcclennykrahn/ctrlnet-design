@@ -164,7 +164,19 @@ def _origin_xy(state: Mapping[str, Any]) -> Tuple[float, float]:
     return _project_xy(state, lat, lon)
 
 
-def _empty_state(name: str = DEFAULT_PROJECT_NAME) -> Dict[str, Any]:
+def _empty_state(name: str = DEFAULT_PROJECT_NAME, *, tolerance_mm: Optional[float] = None) -> Dict[str, Any]:
+    """中性空工程默认不设点位限差（``tolerance_mm=None``）。论文模式传入 20.0。"""
+    network = {
+        "grade": "二级",
+        "observed_edges": [],
+        "observed_angles": [],
+        "added_edges": [],
+        "added_angles": [],
+        "ellipse_scale": 2000.0,
+        "show_ellipses": True,
+    }
+    if tolerance_mm is not None:
+        network["tolerance_mm"] = float(tolerance_mm)
     return {
         "schema": SCHEMA,
         "name": name,
@@ -173,16 +185,7 @@ def _empty_state(name: str = DEFAULT_PROJECT_NAME) -> Dict[str, Any]:
         "points": [],
         "lines": [],
         "angles": [],
-        "network": {
-            "grade": "二级",
-            "observed_edges": [],
-            "observed_angles": [],
-            "added_edges": [],
-            "added_angles": [],
-            "tolerance_mm": 20.0,
-            "ellipse_scale": 2000.0,
-            "show_ellipses": True,
-        },
+        "network": network,
         "seq": {"point": 0, "line": 0, "angle": 0},
     }
 
@@ -400,7 +403,7 @@ def _public_state(state: Dict[str, Any], *, local_note: str = LOCAL_NOTE) -> Dic
             "observed_angles": list(network.get("observed_angles", [])),
             "added_edges": list(network.get("added_edges", [])),
             "added_angles": list(network.get("added_angles", [])),
-            "tolerance_mm": float(network.get("tolerance_mm", 20.0)),
+            "tolerance_mm": (None if network.get("tolerance_mm") is None else float(network["tolerance_mm"])),
             "ellipse_scale": float(network.get("ellipse_scale", 200.0)),
             "show_ellipses": bool(network.get("show_ellipses", True)),
             # 仅在工程显式选择了标准表或自定义等级时出现；缺省时与历史公开状态逐字节一致
