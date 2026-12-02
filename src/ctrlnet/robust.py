@@ -1885,39 +1885,37 @@ def _group_weight_factors(
     return out
 
 
-def robust_estimate(
+def _row_weight_factors(dataset: ObservationDataset, gamma_obs: np.ndarray,
+                        active: Optional[Sequence[int]] = None) -> np.ndarray:
+    """Expand one factor per observation to the observation rows of ``estimate_network`` (no constraint rows)."""
+    if active is None:
+        active = list(range(dataset.n_observations))
+    out: List[float] = []
+    for i in active:
+        rec = dataset.records[i]
+        out.extend([float(gamma_obs[i])] * rec.n_rows)
+    return np.asarray(out, dtype=float)
+
+
+def _robust_estimate_legacy(
     dataset: ObservationDataset,
     *,
-    method: str = "igg3",
-    k0: float = DEFAULT_IGG_K0,
-    k1: float = DEFAULT_IGG_K1,
-    c: float = DEFAULT_HUBER_C,
-    approximate: Optional[Mapping[Any, Any]] = None,
-    datum: Any = None,
-    max_iter: int = DEFAULT_MAX_ITER,
-    tol: float = DEFAULT_TOL,
-    weight_tol: float = 1e-6,
+    method: str,
+    k0: float,
+    k1: float,
+    c: float,
+    approximate: Optional[Mapping[Any, Any]],
+    datum: Any,
+    max_iter: int,
+    tol: float,
+    weight_tol: float,
 ) -> EstimationResult:
-    """Huber / IGG-III 迭代重加权最小二乘。
+    """Original planar/levelling IRLS: z_i = v_i / sqrt(diag(Qv of the *prior* weights)), scale = 1.4826·MAD.
 
-    - 标准化残差：``z_i = v_i/sqrt(diag(Qv))``；
-    - 尺度：``s = 1.4826·MAD(z)``，``u_i = z_i/s``；
-    - Huber：``|u|≤c`` 原权，否则 ``c/|u|``（默认 c=1.345）；
-    - IGG-III：``|u|≤k0`` 原权；``k0<|u|≤k1`` 降权；``|u|>k1`` 淘汰
-      （默认 k0=1.5、k1=3.0）。
-
-    返回最终权因子、收敛历史与按观测分组识别出的粗差标签。
+    Kept so existing projects can reproduce earlier results (``engine='legacy'``). The standardized residual
+    uses the current residuals but the unweighted (a priori) residual covariance, and there is no Huber
+    warm-start or rank protection.
     """
-    method = str(method).lower()
-    if method not in ("huber", "igg3"):
-        raise ValueError("method 只能是 'huber' 或 'igg3'")
-    k0 = float(k0)
-    k1 = float(k1)
-    c = float(c)
-    if not (0.0 < k0 < k1):
-        raise ValueError("IGG-III 要求 0 < k0 < k1")
-    if c <= 0.0:
-        raise ValueError("Huber c 必须为正")
     active = list(range(dataset.n_observations))
     gamma = np.ones(dataset.row_count, dtype=float)
     history: List[Dict[str, Any]] = []
@@ -1990,7 +1988,109 @@ def robust_estimate(
     # A stable weight vector cannot establish convergence of the coordinate solve.
     final.converged = bool(converged and final.converged)
     final.iterations = int(len(history))
+    final.metadata = dict(final.metadata or {}, engine="legacy", scale_mode="mad")
     return final
+
+
+def _robust_estimate_irls(
+    dataset: ObservationDataset,
+    *,
+    method: str,
+    k0: float,
+    k1: float,
+    c: float,
+    scale: str,
+    approximate: Optional[Mapping[Any, Any]],
+    datum: Any,
+    max_iter: int,
+    tol: float,
+) -> EstimationResult:
+    """IRLS of :mod:`ctrlnet.robust_irls`: exact residual covariance, optional prior / MAD scale."""
+    from .robust_irls import RobustError, irls
+
+    n = dataset.n_observations
+    labels = [rec.label for rec in dataset.records]
+
+    def solve(gamma: np.ndarray) -> Dict[str, Any]:
+        est = estimate_network(
+            dataset, approximate=approximate, datum=datum, method=method,
+            weight_factors=_row_weight_factors(dataset, gamma), max_iter=max_iter, tol=tol,
+        )
+        return {"A": est.A, "v": est.residuals, "Q0": est.Ql, "owner": np.asarray(est.row_record_indices, dtype=int),
+                "x": est.x, "estimate": est, "converged": est.converged}
+
+    try:
+        res = irls(solve, n, labels, method=method, k0=k0, k1=k1, c=c, scale=scale, max_iter=max_iter, tol=tol)
+    except RobustError as exc:
+        raise ValueError(str(exc)) from exc
+    est = res["solution"]["estimate"]
+    est.outlier_labels = list(res["rejected"])
+    est.suspected_labels = list(res["downweighted"])
+    est.robust_scale = float(res["iterations"][-1]["scale"]) if res["iterations"] else 1.0
+    est.robust_history = list(res["iterations"])
+    est.converged = bool(res["converged"] and est.converged)
+    est.iterations = int(res["n_iterations"])
+    est.metadata = dict(est.metadata or {}, engine="irls", scale_mode=scale, irls=res,
+                        fallback=res.get("fallback"), rank_protected=res.get("rank_protected"))
+    return est
+
+
+def robust_estimate(
+    dataset: ObservationDataset,
+    *,
+    method: str = "igg3",
+    k0: float = DEFAULT_IGG_K0,
+    k1: float = DEFAULT_IGG_K1,
+    c: float = DEFAULT_HUBER_C,
+    approximate: Optional[Mapping[Any, Any]] = None,
+    datum: Any = None,
+    max_iter: int = DEFAULT_MAX_ITER,
+    tol: float = DEFAULT_TOL,
+    weight_tol: float = 1e-6,
+    scale: str = "mad",
+    engine: str = "legacy",
+) -> EstimationResult:
+    """Huber / IGG-III iteratively reweighted least squares of a planar or levelling :class:`ObservationDataset`.
+
+    ``engine='legacy'`` (default of this function, so existing calls keep their numbers): standardized residual
+    ``z_i = v_i / sqrt(diag(Qv0))`` with the *a priori* residual covariance, scale always ``1.4826·MAD``.
+
+    ``engine='irls'`` uses :mod:`ctrlnet.robust_irls` (the same engine as the combined / levelling / 3-D GNSS
+    adjustments): ``z_i = v_i / σ(v_i)`` of the equivalent-weight solution, ``Qv = (I−H̄) Q (I−H̄)ᵀ``, and
+    ``scale`` is ``prior`` (σ0 = 1, default of the product path) or ``mad``. IGG-III is Huber-warm-started and
+    rank-protected. The product entry (:func:`ctrlnet.measured.run_measured_adjustment`) defaults to ``irls``;
+    pass ``robust_engine='legacy'`` to reproduce earlier project results.
+    """
+    method = str(method).lower()
+    if method not in ("huber", "igg3"):
+        raise ValueError("method 只能是 'huber' 或 'igg3'")
+    engine = str(engine or "legacy").strip().lower()
+    if engine in ("old", "original"):
+        engine = "legacy"
+    if engine in ("new", "exact"):
+        engine = "irls"
+    if engine not in ("legacy", "irls"):
+        raise ValueError("稳健引擎只能是 legacy 或 irls")
+    k0 = float(k0)
+    k1 = float(k1)
+    c = float(c)
+    if not (0.0 < k0 < k1):
+        raise ValueError("IGG-III 要求 0 < k0 < k1")
+    if c <= 0.0:
+        raise ValueError("Huber c 必须为正")
+    scale = str(scale or "mad").strip().lower()
+    if engine == "legacy":
+        # scale is ignored: this engine always uses 1.4826·MAD (historical behaviour)
+        return _robust_estimate_legacy(
+            dataset, method=method, k0=k0, k1=k1, c=c, approximate=approximate, datum=datum,
+            max_iter=max_iter, tol=tol, weight_tol=weight_tol,
+        )
+    if scale not in ("prior", "mad"):
+        raise ValueError("scale 只能是 prior 或 mad")
+    return _robust_estimate_irls(
+        dataset, method=method, k0=k0, k1=k1, c=c, scale=scale, approximate=approximate, datum=datum,
+        max_iter=max_iter, tol=tol,
+    )
 
 
 def huber_estimate(dataset: ObservationDataset, **kwargs: Any) -> EstimationResult:

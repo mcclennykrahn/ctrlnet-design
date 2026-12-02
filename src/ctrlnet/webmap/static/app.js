@@ -1512,7 +1512,7 @@
     }
     function robustParams() {
       let out = "";
-      [["k0", "measured-robust-k0"], ["k1", "measured-robust-k1"], ["c", "measured-robust-c"], ["scale", "measured-robust-scale"]].forEach(([k, id]) => {
+      [["k0", "measured-robust-k0"], ["k1", "measured-robust-k1"], ["c", "measured-robust-c"], ["scale", "measured-robust-scale"], ["engine", "measured-robust-engine"]].forEach(([k, id]) => {
         const el = document.getElementById(id), v = el ? String(el.value).trim() : "";
         if (v) out += "&robust_" + k + "=" + encodeURIComponent(v);
       });

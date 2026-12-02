@@ -128,12 +128,34 @@ the current position); grids must be geographic (lat/lon), and projected ISG gri
 header statistics still show the per-type design.
 
 
+## Levelling datums (fixed, weighted, free, quasi-stable)
+
+The combined adjustment accepts the same height-datum options as stand-alone levelling (`leveling_datum` /
+`--leveling-datum`, `quasi_stable` / `--quasi-stable`, panel 「水准基准」), with the same error messages.
+
+* **auto** (default): weighted if any point has `sigma_H` / `sigma_h_mm` / `sigma_h_m`, otherwise fixed if any
+  `fixed_h` or `fixed_3d` is set. It never silently becomes a free net.
+* **fixed**: hard `fixed_h` / `fixed_3d` pseudo-observations (σ = 1 µm).
+* **weighted**: the height pseudo-observation uses that point's `sigma_H`. May be combined with hard-fixed heights.
+* **free**: no height pseudo-observations; inner constraint ΣδH = 0 on the bordered normals `[N G; Gᵀ 0]`.
+  Cannot be mixed with hard-fixed heights or with `sigma_H`. Planar `fixed` (E/N only) is allowed.
+* **quasi** / **quasi:A,B**: the same inner constraint on a named subset. `fixed_3d` counts as a hard height fix.
+
+The constraint is on orthometric (or normal) height corrections δH = δh − (∂ζ/∂params)·δparams, not on raw δh,
+so it stays correct with a constant, plane or grid-offset ζ model (E/N partials of ζ are already neglected in
+the functional model). Degrees of freedom are n − rank. Design uses the same datum and reports it in `summary`.
+
+Validation (`tests/test_hybrid_leveling_datums.py`): a levelling-only hybrid run of Ghilani & Wolf Example 12.1
+(dummy E/N, `zeta=none`) reproduces the book and the stand-alone engine to 1e-10 m for fixed and quasi-stable A
+(A stays 437.596 m); free-net relative heights match the fixed-A solution and Σ(H−H0) = 0; a three-point weighted
+net matches independently assembled normal equations. A free datum on the synthetic hybrid project (which has
+`fixed_3d` / `fixed_h`) is rejected with the same wording as the stand-alone engine.
+
 ## Robust estimation (IGG-III / Huber)
 
 `robust=igg3` or `robust=huber` (CLI `--robust`, API `robust=`, panel 「稳健」) adds an equivalent-weight iteratively
 reweighted solution of the same system. The least-squares and Baarda results are unchanged; the robust solution is
-`result["robust"]`. The same options exist for the separate levelling and 3-D GNSS adjustments and (older, MAD scale) the
-planar one.
+`result["robust"]`. The same options exist for the separate levelling and 3-D GNSS adjustments and for the planar network (product default; the older planar engine is kept as `robust_engine=legacy`).
 
 - **Standardized residual** `z_i = v_i / σ(v_i)` with the exact residual covariance of the equivalent-weight solution,
   `Q_v = (I − H̄) Q (I − H̄)ᵀ`, `H̄ = A (AᵀP̄A)⁻¹ AᵀP̄`. With `P̄ = P` this is `Q − A (AᵀPA)⁻¹Aᵀ`, so the redundancy

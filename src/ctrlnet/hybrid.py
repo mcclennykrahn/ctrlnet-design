@@ -318,16 +318,29 @@ class _Model:
                 blocks.append(cov)
             else:
                 raise HybridError(f"联合平差不支持观测类型 {kind!r}")
-        # height datum pseudo-observations
+        # height datum pseudo-observations (hard fixed_h and/or weighted sigma_H)
+        mode = getattr(self, "leveling_mode", "fixed") or "fixed"
         for name, p in self.pts.items():
-            if p.get("fixed_h") and not p.get("fixed_3d") and ("h", name) in self.index:
-                a = row()
-                a[self.index[("h", name)]] = 1.0
-                z, dz = self.zeta(x, name)
-                for j, v in dz.items():
-                    a[j] -= v
-                A_rows.append(a), l_rows.append(float(p["H"]) - (self.height(x, name) - z))
-                blocks.append(np.array([[FIX_SIGMA_M ** 2]])), owner.append(-1), comp.append(name)
+            if p.get("fixed_3d") or ("h", name) not in self.index:
+                continue
+            if mode in ("minimal", "quasi"):
+                continue
+            sigma = None
+            if p.get("fixed_h"):
+                sigma = FIX_SIGMA_M
+            elif mode == "weighted" and p.get("sigma_H") is not None:
+                sigma = float(p["sigma_H"])
+            if sigma is None:
+                continue
+            if p.get("H") is None:
+                raise HybridError(f"高程基准点 {name} 缺少已知高程 H")
+            a = row()
+            a[self.index[("h", name)]] = 1.0
+            z, dz = self.zeta(x, name)
+            for j, v in dz.items():
+                a[j] -= v
+            A_rows.append(a), l_rows.append(float(p["H"]) - (self.height(x, name) - z))
+            blocks.append(np.array([[sigma ** 2]])), owner.append(-1), comp.append(name)
         A = np.vstack(A_rows) if A_rows else np.zeros((0, u))
         size = sum(b.shape[0] for b in blocks)
         Q = np.zeros((size, size))
@@ -351,6 +364,98 @@ class _Model:
         return float(r.get("sigma_per_km_mm", 1.0)) * sqrt(float(r["length_km"])) / 1000.0
 
 
+def _resolve_leveling_datum(points: Sequence[Mapping[str, Any]], datum: Any = None,
+                            quasi_stable: Optional[Sequence[str]] = None) -> Tuple[str, List[str], str]:
+    """Resolve auto/fixed/weighted/free/quasi like the stand-alone levelling adjustment.
+
+    Returns ``(mode, stable_names, label)`` with mode in fixed / weighted / minimal / quasi.
+    """
+    from .robust import _leveling_datum_mode, _leveling_stable_names
+
+    names = [str(n).strip() for n in (quasi_stable or []) if str(n).strip()]
+    key = "" if datum is None else str(datum).strip()
+    low = key.lower()
+    if names:
+        if low not in ("", "auto", "quasi", "quasi-stable", "quasistable", "拟稳") and not low.startswith("quasi") and not key.startswith("拟稳"):
+            raise HybridError("拟稳点只能与 datum=quasi 一起使用")
+        key = "quasi:" + ",".join(names)
+    try:
+        mode = _leveling_datum_mode(key or None)
+    except (TypeError, ValueError) as exc:
+        raise HybridError(str(exc)) from exc
+    has_fixed = any(bool(p.get("fixed_h") or p.get("fixed_3d")) for p in points)
+    has_weight = any(p.get("sigma_H") is not None for p in points)
+    if mode == "auto":
+        if has_weight:
+            mode = "weighted"
+        elif has_fixed:
+            mode = "fixed"
+        else:
+            raise HybridError("未指定高程基准：请设置固定高程点（fixed_h / fixed_3d）或加权高程（sigma_H），"
+                              "或显式选择自由网（leveling_datum=free）/ 拟稳（leveling_datum=quasi:A,B）")
+    stable = _leveling_stable_names(key) if mode == "quasi" else []
+    if names and not stable:
+        stable = names
+    if mode in ("minimal", "quasi"):
+        if has_fixed:
+            raise HybridError("自由网/拟稳基准不能同时使用固定点；请移除 fixed_h / fixed_3d，或改用 fixed / weighted")
+        if mode == "minimal" and has_weight:
+            raise HybridError("自由网最小约束不能同时使用加权高程；请移除 sigma_H 或改用加权 / 拟稳基准")
+        if mode == "quasi" and not stable:
+            raise HybridError("拟稳基准须指定稳定点，如 leveling_datum='quasi:A,B' 或 --quasi-stable A,B")
+        known = {str(p["name"]) for p in points}
+        missing = [n for n in stable if n not in known]
+        if missing:
+            raise HybridError("拟稳稳定点不在网中：" + ", ".join(missing))
+    elif mode == "weighted":
+        if not has_weight:
+            raise HybridError("加权高程基准未找到任何 sigma_H；请设置加权点或改用 fixed")
+    label = {"fixed": "fixed", "weighted": "weighted", "minimal": "free", "quasi": "quasi:" + ",".join(stable)}[mode]
+    return mode, stable, label
+
+
+def _apply_leveling_datum(model: "_Model", mode: str, stable: Sequence[str], label: str) -> None:
+    model.leveling_mode = mode
+    model.leveling_stable = list(stable)
+    model.leveling_datum_label = label
+
+
+def _height_inner(model: "_Model", x: np.ndarray) -> Optional[np.ndarray]:
+    mode = getattr(model, "leveling_mode", "fixed")
+    if mode not in ("minimal", "quasi"):
+        return None
+    names = list(getattr(model, "leveling_stable", None) or [])
+    if mode == "minimal":
+        names = [n for n in model.pts if ("h", n) in model.index]
+    G = np.zeros((len(model.names), 1))
+    used = 0
+    for name in names:
+        if ("h", name) not in model.index:
+            continue
+        G[model.index[("h", name)], 0] += 1.0
+        _z, dz = model.zeta(x, name)
+        for j, val in dz.items():
+            G[j, 0] -= val
+        used += 1
+    if used < 1:
+        raise HybridError("自由网/拟稳内约束没有可用的高程未知数")
+    return G
+
+
+def _factor_normal(N: np.ndarray, rhs: np.ndarray, inner: Optional[np.ndarray]):
+    """Qx, dx, rank of N x = rhs, with an optional inner-constraint matrix G."""
+    if inner is None or (hasattr(inner, "size") and inner.size == 0):
+        _check_rank(N)
+        Qx = np.linalg.inv(N)
+        return Qx, Qx @ rhs, N.shape[0]
+    from .exceptions import InvalidPrecisionError, RankDeficientError
+    from .robust import _solve_normal
+    try:
+        return _solve_normal(N, rhs, inner)
+    except (InvalidPrecisionError, RankDeficientError, np.linalg.LinAlgError, ValueError) as exc:
+        raise HybridError(str(exc) or "联合平差自由网/拟稳法方程奇异：检查网形与内约束") from exc
+
+
 def _solve(model: _Model, active: Sequence[int], max_iter: int):
     x = model.x0.copy()
     converged, it = False, 0
@@ -358,9 +463,7 @@ def _solve(model: _Model, active: Sequence[int], max_iter: int):
         A, l, Q, owner, comp = model.linearise(x, active)
         P = np.linalg.inv(Q)
         N = A.T @ P @ A
-        if np.linalg.matrix_rank(N, tol=1e-9 * max(1.0, float(np.abs(N).max()))) < N.shape[0]:
-            raise HybridError("联合平差法方程秩亏：检查基准（平面固定点、fixed_h / fixed_3d）及 zeta 模型是否可估")
-        dx = np.linalg.solve(N, A.T @ P @ l)
+        Qx, dx, rank = _factor_normal(N, A.T @ P @ l, _height_inner(model, x))
         x = x + dx
         lin = [abs(dx[i]) for i, nm in enumerate(model.names) if not nm.startswith("w_")]
         if (max(lin) if lin else 0.0) < 1e-7:
@@ -369,9 +472,9 @@ def _solve(model: _Model, active: Sequence[int], max_iter: int):
     A, l, Q, owner, comp = model.linearise(x, active)
     P = np.linalg.inv(Q)
     N = A.T @ P @ A
-    Qx = np.linalg.inv(N)
-    v = l - A @ np.linalg.solve(N, A.T @ P @ l)  # ~= l at convergence
-    return x, A, v, Q, P, Qx, owner, comp, converged, it
+    Qx, dx, rank = _factor_normal(N, A.T @ P @ l, _height_inner(model, x))
+    v = l - A @ dx  # ~= l at convergence
+    return x, A, v, Q, P, Qx, owner, comp, converged, it, rank
 
 
 def _check_rank(N: np.ndarray) -> None:
@@ -396,8 +499,7 @@ def _solve_weighted(model: _Model, rows_idx: Sequence[int], gamma: np.ndarray, m
         g_rows = np.where(own >= 0, gamma[np.clip(own, 0, None)], 1.0)
         P = np.linalg.inv(equivalent_cov(Q0, g_rows))
         N = A.T @ P @ A
-        _check_rank(N)
-        dx = np.linalg.solve(N, A.T @ P @ l)
+        Qx, dx, rank = _factor_normal(N, A.T @ P @ l, _height_inner(model, x))
         x = x + dx
         lin = [abs(dx[i]) for i, nm in enumerate(model.names) if not nm.startswith("w_")]
         if (max(lin) if lin else 0.0) < 1e-7:
@@ -408,9 +510,9 @@ def _solve_weighted(model: _Model, rows_idx: Sequence[int], gamma: np.ndarray, m
     g_rows = np.where(own >= 0, gamma[np.clip(own, 0, None)], 1.0)
     P = np.linalg.inv(equivalent_cov(Q0, g_rows))
     N = A.T @ P @ A
-    Qx = np.linalg.inv(N)
-    v = l - A @ np.linalg.solve(N, A.T @ P @ l)
-    return {"x": x, "A": A, "v": v, "Q0": Q0, "owner": own, "comp": comp, "Qx": Qx, "converged": converged}
+    Qx, dx, rank = _factor_normal(N, A.T @ P @ l, _height_inner(model, x))
+    v = l - A @ dx
+    return {"x": x, "A": A, "v": v, "Q0": Q0, "owner": own, "comp": comp, "Qx": Qx, "converged": converged, "rank": rank}
 
 
 def _robust_block(model: _Model, rows: Sequence[Mapping[str, Any]], *, method: str, k0: float, k1: float, c: float,
@@ -490,8 +592,12 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
                         global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30,
                         geoid: Any = None, robust: Optional[str] = None, robust_k0: float = 1.5,
                         robust_k1: float = 3.0, robust_c: float = 1.345, robust_scale: str = "prior",
-                        group_scale: Optional[Mapping[str, float]] = None) -> Dict[str, Any]:
+                        group_scale: Optional[Mapping[str, float]] = None,
+                        leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """Combined measured adjustment; see the module docstring for the model.
+
+    ``leveling_datum``: auto / fixed / weighted / free / quasi (same options and error rules as the stand-alone
+    levelling adjustment). ``quasi_stable``: names of the stable points for a quasi-stable inner constraint.
 
     ``group_scale`` multiplies the nominal covariance of the observation groups (:data:`ctrlnet.varcomp.KIND_GROUP`)
     by the given variance factors (used by the variance-component rounds of :func:`adjust_hybrid`).
@@ -522,7 +628,9 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
             problems.append(f"{ident}: 缺少基线分量")
     if problems:
         raise HybridError("联合平差输入不完整：\n" + "\n".join(problems))
+    mode, stable, datum_label = _resolve_leveling_datum(points, leveling_datum, quasi_stable)
     model = _Model(points, rows, crs, zeta, geoid)
+    _apply_leveling_datum(model, mode, stable, datum_label)
     model.group_scale = dict(group_scale or {})
     active = list(range(len(rows)))
     crit = float(norm.ppf(1.0 - alpha / 2.0))
@@ -534,11 +642,11 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
     x_ls = None
     limit = len(rows) if max_remove is None else int(max_remove)
     while True:
-        x, A, v, Q, P, Qx, owner, comp, converged, iters = _solve(model, active, max_iter)
+        x, A, v, Q, P, Qx, owner, comp, converged, iters, rank = _solve(model, active, max_iter)
         if x_ls is None:
             x_ls = x.copy()
         n, u = A.shape
-        dof = n - u
+        dof = n - rank
         vtpv = float(v @ P @ v)
         Qv = Q - A @ Qx @ A.T
         PQvP = P @ Qv @ P
@@ -584,7 +692,7 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
                      "removed": [str(rows[k].get("id")) for k in removed], "removed_index": list(removed),
                      "history": history,
                      "stopped_by_limit": len(removed) >= limit and worst[0] > crit},
-        "datum": "fixed",
+        "datum": datum_label, "leveling_datum": datum_label,
     })
     if robust not in (None, "none"):
         from .robust_irls import RobustError
@@ -609,7 +717,8 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
                   global_alpha: float = 0.05, max_remove: Optional[int] = None, max_iter: int = 30,
                   geoid: Any = None, robust: Optional[str] = None, robust_k0: float = 1.5,
                   robust_k1: float = 3.0, robust_c: float = 1.345, robust_scale: str = "prior",
-                  vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                  vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None,
+                  leveling_datum: Any = None, quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """Combined measured adjustment (:func:`_adjust_hybrid_core`), optionally with variance component estimation.
 
     ``vce`` = ``helmert`` | ``forstner`` estimates one variance factor per observation group (distance, angle /
@@ -617,7 +726,8 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     ``vce_params``: ``reference`` (group held at factor 1), ``min_redundancy``, ``tol``, ``max_iter``, ``floor``,
     ``cap``.  Order with outlier handling: Baarda (a priori model) -> VCE on the kept rows -> Baarda with the scaled
     covariance (repeat while the removed set changes, at most 4 rounds) -> robust IGG-III / Huber last.
-    Everything else is described at :func:`_adjust_hybrid_core`."""
+    ``leveling_datum`` / ``quasi_stable`` are the levelling-datum options of the stand-alone levelling adjustment
+    (auto / fixed / weighted / free / quasi). Everything else is described at :func:`_adjust_hybrid_core`."""
     from .varcomp import VarCompError, estimate_variance_components, vce_kwargs
 
     try:
@@ -625,7 +735,7 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     except VarCompError as exc:
         raise HybridError(str(exc)) from exc
     base = dict(crs=crs, zeta=zeta, test=test, alpha=alpha, global_alpha=global_alpha, max_remove=max_remove,
-                max_iter=max_iter, geoid=geoid)
+                max_iter=max_iter, geoid=geoid, leveling_datum=leveling_datum, quasi_stable=quasi_stable)
     robust_kw = dict(robust=robust, robust_k0=robust_k0, robust_k1=robust_k1, robust_c=robust_c,
                      robust_scale=robust_scale)
     if spec["method"] is None:
@@ -633,6 +743,7 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     res = _adjust_hybrid_core(points, observations, **base)  # (1) a priori model + Baarda
     rows = [dict(r) for r in observations if r.get("enabled", True)]
     model = _Model(points, rows, crs, zeta, geoid)
+    _apply_leveling_datum(model, *_resolve_leveling_datum(points, leveling_datum, quasi_stable))
     ids = [str(r.get("id")) for r in rows]
     prior = {"sigma0_hat": res["sigma0_hat"], "statistic": res["global_test"]["statistic"],
              "critical_value": res["global_test"]["critical_value"], "passed": res["global_test"]["passed"],
@@ -648,7 +759,7 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
 
         def solve(fac: Mapping[str, float], active=active):
             model.group_scale = dict(fac)
-            _, A, v, Q, _, _, owner, _, _, _ = _solve(model, active, max_iter)
+            _, A, v, Q, _, _, owner, _, _, _, _ = _solve(model, active, max_iter)
             own = np.array([KIND_GROUP[rows[k]["kind"]] if k >= 0 else "" for k in owner])
             scale = np.array([float(fac.get(g, 1.0)) if g else 1.0 for g in own])
             return {"A": A, "v": v, "Q0": Q / scale[:, None], "masks": {g: own == g for g in groups}}
@@ -832,6 +943,12 @@ def hybrid_inputs_from_payload(payload: Mapping[str, Any]) -> Tuple[List[Dict[st
     for h in payload.get("heights") or []:
         d = pts.setdefault(str(h["id"]), {"name": str(h["id"]), "E": float(h["e"]), "N": float(h["n"]), "fixed": False})
         d.update(H=h.get("H"), fixed_h=bool(h.get("fixed")))
+        if h.get("sigma_H") is not None:
+            d["sigma_H"] = float(h["sigma_H"])
+        elif h.get("sigma_h_m") is not None:
+            d["sigma_H"] = float(h["sigma_h_m"])
+        elif h.get("sigma_h_mm") is not None:
+            d["sigma_H"] = float(h["sigma_h_mm"]) / 1000.0
         if h.get("zeta_m") is not None:
             d["zeta_m"] = float(h["zeta_m"])
     for g in payload.get("ecef") or []:
@@ -870,6 +987,7 @@ def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差
     sn = result["snooping"]
     lines = [f"# {title}", "",
              f"- 引擎：{result['engine']}；CRS：{result.get('crs')}；zeta 模型：{result['zeta_model']}；"
+             f"高程基准：{result.get('leveling_datum') or result.get('datum') or 'fixed'}；"
              f"收敛：{'是' if result['converged'] else '否'}（{result['iterations']} 次迭代）",
              f"- 观测 {result['n_observations']}（参与 {result['n_active']}，{result['n_rows']} 行），未知数 {result['n_unknowns']}，"
              f"多余观测 {result['dof']}；验后 σ̂0 = {f(result['sigma0_hat'], 3)}（先验 1）",
@@ -955,7 +1073,8 @@ def _synthesise_values(points, rows, crs, zeta, geoid=None):
 
 def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Mapping[str, Any]], *,
                   crs: Optional[str] = None, zeta: str = "none", confidence: float = 0.95,
-                  geoid: Any = None) -> Dict[str, Any]:
+                  geoid: Any = None, leveling_datum: Any = None,
+                  quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """A-priori precision and reliability of the combined planar + levelling + 3-D GNSS system.
 
     Same model, datum and stochastic model as :func:`adjust_hybrid`; observed values are not needed (they
@@ -971,13 +1090,13 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     if not rows:
         raise HybridError("没有可用于联合设计的观测")
     rows = _synthesise_values(points, rows, crs, zeta, geoid)
+    mode, stable, datum_label = _resolve_leveling_datum(points, leveling_datum, quasi_stable)
     model = _Model(points, rows, crs, zeta, geoid)
+    _apply_leveling_datum(model, mode, stable, datum_label)
     A, _l, Q, owner, comp = model.linearise(model.x0, list(range(len(rows))))
     P = np.linalg.inv(Q)
     N = A.T @ P @ A
-    if np.linalg.matrix_rank(N, tol=1e-9 * max(1.0, float(np.abs(N).max()))) < N.shape[0]:
-        raise HybridError("联合设计法方程秩亏：检查基准（平面固定点、fixed_h / fixed_3d）及 zeta 模型是否可估")
-    Qx = np.linalg.inv(N)
+    Qx, _dx, rank = _factor_normal(N, np.zeros(N.shape[0]), _height_inner(model, model.x0))
     Qv = Q - A @ Qx @ A.T
     red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
     pqp = np.clip(np.diag(P @ Qv @ P), 0.0, None)
@@ -1039,7 +1158,7 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
     free_h = [p for p in pts_out if "sigma_H_mm" in p and not p["fixed_h"]]
     real = [i for i in range(n) if owner[i] >= 0]
     summary = {"n_points": len(pts_out), "n_observations": len(rows), "n_rows": int(len(real)),
-               "n_unknowns": int(u), "dof": int(n - u),
+               "n_unknowns": int(u), "dof": int(n - rank), "leveling_datum": datum_label, "datum": datum_label,
                "max_sigma_E_mm": max((p["sigma_E_mm"] for p in free_en), default=None),
                "max_sigma_N_mm": max((p["sigma_N_mm"] for p in free_en), default=None),
                "max_mp_mm": max((p["mp_mm"] for p in free_en), default=None),
@@ -1051,7 +1170,7 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
         if o["mdb"] is not None:
             by_kind[o["kind"]] = max(by_kind.get(o["kind"]) or 0.0, o["mdb"])
     summary["max_mdb_by_kind"] = by_kind
-    ellipses = _hybrid_ellipses(model, rows, list(range(len(rows))), model.x0, Qx, int(n - u), False, [])
+    ellipses = _hybrid_ellipses(model, rows, list(range(len(rows))), model.x0, Qx, int(n - rank), False, [])
     ellipses["a_priori"] = True
     return {"engine": "ctrlnet.hybrid design", "mode": "design", "network_type": "hybrid", "ellipses": ellipses,
             "network_types": sorted({r["kind"] for r in rows}, key=lambda k: (k not in PLANAR, k)),

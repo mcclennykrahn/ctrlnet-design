@@ -24,14 +24,16 @@ def adjust_main(argv=None):
                         help="IGG-III k1（默认 3.0；文献范围 2.5–8.0；其余取值为自定义）")
     parser.add_argument("--robust-c", type=float, default=None, metavar="C", help="Huber 常数 c（默认 1.345）")
     parser.add_argument("--robust-scale", choices=("prior", "mad"), default=None,
-                        help="标准化残差尺度：prior（σ0 = 1，默认，与 Baarda 一致）或 mad（1.4826·MAD，水准/GNSS/联合）")
+                        help="标准化残差尺度：prior（σ0 = 1，默认，与 Baarda 一致）或 mad（1.4826·MAD）；平面网默认也走同一选项")
+    parser.add_argument("--robust-engine", choices=("irls", "legacy"), default=None,
+                        help="平面网稳健引擎：irls（默认，精确残差协方差，与水准/GNSS/联合相同）或 legacy（原实现，便于复现旧工程）")
     parser.add_argument("--model", choices=("separate", "hybrid"), default="separate",
                         help="separate：各网型分别（默认）；hybrid：平面+水准+GNSS 三维联合（需 TM CRS）；不加 --measured 时为联合设计精度")
     parser.add_argument("--zeta", choices=("none", "given", "constant", "plane", "grid", "grid_offset"), default="none",
                         help="联合平差高程异常模型：none / given（点 zeta_m）/ constant / plane / grid（导入的格网，"
                              "见 ctrlnet geoid）/ grid_offset（格网 + 待估常数）")
     parser.add_argument("--leveling-datum", default=None, metavar="DATUM",
-                        help="水准基准：auto（默认：有 sigma_H 则加权，否则固定）/ fixed / weighted / free / quasi")
+                        help="水准基准（分网水准与联合平差）：auto（默认：有 sigma_H 则加权，否则固定）/ fixed / weighted / free / quasi")
     parser.add_argument("--quasi-stable", default=None, metavar="NAMES",
                         help="拟稳点名，逗号分隔（与 --leveling-datum quasi 一起使用）")
     parser.add_argument("--vce", choices=("none", "helmert", "forstner"), default="none",
@@ -78,7 +80,7 @@ def adjust_main(argv=None):
             parser.error(str(exc))
         try:
             rp = {k: v for k, v in (("k0", args.robust_k0), ("k1", args.robust_k1), ("c", args.robust_c),
-                                    ("scale", args.robust_scale)) if v is not None}
+                                    ("scale", args.robust_scale), ("engine", args.robust_engine)) if v is not None}
             qs = [x.strip() for x in (args.quasi_stable or "").split(",") if x.strip()] or None
             result = run_measured_adjustment(args.project, args.scenario, test=args.test, alpha=args.alpha,
                                              robust=args.robust, force=args.force, model=args.model, zeta=args.zeta,

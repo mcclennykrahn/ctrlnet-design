@@ -87,7 +87,14 @@ def test_tau_test_and_robust_option(tmp_path: Path):
     assert strict["snooping"]["critical_value"] < 4
     tau = run_measured_adjustment(path, test="tau", robust="igg3")
     assert tau["snooping"]["test"] == "tau" and tau["snooping"]["removed"] == ["d3"]
-    assert "d3" in tau["robust"]["outliers"] and tau["robust"]["weights"]["d3"] == 0.0
+    # default engine is IRLS (exact Qv). On this network IGG-III oscillates between d3 and a
+    # neighbour, so the engine falls back to Huber: d3 is the most downweighted observation,
+    # not hard-rejected. The legacy engine still hard-rejects (and also smears onto d1).
+    assert tau["robust"]["engine"] == "irls" and tau["robust"]["fallback"] == "huber"
+    assert tau["robust"]["weights"]["d3"] < 0.2
+    assert tau["robust"]["weights"]["d3"] <= min(tau["robust"]["weights"].values())
+    old = run_measured_adjustment(path, test="tau", robust="igg3", robust_params={"engine": "legacy"})
+    assert "d3" in old["robust"]["outliers"] and old["robust"]["weights"]["d3"] == 0.0
 
 
 def test_clean_data_passes_without_removals(tmp_path: Path):

@@ -27,17 +27,19 @@ ctrlnet adjust --project proj.sqlite --scenario base --measured            # JSO
 ctrlnet adjust --project proj.sqlite --measured --format md --out r.md      # Markdown report
 ctrlnet adjust --project proj.sqlite --measured --test tau --alpha 0.01 --robust igg3
 ctrlnet adjust --project proj.sqlite --measured --robust igg3 --robust-k0 1.5 --robust-k1 3.0   # thresholds (user-set values allowed)
+ctrlnet adjust --project proj.sqlite --measured --robust igg3 --robust-engine legacy            # old planar engine (a priori Qv + MAD)
 ctrlnet network data/reference/ghilani_section_17_8_gps.json --robust huber --robust-c 1.345 --format md
 ctrlnet network data/reference/ghilani_example_12_1.json --leveling-datum free --format md
 ctrlnet adjust --project proj.sqlite --measured --leveling-datum quasi --quasi-stable A
 ```
 
-Web: dashboard panel **实测平差 · 粗差探测**, API `GET /api/adjust/measured?scenario=&test=w|tau&robust=none|huber|igg3&robust_k0=&robust_k1=&robust_c=&robust_scale=prior|mad&alpha=&format=json|md`.
+Web: dashboard panel **实测平差 · 粗差探测**, API `GET /api/adjust/measured?scenario=&test=w|tau&robust=none|huber|igg3&robust_engine=irls|legacy&robust_k0=&robust_k1=&robust_c=&robust_scale=prior|mad&alpha=&leveling_datum=&quasi_stable=&format=json|md`.
+The product path (CLI / API / panel) uses the shared IRLS engine for planar robust estimation (`engine=irls`, exact residual covariance, scale `prior` or `mad`). `robust_engine=legacy` keeps the older planar implementation (z from the a priori Qv, scale always MAD) so existing projects can be reproduced. The library function `robust_estimate` still defaults to `engine=legacy`. Cache keys of legacy runs are unchanged (`robust_v=2`); IRLS runs use `robust_v=3`.
 
 
 ## Levelling datums (fixed, weighted, free, quasi-stable)
 
-Separate-network levelling (`adjust_leveling_measured`, `--model separate`) accepts:
+Separate-network levelling (`adjust_leveling_measured`, `--model separate`) and the combined (hybrid) adjustment accept the same options and the same error messages:
 
 * **auto** (default): weighted if any point has `sigma_H` / `sigma_h_mm`, otherwise fixed if any `fixed` / `fixed_h` is set. It never silently becomes a free net.
 * **fixed**: hard-fixed heights; at least one fixed point with a known H.
@@ -50,6 +52,8 @@ Web: 实测面板「水准基准」「拟稳点」. API: `leveling_datum`, `quas
 Robust IRLS (IGG-III / Huber) keeps the inner constraint and the weighted-height rows at unit weight (they are not reweighted).
 
 Validation: `tests/test_leveling_datums.py` — Ghilani 12.1 fixed and quasi-stable A agree with the book to 0.05 mm; free-net relative heights match the fixed-A solution, `Cx 1 = 0` and Σ(H−H0) = 0; a three-point weighted net matches independently assembled normal equations.
+
+The hybrid engine uses the same rules (`tests/test_hybrid_leveling_datums.py`). A levelling-only hybrid run of Example 12.1 (dummy E/N, `zeta=none`) reproduces the book and the stand-alone engine to 1e-10 m (fixed and quasi-stable A). The inner constraint is on δH = δh − ∂ζ (so it stays correct with a plane or grid-offset ζ model). Planar `fixed` (E/N only) is allowed with a free height datum; `fixed_h` and `fixed_3d` are hard height fixes and cannot be mixed with free / quasi. Auto never silently becomes a free net.
 
 
 ## Validation against a published example
@@ -73,7 +77,9 @@ Table 16.2 p. 293) — and its readjustment after removing the blundered angle Q
 
 All 18 published residuals of both adjustments, the 17 redundancy numbers and standardized
 residuals of Figure 25.3 agree to the published rounding (tests assert half a unit of the
-last printed digit). Ghilani's residual is adjusted − observed; ctrlnet reports
+last printed digit).
+
+Planar robust estimation on the same example (`tests/test_planar_robust_irls.py`; units are US survey feet, so “mm” in the comparison is milli-feet). Both the new IRLS engine (exact Qv, prior scale) and the legacy engine reject QTR. IRLS matches the Baarda readjustment to 4e-9 milli-feet and the published coordinates to 5.7 milli-feet (the book rounds to 0.01 ft). The legacy engine (a priori Qv + MAD) is 15.4 milli-feet from the book and 10.2 milli-feet from Baarda. Adding a further 0.5 ft blunder on distance QR, both engines flag QR (and still flag the book's QTR). Ghilani's residual is adjusted − observed; ctrlnet reports
 observed − adjusted (sign flipped in the comparison). Differences that remain: ctrlnet
 reports 3 Gauss-Newton iterations where the book reports 2 (different convergence
 criterion). The book's χ² test is two-tailed (Example 16.2 at 99 %: bounds 3.57–29.82, χ² =

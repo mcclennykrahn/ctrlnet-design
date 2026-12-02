@@ -95,7 +95,7 @@ def test_irls_rejects_bad_parameters():
         robust_kwargs({"c": -1})
     with pytest.raises(MeasuredDataError):
         robust_kwargs({"scale": "x"})
-    assert robust_kwargs(None) == {"k0": 1.5, "k1": 3.0, "c": 1.345, "scale": "prior"}
+    assert robust_kwargs(None) == {"k0": 1.5, "k1": 3.0, "c": 1.345, "scale": "prior", "engine": "irls"}
 
 
 # --- combined adjustment: the L34 levelling blunder and others -----------------------------------------------

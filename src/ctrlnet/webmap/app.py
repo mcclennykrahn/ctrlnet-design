@@ -580,6 +580,7 @@ def create_app(
         robust_k1: Optional[float] = Query(None, gt=0.0, le=50.0, description="IGG-III k1（默认 3.0）"),
         robust_c: Optional[float] = Query(None, gt=0.0, le=20.0, description="Huber c（默认 1.345）"),
         robust_scale: Optional[str] = Query(None, pattern="^(prior|mad)$", description="稳健尺度：prior | mad"),
+        robust_engine: Optional[str] = Query(None, pattern="^(irls|legacy)$", description="平面网稳健引擎：irls（默认）或 legacy"),
         alpha: float = Query(0.001, gt=0.0, lt=0.5, description="数据探测显著性"),
         format: str = Query("json", pattern="^(json|md|csv|obs-csv|ellipse-csv|geojson|dxf)$"),
         model: str = Query("separate", pattern="^(separate|hybrid)$",
@@ -605,7 +606,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             rp = {k: v for k, v in (("k0", robust_k0), ("k1", robust_k1), ("c", robust_c),
-                                    ("scale", robust_scale)) if v is not None}
+                                    ("scale", robust_scale), ("engine", robust_engine)) if v is not None}
             qs = [x.strip() for x in (quasi_stable or "").split(",") if x.strip()] or None
             result = run_measured_adjustment(store.project_path, sid, test=test, alpha=alpha, robust=robust,
                                              model=model, zeta=zeta, robust_params=rp or None,

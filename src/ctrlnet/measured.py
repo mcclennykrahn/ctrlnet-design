@@ -117,11 +117,15 @@ def _unit(obs: Any) -> tuple:
 
 
 def robust_kwargs(params: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-    """Validated robust tuning (k0, k1, c, scale) with the literature defaults for missing entries."""
+    """Validated robust tuning (k0, k1, c, scale, engine) with the literature defaults for missing entries.
+
+    engine: irls (default of the product path — exact residual covariance, same as combined / levelling /
+    3-D GNSS) or legacy (original planar implementation: prior-weight Qv, MAD scale only).
+    """
     from .robust_irls import HUBER_C, IGG3_K0, IGG3_K1, SCALES
 
     params = dict(params or {})
-    unknown = sorted(set(params) - {"k0", "k1", "c", "scale"})
+    unknown = sorted(set(params) - {"k0", "k1", "c", "scale", "engine"})
     if unknown:
         raise MeasuredDataError("未知稳健参数：" + ", ".join(unknown))
     try:
@@ -131,6 +135,14 @@ def robust_kwargs(params: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
                "scale": str(params.get("scale") or "prior")}
     except (TypeError, ValueError) as exc:
         raise MeasuredDataError("稳健参数 k0 / k1 / c 须为数值") from exc
+    eng = str(params.get("engine") or "irls").strip().lower()
+    if eng in ("old", "original"):
+        eng = "legacy"
+    if eng in ("new", "exact"):
+        eng = "irls"
+    if eng not in ("irls", "legacy"):
+        raise MeasuredDataError("稳健引擎 engine 只能是 irls 或 legacy")
+    out["engine"] = eng
     if not (0.0 < out["k0"] < out["k1"]):
         raise MeasuredDataError("IGG-III 要求 0 < k0 < k1（文献常用 k0 1.0–1.5，k1 2.5–8.0；默认 1.5 / 3.0）")
     if out["c"] <= 0.0:
@@ -154,8 +166,9 @@ def adjust_measured_payload(
 ) -> Dict[str, Any]:
     """Run LS + global test + data snooping (+ optional robust) on a snapshot payload; JSON result.
 
-    ``robust_params``: optional ``k0``, ``k1`` (IGG-III), ``c`` (Huber), ``scale`` (``prior`` | ``mad``, levelling /
-    GNSS / combined only) overriding the defaults 1.5 / 3.0 / 1.345 / prior."""
+    ``robust_params``: optional ``k0``, ``k1`` (IGG-III), ``c`` (Huber), ``scale`` (``prior`` | ``mad``),
+    ``engine`` (``irls`` default, exact residual covariance; ``legacy`` keeps the original planar MAD / prior-Qv
+    implementation so earlier projects can be reproduced)."""
     test = str(test).lower()
     if test not in ("w", "tau"):
         raise ValueError("test 只能是 'w' 或 'tau'")
@@ -276,25 +289,62 @@ def adjust_measured_payload(
     if robust and robust != "none":
         rp = robust_kwargs(robust_params)
         rob = robust_estimate(dataset, method=robust, datum=datum, approximate=approx,
-                              k0=rp["k0"], k1=rp["k1"], c=rp["c"])
-        hist = [{"iteration": int(h["iteration"]), "scale": h["scale"], "max_weight_change": h["max_weight_change"],
-                 "max_abs_z": h.get("max_abs_z"), "factors": h.get("factors", {}),
-                 "n_downweighted": len(h.get("factors", {}))} for h in (rob.robust_history or [])]
-        result["robust"] = {
-            "method": robust, "k0": rp["k0"] if robust == "igg3" else None, "k1": rp["k1"] if robust == "igg3" else None,
-            "c": rp["c"] if robust == "huber" else None, "scale_mode": "mad",
-            "converged": bool(rob.converged), "sigma0_hat": float(rob.sigma0_hat),
-            "n_iterations": len(hist), "iterations": hist,
-            "outliers": list(rob.outlier_labels), "suspected": list(rob.suspected_labels),
-            "rejected": list(rob.outlier_labels), "downweighted": list(rob.suspected_labels),
-            "weights": {label: float(w) for label, w in zip(rob.active_labels, rob.observation_weight_factors)},
-            "points": [{"name": n, "E": float(v[0]), "N": float(v[1])} for n, v in rob.coordinates.items()],
-            "comparison": {"baarda_removed": list(snoop.removed_labels), "robust_rejected": list(rob.outlier_labels),
-                           "only_baarda": sorted(set(snoop.removed_labels) - set(rob.outlier_labels)),
-                           "only_robust": sorted(set(rob.outlier_labels) - set(snoop.removed_labels)),
-                           "agree": set(snoop.removed_labels) == set(rob.outlier_labels)},
-        }
+                              k0=rp["k0"], k1=rp["k1"], c=rp["c"], scale=rp["scale"], engine=rp["engine"])
+        result["robust"] = _planar_robust_block(rob, snoop, rp)
     return _finite_or_none(result)
+
+
+def _coord_mm(a: Mapping[str, Any], b: Mapping[str, Any]) -> Dict[str, Any]:
+    """Largest planar difference (mm) between two {name: (E, N)} or {name: {E, N}} maps."""
+    names = set(a) & set(b)
+    mx = 0.0
+    for n in names:
+        va, vb = a[n], b[n]
+        ea, na = (va[0], va[1]) if not isinstance(va, Mapping) else (va["E"], va["N"])
+        eb, nb = (vb[0], vb[1]) if not isinstance(vb, Mapping) else (vb["E"], vb["N"])
+        mx = max(mx, ((ea - eb) ** 2 + (na - nb) ** 2) ** 0.5 * 1000.0)
+    return {"max_mm": mx, "n_points": len(names)}
+
+
+def _planar_robust_block(rob: Any, snoop: Any, rp: Mapping[str, Any]) -> Dict[str, Any]:
+    """JSON block of a planar robust result (legacy or irls), same shape as the hybrid / levelling block."""
+    hist = []
+    for h in (rob.robust_history or []):
+        factors = h.get("factors") or {}
+        item = {"iteration": int(h.get("iteration") or h.get("iteration", 0)),
+                "phase": h.get("phase"), "scale": h.get("scale"),
+                "max_weight_change": h.get("max_weight_change"), "max_abs_z": h.get("max_abs_z"),
+                "factors": factors, "n_downweighted": h.get("n_downweighted", len(factors)),
+                "n_rejected": h.get("n_rejected")}
+        hist.append(item)
+    engine = (rob.metadata or {}).get("engine") or rp.get("engine") or "legacy"
+    scale_mode = (rob.metadata or {}).get("scale_mode") or ("mad" if engine == "legacy" else rp.get("scale") or "mad")
+    ls_pts = {p: snoop.initial_estimate.coordinates[p] for p in snoop.initial_estimate.coordinates}
+    baarda_pts = {p: snoop.final_estimate.coordinates[p] for p in snoop.final_estimate.coordinates}
+    rob_pts = dict(rob.coordinates)
+    baarda_removed = list(snoop.removed_labels)
+    rejected = list(rob.outlier_labels)
+    block = {
+        "method": rob.method, "engine": engine, "k0": rp["k0"] if rob.method == "igg3" else None,
+        "k1": rp["k1"] if rob.method == "igg3" else None,
+        "c": rp["c"] if rob.method == "huber" else None, "scale_mode": scale_mode,
+        "converged": bool(rob.converged), "sigma0_hat": float(rob.sigma0_hat),
+        "n_iterations": len(hist), "iterations": hist,
+        "outliers": rejected, "suspected": list(rob.suspected_labels),
+        "rejected": rejected, "downweighted": list(rob.suspected_labels),
+        "weights": {label: float(w) for label, w in zip(rob.active_labels, [] if rob.observation_weight_factors is None else rob.observation_weight_factors)},
+        "points": [{"name": n, "E": float(v[0]), "N": float(v[1])} for n, v in rob.coordinates.items()],
+        "fallback": (rob.metadata or {}).get("fallback"),
+        "rank_protected": (rob.metadata or {}).get("rank_protected") or [],
+        "comparison": {"baarda_removed": baarda_removed, "robust_rejected": rejected,
+                       "only_baarda": sorted(set(baarda_removed) - set(rejected)),
+                       "only_robust": sorted(set(rejected) - set(baarda_removed)),
+                       "agree": set(baarda_removed) == set(rejected),
+                       "robust_vs_ls": _coord_mm(rob_pts, ls_pts),
+                       "robust_vs_baarda": _coord_mm(rob_pts, baarda_pts),
+                       "baarda_vs_ls": _coord_mm(baarda_pts, ls_pts)},
+    }
+    return block
 
 
 def _component_inputs(payload: Mapping[str, Any], kind: str) -> tuple:
@@ -414,7 +464,11 @@ def run_measured_adjustment(
     rp: Dict[str, Any] = {}
     if robust not in (None, "none"):  # keys of runs without robust estimation do not move
         rp = robust_kwargs(robust_params)
-        options.update(robust_params=rp, robust_v=2)
+        if rp["engine"] == "legacy":
+            # identical to the pre-irls cache key (scale was stored, engine was not)
+            options.update(robust_params={k: rp[k] for k in ("k0", "k1", "c", "scale")}, robust_v=2)
+        else:
+            options.update(robust_params=rp, robust_v=3, robust_engine="irls")
     from .varcomp import VarCompError, vce_kwargs
 
     try:
@@ -425,13 +479,20 @@ def run_measured_adjustment(
         raise MeasuredDataError("方差分量估计只用于联合平差（model = hybrid）；分网平差各网独立，没有跨观测类型的随机模型")
     if model == "hybrid":
         options.update(model="hybrid", zeta=zeta, ellipses=2)
+        # only non-default levelling datums enter the cache key (same rule as the separate model)
+        if leveling_datum not in (None, "", "auto", "fixed"):
+            options["leveling_datum"] = str(leveling_datum)
+        if quasi_stable:
+            options["quasi_stable"] = [str(n) for n in quasi_stable]
         if vk["method"] is not None:  # keys of runs without VCE do not move
             options.update(vce={k: v for k, v in vk.items()}, vce_v=1)
         return get_or_compute_result(path, scenario_id, options=options, force=force,
                                      compute=lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
                                                                                    alpha=alpha, robust=robust,
                                                                                    robust_params=rp or None,
-                                                                                   vce=vce, vce_params=vce_params))
+                                                                                   vce=vce, vce_params=vce_params,
+                                                                                   leveling_datum=leveling_datum,
+                                                                                   quasi_stable=quasi_stable))
     options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
     # Only non-default levelling datums enter the cache key, so historical fixed-datum results stay valid.
     if leveling_datum not in (None, "", "auto", "fixed"):
@@ -447,12 +508,17 @@ def run_measured_adjustment(
 
 
 def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "none", confidence: float = 0.95,
-                      force: bool = False) -> Dict[str, Any]:
+                      force: bool = False, leveling_datum: Any = None,
+                      quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """A-priori precision / reliability of the combined system (:func:`ctrlnet.hybrid.design_hybrid`), cached
     by input hash like the other results. Observed values are not needed."""
     from .store import get_or_compute_result
 
     options = {"mode": "design-hybrid", "zeta": zeta, "confidence": float(confidence), "ellipses": 1}
+    if leveling_datum not in (None, "", "auto", "fixed"):
+        options["leveling_datum"] = str(leveling_datum)
+    if quasi_stable:
+        options["quasi_stable"] = [str(n) for n in quasi_stable]
 
     def compute(payload):
         from .hybrid import HybridError, design_hybrid, hybrid_inputs_from_payload
@@ -460,7 +526,8 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
         points, rows, crs = hybrid_inputs_from_payload(payload)
         try:
             return _finite_or_none(design_hybrid(points, rows, crs=crs, zeta=zeta, confidence=confidence,
-                                                 geoid=_payload_geoid(payload, zeta)))
+                                                 geoid=_payload_geoid(payload, zeta),
+                                                 leveling_datum=leveling_datum, quasi_stable=quasi_stable))
         except HybridError as exc:
             raise MeasuredDataError(str(exc)) from exc
 
@@ -470,7 +537,9 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
 def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", test: str = "w",
                           alpha: float = DEFAULT_ALPHA, robust: Optional[str] = None,
                           robust_params: Optional[Mapping[str, Any]] = None, vce: Optional[str] = None,
-                          vce_params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                          vce_params: Optional[Mapping[str, Any]] = None,
+                          leveling_datum: Any = None,
+                          quasi_stable: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """Combined adjustment of a snapshot payload (:func:`ctrlnet.hybrid.adjust_hybrid`)."""
     from .hybrid import HybridError, adjust_hybrid, hybrid_inputs_from_payload
 
@@ -482,7 +551,8 @@ def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", tes
               "robust_scale": rp["scale"]}
     try:
         result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha,
-                               geoid=_payload_geoid(payload, zeta), vce=vce, vce_params=vce_params, **rk)
+                               geoid=_payload_geoid(payload, zeta), vce=vce, vce_params=vce_params,
+                               leveling_datum=leveling_datum, quasi_stable=quasi_stable, **rk)
     except HybridError as exc:
         raise MeasuredDataError(str(exc)) from exc
     return _finite_or_none(result)

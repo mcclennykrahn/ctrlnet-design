@@ -157,6 +157,24 @@ def check_china_crs(page, base):
     return {'crs_checked': len(pick), 'points': 3 * len(pick), 'worst_vs_proj_m': worst}
 
 
+def check_hybrid_leveling_datum(page, base):
+    """Combined-adjustment levelling datums share the stand-alone options and error rules.
+
+    The hybrid synthetic project has a fixed_3d / fixed_h height, so a free / quasi datum is rejected
+    (422, same wording as the stand-alone engine). The default auto path stays a fixed-height datum.
+    """
+    assert page.locator('#measured-leveling-datum').count() == 1
+    ok = page.request.get(base + '/api/adjust/measured?scenario=base&model=hybrid&zeta=plane')
+    assert ok.ok, ok.status
+    body = ok.json()
+    assert body.get('leveling_datum') == 'fixed' and body.get('datum') == 'fixed', body.get('leveling_datum')
+    for spec in ('free', 'quasi:A'):
+        bad = page.request.get(base + f'/api/adjust/measured?scenario=base&model=hybrid&zeta=plane&leveling_datum={spec}')
+        assert bad.status == 422, (spec, bad.status)
+        assert '固定' in bad.text(), bad.text()[:300]
+    return {'default': body['leveling_datum'], 'free_rejected': True}
+
+
 def check_robust(page, base, kind):
     """Robust estimation (IGG-III / Huber) from the panel: the detail block lists parameters, one row per iteration
     (weight factors of the down-weighted / rejected observations), the final weights and the comparison with Baarda;
@@ -178,9 +196,14 @@ def check_robust(page, base, kind):
         return found
 
     rec = {}
+    assert page.locator('#measured-robust-engine').count() == 1
     data = run('igg3')
     found = blocks(data)
     assert found, 'no robust block in the result'
+    # product default for the planar block is the shared IRLS engine
+    planar_blocks = [b for t, b in found if (t or 'planar') == 'planar' or t in (None, 'planar')]
+    if kind == 'mixed' or planar_blocks:
+        assert all(b.get('engine') == 'irls' for b in (planar_blocks or [found[0][1]]))
     assert not page.evaluate('document.querySelector("#measured-robust-detail").hidden')
     assert page.locator('#measured-robust-detail details.measured-robust-block').count() == len(found)
     first = page.locator('#measured-robust-detail details.measured-robust-block').first
@@ -209,6 +232,12 @@ def check_robust(page, base, kind):
     rec['huber'] = {t: {'rejected': b['rejected'], 'downweighted': b['downweighted']} for t, b in blocks(hub)}
     bad = page.request.get(base + '/api/adjust/measured?scenario=base&robust=igg3&robust_k0=4&robust_k1=3')
     assert bad.status == 422, bad.status
+    if kind == 'mixed':
+        page.select_option('#measured-robust-engine', 'legacy')
+        old_eng = run('igg3')
+        pb = [b for t, b in blocks(old_eng) if (t or 'planar') == 'planar']
+        assert pb and all(b.get('engine') == 'legacy' for b in pb), pb
+        page.select_option('#measured-robust-engine', '')
     run('none')
     assert page.evaluate('document.querySelector("#measured-robust-detail").hidden')
     return rec
@@ -1168,6 +1197,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
             rec['robust'] = check_robust(page, base, kind)
             if kind == 'hybrid':
                 rec['vce'] = check_vce(page, base)
+                rec['hybrid_leveling_datum'] = check_hybrid_leveling_datum(page, base)
             rec['closures'] = check_closures(page, base, kind)
             rec['china_crs'] = check_china_crs(page, base)
             rec['project_crs'] = check_project_crs(page, base)
