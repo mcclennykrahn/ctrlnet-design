@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import hypot
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -100,6 +100,7 @@ def solve_design(
     mw_arcsec: float,
     distance_a_mm: float,
     distance_b_ppm: float,
+    distance_factors: Optional[Sequence[float]] = None,
 ) -> EnginePrecision:
     """点库坐标（x 北、y 东，m）+ 观测先验 → :class:`EnginePrecision`。
 
@@ -110,8 +111,11 @@ def solve_design(
     obs: List[Any] = []
     for back, station, fore in angles:
         obs.append(Angle(back, station, fore, sigma_arcsec=float(mw_arcsec)))
-    for frm, to in distances:
-        obs.append(Distance(frm, to, a=float(distance_a_mm) / 1000.0, b_ppm=float(distance_b_ppm), sigma_model="linear"))
+    if distance_factors is not None and len(distance_factors) != len(distances):
+        raise ValueError("distance_factors 与 distances 长度不一致")
+    for i, (frm, to) in enumerate(distances):
+        f = 1.0 if distance_factors is None else float(distance_factors[i])  # 取均值的重复观测：σ 整体乘 f（a、b 同乘）
+        obs.append(Distance(frm, to, a=f * float(distance_a_mm) / 1000.0, b_ppm=f * float(distance_b_ppm), sigma_model="linear"))
     for frm, to in distances:
         if hypot(points[to][0] - points[frm][0], points[to][1] - points[frm][1]) <= 0.0:
             raise ValueError(f"点 {frm!r} 与 {to!r} 重合")

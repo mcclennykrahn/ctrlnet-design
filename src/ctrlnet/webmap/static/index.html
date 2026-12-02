@@ -147,6 +147,15 @@
         <label title="实测内部/外部可靠性所用的双侧显著性 α0。默认 0.001（Baarda 1968）。与粗差探测的显著性（--alpha）分开。设计阶段不受此设置影响。">可靠性 α0 <input id="measured-reliab-alpha" type="number" min="0.0001" max="0.49" step="0.001" placeholder="0.001" style="width:5em"></label>
         <label title="检验功效 1−β，默认 0.80（Baarda 1968）。设计阶段默认仍是 α=0.05、λ0=7.849。">功效 <input id="measured-reliab-power" type="number" min="0.5" max="0.999" step="0.01" placeholder="0.80" style="width:4.5em"></label>
         <label title="整条基线联合探测（仅分网平差的 GNSS 三维基线）：逐轮对每条基线做整体 q 维检验并剔除 p 值最小者。T_q：χ²，σ0 已知（Teunissen 2024）；F：Studentized，σ0 未知（Kok 1984）。默认关＝分量 Baarda w。">联合探测 <select id="measured-joint-snooping"><option value="">关（分量 w）</option><option value="chi2">T_q（χ²）</option><option value="f">F（σ0 未知）</option></select></label>
+        <label title="往返 / 对向 / 重复观测：不处理＝每条观测原样入平差（默认）；逐条入平差＝每条独立入平差并列出较差统计；取均值入平差＝同一对点的观测等权平均后作为一条观测，方差 [Σσ²+Σ相关项]/n²。限差不预设，下面选了等级才判定。">往返/对向 <select id="measured-repeats"><option value="">不处理</option><option value="individual">逐条入平差</option><option value="mean">取均值入平差</option></select></label>
+        <label title="取均值时组内观测的相关系数 ρ（0 ≤ ρ &lt; 1）：0＝独立（均值方差减半）；也可填 scale（距离只有比例项 b·D 完全相关）。">组内相关 ρ <input id="measured-repeats-rho" type="text" placeholder="0" style="width:4em"></label>
+        <label title="水准往返较差限差等级（k√L，平原）。不判定＝只统计较差。">水准较差 <select id="measured-repeats-lev"><option value="">不判定</option><option value="2">二等 4√L</option><option value="3">三等 12√L</option><option value="4">四等 20√L</option></select></label>
+        <label title="测距往返较差限差（GB 50026-2020 表 3.3.16）；不判定＝只统计较差。">测距较差 <select id="measured-repeats-dist"><option value="">不判定</option><option value="三等">三等</option><option value="四等">四等</option><option value="一级">一级</option><option value="二、三级">二、三级</option></select></label>
+        <label title="测距仪器等级（表 3.3.16 的 5 mm / 10 mm 级）">仪器 <select id="measured-repeats-instr"><option value="10">10 mm 级</option><option value="5">5 mm 级</option></select></label>
+        <label title="把带天顶距 / 仪器高 / 觇标高的斜距行当三角高程观测处理：对向观测取均值或逐条入平差（水准分量）。需要天顶距先验精度。"><input id="measured-repeats-trig" type="checkbox"> 三角高程</label>
+        <label title="天顶距先验精度 σ（″），三角高程必填，不预设。">σ天顶 <input id="measured-repeats-zen" type="number" min="0" step="0.1" placeholder="″" style="width:4em"></label>
+        <label title="三角高程对向较差限差（GB 50026-2020 表 4.3.2）；不判定＝只统计较差。">三角较差 <select id="measured-repeats-trig-grade"><option value="">不判定</option><option value="四等">四等</option><option value="五等">五等</option></select></label>
+        <button id="measured-repeats-run" class="btn btn-secondary" type="button" title="只做配对识别、较差统计和超限标记，不改动任何观测；不需要平差">识别往返/对向</button>
         <button id="measured-run" class="btn" type="button">运行实测平差</button>
         <button id="hybrid-design-run" class="btn btn-secondary" type="button" title="平面 + 水准 + GNSS 同一法方程的先验精度与可靠性；不需要观测值，用当前 ζ 模型">联合设计精度</button>
         <button id="design-ellipse-run" class="btn btn-secondary" type="button" title="设计（先验）误差椭圆：σ0 = 1、χ² 置信系数（95% 点位 2.4477），按上面的模型 / ζ / 相对限差；不需要观测值">设计（先验）椭圆</button>
@@ -300,6 +309,7 @@
         </div>
         <div id="measured-tolerance-result" class="measured-tolerance" hidden></div>
         <div id="measured-vce-detail" class="measured-robust" hidden></div>
+        <div id="measured-repeats-detail" class="measured-robust" hidden></div>
         <div id="measured-robust-detail" class="measured-robust" hidden></div>
         <div class="measured-table-wrap"><table class="measured-table"><thead><tr><th>观测</th><th>残差</th><th>统计量</th><th>r_i</th><th>MDB</th><th>外部/mm</th><th>状态</th></tr></thead><tbody id="measured-obs"></tbody></table></div>
         <a id="measured-md" class="report-btn" href="#" download>下载实测平差报告（MD）</a>

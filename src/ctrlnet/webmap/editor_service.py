@@ -432,10 +432,20 @@ def _calculate_strict(
     from ..editor_engine import solve_design
 
     mw = float(grade["angle_sigma_arcsec"])
+    repeats_info = None
+    factors = None
+    line_repeats = (network_cfg or {}).get("repeats") or {}
+    if line_repeats:  # 只在设置了重复观测时才走这条路径；没有设置时与以前逐字节相同
+        from ..repeats import mean_factor
+        ids = list(dict.fromkeys([*observed_edges, *added_edges]))
+        factors = [mean_factor(int(line_repeats[i]["n"]), float(line_repeats[i]["correlation"])) if i in line_repeats else 1.0 for i in ids]
+        repeats_info = [{"line": i, "n": int(line_repeats[i]["n"]), "correlation": float(line_repeats[i]["correlation"]),
+                         "sigma_factor": _round(f, 6)} for i, f in zip(ids, factors) if i in line_repeats]
     try:
         prec = solve_design(
             dict(points), unknown=unknown, known=known, angles=angles, distances=distances,
             mw_arcsec=mw, distance_a_mm=float(grade["a_mm"]), distance_b_ppm=float(grade["b_ppm"]),
+            **({"distance_factors": factors} if factors is not None else {}),
         )
     except AdjustmentError as exc:
         raise EditorError(f"法方程秩亏，网形或已知点不足：{exc}", status_code=422) from exc
@@ -569,6 +579,9 @@ def _calculate_strict(
         "suggested_grade": suggested,
         "comparison": comparison,
         "note": note,
+        **({"repeats": {"lines": repeats_info,
+                        "note": "设计阶段：该边按 n 次重复观测的等权平均计，σ 乘 √((1+(n−1)ρ)/n)（a、b 同乘）；ρ 为重复观测间的相关系数。"}}
+           if repeats_info else {}),
     }
 
 
@@ -945,6 +958,8 @@ class EditorService:
         payload["basemap"] = {"bounds": list(self.VIEW_BOUNDS), "png_exists": False}
         if self.GRADE_OPTIONS:
             payload["network"].setdefault("grade_table", THESIS_TABLE_ID)
+            if (state.get("network") or {}).get("repeats"):
+                payload["network"]["repeats"] = {k: dict(v) for k, v in state["network"]["repeats"].items()}
             payload["grade_tables"] = grade_table_options()
             payload["grade_custom_name"] = CUSTOM_GRADE_NAME
             payload["grade_verification"] = {
@@ -1218,6 +1233,7 @@ class EditorService:
             for key in ("observed_edges", "added_edges", "observed_angles", "added_angles"):
                 allowed = {r["id"] for r in candidate["lines" if "edges" in key else "angles"]}
                 network[key] = _ids(network.get(key), allowed, key)
+            self._check_repeats(network, candidate["lines"])
             payload = self.public_state(candidate)
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise EditorError(f"JSON 拓扑无效：{exc}") from exc
@@ -1345,6 +1361,10 @@ class EditorService:
             network["added_edges"] = [
                 item for item in network.get("added_edges", []) if item != lid
             ]
+            if isinstance(network.get("repeats"), dict):
+                network["repeats"].pop(lid, None)
+                if not network["repeats"]:
+                    network.pop("repeats", None)
             _reindex_names(self.state)
             _touch(self.state)
             return self.public_state(self.state)
@@ -1443,6 +1463,11 @@ class EditorService:
             network["ellipse_scale"] = scale
         if "show_ellipses" in payload:
             network["show_ellipses"] = bool(payload["show_ellipses"])
+        if "repeats" in payload:
+            if not self.GRADE_OPTIONS:
+                raise EditorError("论文模式不支持重复观测设置", status_code=404)
+            network["repeats"] = payload["repeats"]
+            self._check_repeats(network, self.state["lines"])
         # “新增观测”必须相对基准观测集是新增的，避免同一观测被重复计数。
         network["added_edges"] = [
             item
@@ -1456,6 +1481,23 @@ class EditorService:
         ]
         _touch(self.state)
         return self.public_state(self.state)
+
+    def _check_repeats(self, network: Dict[str, Any], lines: Sequence[Mapping[str, Any]]) -> None:
+        """中性编辑器：``network.repeats`` = {线 id: {n, correlation}}；论文模式不接受；空则去掉键。"""
+        from ..repeats import RepeatsError, normalize_line_repeats
+        if "repeats" not in network:
+            return
+        if not self.GRADE_OPTIONS:
+            network.pop("repeats", None)
+            return
+        try:
+            clean = normalize_line_repeats(network["repeats"], [str(line["id"]) for line in lines])
+        except RepeatsError as exc:
+            raise EditorError(str(exc)) from exc
+        if clean:
+            network["repeats"] = clean
+        else:
+            network.pop("repeats", None)
 
     @staticmethod
     def _check_grade_config(network: Dict[str, Any]) -> None:

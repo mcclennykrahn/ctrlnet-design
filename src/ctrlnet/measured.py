@@ -486,8 +486,13 @@ def run_measured_adjustment(
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
+    repeats: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Adjust a project scenario's measured values; cached by input hash like design results.
+
+    ``repeats`` (default off; the default result and cache key do not change) handles 往返 / 对向 / 重复观测
+    (:mod:`ctrlnet.repeats`): ``{"mode": "individual" | "mean", "families": [...], "correlation": ρ, "tolerance": {...}, ...}``.
+    The result gets a ``repeats`` block with the pairing, the difference statistics and the flags.
 
     ``joint_snooping`` = ``chi2`` | ``f`` (default off; the default result and cache key do not change) replaces the
     component-wise snooping of the 3-D GNSS baselines by an iterative whole-baseline test (T_q ~ χ²(q), σ0 known /
@@ -530,6 +535,14 @@ def run_measured_adjustment(
         raise MeasuredDataError(str(exc)) from exc
     options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none", "reliability_v": 1}
     options.update(rel_opts)
+    rs = _repeats_settings(repeats)
+    rctx = None
+    if rs is not None:  # runs without it keep their keys
+        options["repeats"] = rs
+        if "trig" in rs["families"]:  # raw rows are read before the cache transaction opens (and are part of its key)
+            from .repeats import load_context, trig_fingerprint
+            rctx = load_context(path, scenario_id)
+            options["repeats_trig"] = trig_fingerprint(rctx)
     if max_remove is not None:
         options["max_remove"] = max_remove
 
@@ -562,14 +575,14 @@ def run_measured_adjustment(
         if vk["method"] is not None:  # keys of runs without VCE do not move
             options.update(vce={k: v for k, v in vk.items()}, vce_v=1)
         return get_or_compute_result(path, scenario_id, options=options, force=force,
-                                     compute=lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
+                                     compute=_wrap_repeats(lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
                                                                                    alpha=alpha, robust=robust, max_remove=max_remove,
                                                                                    robust_params=rp or None,
                                                                                    vce=vce, vce_params=vce_params,
                                                                                    leveling_datum=leveling_datum,
                                                                                    quasi_stable=quasi_stable,
                                                                                    reliability_alpha=reliability_alpha,
-                                                                                   reliability_power=reliability_power))
+                                                                                   reliability_power=reliability_power), rs, rctx))
     options["ellipses"] = 2  # results without (GNSS) error ellipses (older cache entries) are recomputed
     from .store import scenario_has_kind
     if scenario_has_kind(path, scenario_id, "gnss3d"):
@@ -583,13 +596,38 @@ def run_measured_adjustment(
         options["quasi_stable"] = [str(n) for n in quasi_stable]
     return get_or_compute_result(
         path, scenario_id, options=options, force=force,
-        compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust, max_remove=max_remove,
+        compute=_wrap_repeats(lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust, max_remove=max_remove,
                                                         robust_params=rp or None,
                                                         leveling_datum=leveling_datum, quasi_stable=quasi_stable,
                                                         reliability_alpha=reliability_alpha,
                                                         reliability_power=reliability_power,
-                                                        joint_snooping=joint_snooping),
+                                                        joint_snooping=joint_snooping), rs, rctx),
     )
+
+
+def _repeats_settings(repeats: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    from .repeats import RepeatsError, normalize_settings
+    try:
+        return normalize_settings(repeats)
+    except RepeatsError as exc:
+        raise MeasuredDataError(str(exc)) from exc
+
+
+def _wrap_repeats(compute, rs: Optional[Mapping[str, Any]], context: Any):
+    """``compute(payload)`` with the repeated observations handled first (identity without settings)."""
+    if rs is None:
+        return compute
+
+    def run(payload: Mapping[str, Any]) -> Dict[str, Any]:
+        from .repeats import RepeatsError, apply
+        try:
+            payload2, report = apply(payload, rs, context=context)
+        except RepeatsError as exc:
+            raise MeasuredDataError(str(exc)) from exc
+        result = compute(payload2)
+        result["repeats"] = report
+        return result
+    return run
 
 
 def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "none", confidence: float = 0.95,
@@ -691,6 +729,9 @@ def measured_report_markdown(result: Mapping[str, Any], title: str = "实测平�
                      + ("全部通过" if not failed else f"超限 {len(failed)} 条：{'、'.join(failed)}"))
     if lines:
         text = text.rstrip() + "\n\n## 相对精度限差检核\n\n" + "\n".join(lines) + "\n"
+    if result.get("repeats"):
+        from .repeats import repeats_markdown
+        text = text.rstrip() + "\n\n" + "\n".join(repeats_markdown(result["repeats"], "##")) + "\n"
     return text
 
 

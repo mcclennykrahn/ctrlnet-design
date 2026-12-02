@@ -918,6 +918,28 @@
     if (state.selectedScenario) select.value = state.selectedScenario;
   }
 
+  // 往返 / 对向 / 重复观测: the dashboard's repeats panel as the API's `repeats` JSON ("" when off); mode "identify" = statistics only
+  function repeatsSettings(mode) {
+    const el = id => document.getElementById(id);
+    const sel = el("measured-repeats");
+    const m = mode || (sel ? sel.value : "");
+    if (!m) return "";
+    const cfg = {mode: m === "identify" ? "individual" : m, families: ["distance", "leveling"], tolerance: {}};
+    const rho = el("measured-repeats-rho") ? el("measured-repeats-rho").value.trim() : "";
+    if (rho) cfg.correlation = rho.toLowerCase() === "scale" ? "scale" : Number(rho);
+    if (el("measured-repeats-lev") && el("measured-repeats-lev").value) cfg.tolerance.leveling = {grade: el("measured-repeats-lev").value};
+    if (el("measured-repeats-dist") && el("measured-repeats-dist").value)
+      cfg.tolerance.distance = {grade: el("measured-repeats-dist").value, instrument_mm: Number(el("measured-repeats-instr").value)};
+    if (el("measured-repeats-trig") && el("measured-repeats-trig").checked) {
+      cfg.families.push("trig");
+      cfg.trig = {};
+      const z = el("measured-repeats-zen").value.trim();
+      if (z !== "") cfg.trig.sigma_zenith_arcsec = Number(z);
+      if (el("measured-repeats-trig-grade").value) cfg.tolerance.trig = {grade: el("measured-repeats-trig-grade").value};
+    }
+    return JSON.stringify(cfg);
+  }
+
   function updateReportLinks() {
     const sid = state.selectedScenario || "";
     let query = "?scenario=" + encodeURIComponent(sid);
@@ -945,6 +967,8 @@
     if (rp && String(rp.value).trim() !== "") query += "&reliability_power=" + encodeURIComponent(String(rp.value).trim());
     const js = document.getElementById("measured-joint-snooping");  // report's measured section: same snooping mode
     if (js && js.value && model && model.value !== "hybrid") query += "&joint_snooping=" + encodeURIComponent(js.value);
+    const rpt = repeatsSettings();  // report's measured section: same repeats handling
+    if (rpt) query += "&repeats=" + encodeURIComponent(rpt);
     const conf = document.getElementById("measured-confidence");  // …at the same ellipse confidence level
     if (conf && conf.value !== "95") query += "&confidence=" + encodeURIComponent(conf.value);
     const grade = document.getElementById("closure-grade");  // the report's closure section uses the closure panel's grade / a / b
@@ -1452,7 +1476,7 @@
     setupGeoid();
     setupGridshift();
     const run = document.getElementById("measured-run");
-    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred", "measured-reliab-alpha", "measured-reliab-power", "measured-joint-snooping"].forEach(id => {
+    ["measured-model", "measured-zeta", "measured-leveling-datum", "measured-quasi-stable", "measured-tolerance", "measured-confidence", "measured-vce", "measured-vce-reference", "measured-vce-minred", "measured-reliab-alpha", "measured-reliab-power", "measured-joint-snooping", "measured-repeats", "measured-repeats-rho", "measured-repeats-lev", "measured-repeats-dist", "measured-repeats-instr", "measured-repeats-trig", "measured-repeats-zen", "measured-repeats-trig-grade"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", updateReportLinks);
     });
@@ -1490,9 +1514,65 @@
           if (q && q.value.trim()) s+="&quasi_stable="+encodeURIComponent(q.value.trim()); return s; })() +
         (document.getElementById("measured-tolerance").value.trim()
           ? "&tolerance=" + encodeURIComponent(document.getElementById("measured-tolerance").value.trim()) : "") +
-        reliabQuery() + jointQuery() +
+        reliabQuery() + jointQuery() + repeatsQuery() +
         confQuery() + (extra || "");
     }
+    function repeatsQuery() {
+      const r = repeatsSettings();
+      return r ? "&repeats=" + encodeURIComponent(r) : "";
+    }
+    function renderRepeats(rep, host0) {
+      const host = host0 || document.getElementById("measured-repeats-detail");
+      host.textContent = "";
+      host.hidden = !rep;
+      if (!rep) return;
+      const det = document.createElement("details"); det.className = "measured-vce-block"; det.open = true;
+      const sum = document.createElement("summary");
+      const modeTxt = {individual: "逐条入平差", mean: "取均值后入平差", identify: "仅识别统计"}[rep.mode] || rep.mode;
+      sum.textContent = "往返 / 对向 / 重复观测 · " + modeTxt + "：" + rep.n_groups + " 组，" + rep.n_flagged + " 组超限；观测行 " + rep.n_rows_before + " → " + rep.n_rows_after;
+      det.append(sum);
+      (rep.rules || []).forEach(t => { const p = document.createElement("p"); p.className = "measured-hint"; p.textContent = t; det.append(p); });
+      (rep.notes || []).forEach(t => { const p = document.createElement("p"); p.className = "measured-hint fail"; p.textContent = "注意：" + t; det.append(p); });
+      if ((rep.groups || []).length) {
+        const tbl = document.createElement("table"); tbl.className = "measured-table repeats-groups";
+        const thead = document.createElement("thead"), hr = document.createElement("tr");
+        ["组", "族", "点对", "观测", "往/返", "较差 mm", "限差 mm", "判定", "均值 σ mm"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.append(th); });
+        thead.append(hr); tbl.append(thead);
+        const tb = document.createElement("tbody");
+        rep.groups.forEach(g => {
+          const st = g.stats || {};
+          const checks = Object.entries(st.checks || {}).filter(([k, c]) => c.value_mm !== null && c.value_mm !== undefined);
+          const lines = checks.length ? checks : [["", {value_mm: st.opposite_diff_mm !== undefined ? st.opposite_diff_mm : st.spread_mm, limit_mm: null, ok: null}]];
+          lines.forEach(([name, c]) => {
+            const tr = document.createElement("tr"); tr.dataset.group = g.id;
+            tr.className = c.ok === false ? "flagged" : (c.ok ? "ok" : "");
+            [g.id, g.family, g.pair.join("–"), g.rows.join(", "), st.n_forward + "/" + st.n_back, fmt(c.value_mm, 2),
+             c.limit_mm === null || c.limit_mm === undefined ? "—" : fmt(c.limit_mm, 2),
+             c.ok === null || c.ok === undefined ? "未设限差" : (c.ok ? "合格" : "超限"),
+             g.merged ? fmt(g.merged.sigma_mm, 3) : "—"].forEach(v => { const td = document.createElement("td"); td.textContent = v; tr.append(td); });
+            tb.append(tr);
+          });
+        });
+        tbl.append(tb);
+        const wrap = document.createElement("div"); wrap.style.overflowX = "auto"; wrap.append(tbl); det.append(wrap);
+      }
+      (rep.unpaired || []).forEach(u => { const p = document.createElement("p"); p.className = "measured-hint"; p.textContent = "未配对 " + u.family + " " + u.rows.join(", ") + "：" + u.reason; det.append(p); });
+      host.append(det);
+    }
+    const repeatsBtn = document.getElementById("measured-repeats-run");
+    if (repeatsBtn) repeatsBtn.addEventListener("click", async () => {
+      repeatsBtn.disabled = true;
+      try {
+        const sel = document.getElementById("measured-repeats");
+        const r = await fetch("/api/repeats?scenario=" + encodeURIComponent(state.selectedScenario) + "&repeats=" + encodeURIComponent(repeatsSettings(sel && sel.value ? sel.value : "individual")));
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.detail || r.statusText);
+        renderRepeats(body);
+      } catch (err) {
+        const host = document.getElementById("measured-repeats-detail");
+        host.hidden = false; host.textContent = "识别失败：" + err.message;
+      } finally { repeatsBtn.disabled = false; }
+    });
     function jointQuery() {
       const j = document.getElementById("measured-joint-snooping");
       return j && j.value && document.getElementById("measured-model").value !== "hybrid" ? "&joint_snooping=" + encodeURIComponent(j.value) : "";
@@ -1875,6 +1955,7 @@
           renderHybrid(data, dl, body, labels);
           renderRobust([["hybrid", data]], labels);
           renderVce(data);
+          renderRepeats(data.repeats);
           finish(data, ["hybrid"], labels);
           return;
         }
@@ -1932,6 +2013,7 @@
         });
         renderRobust(sections, labels);
         renderVce(null);
+        renderRepeats(data.repeats);
         finish(data, types, labels);
       } catch (err) {
         status.className = "error"; status.textContent = "实测平差失败：" + err.message;

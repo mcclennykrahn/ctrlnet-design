@@ -389,6 +389,11 @@ def _reliability_arg(measured: Optional[Mapping[str, Any]]) -> str:
         out += f" --measured-reliability-alpha {float(a):g}"
     if p is not None and abs(float(p) - BAARDA_POWER) > 1e-15:
         out += f" --measured-reliability-power {float(p):g}"
+    rep = (measured or {}).get("repeats")
+    if rep and rep.get("mode") in ("individual", "mean"):
+        import json as _json
+        import shlex
+        out += f" --measured-repeats {rep['mode']} --measured-repeats-config {shlex.quote(_json.dumps(rep['settings'], ensure_ascii=False, sort_keys=True))}"
     for comp in [measured or {}] + list((measured or {}).get("components") or []):
         js = (comp.get("snooping") or {}).get("joint_snooping")
         if js:
@@ -416,7 +421,8 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                          vce: Optional[str] = None, vce_params: Optional[Mapping[str, Any]] = None,
                          reliability_alpha: Optional[float] = None,
                          reliability_power: Optional[float] = None,
-                         joint_snooping: Optional[str] = None
+                         joint_snooping: Optional[str] = None,
+                         repeats: Optional[Mapping[str, Any]] = None
                          ) -> Tuple[Optional[Dict[str, Any]], str]:
     """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
     if mode == "off":
@@ -433,9 +439,9 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                                        vce=vce, vce_params=vce_params,
                                        reliability_alpha=reliability_alpha,
                                        reliability_power=reliability_power,
-                                       joint_snooping=joint_snooping), ""
+                                       joint_snooping=joint_snooping, repeats=repeats), ""
     except MeasuredDataError as exc:
-        if mode == "on" or joint_snooping:  # an explicitly requested option must not vanish into the "no values" note
+        if mode == "on" or joint_snooping or repeats:  # an explicitly requested option must not vanish into the "no values" note
             raise
         first = str(exc).splitlines()
         detail = first[1] if len(first) > 1 else first[0]
@@ -626,6 +632,7 @@ def _collect(
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
+    repeats: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     project = load_project(project_path)
     selected_scenario = _select_scenario(project, scenario)
@@ -732,7 +739,7 @@ def _collect(
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta,
                                                           leveling_datum, quasi_stable, vce, vce_params,
-                                                          reliability_alpha, reliability_power, joint_snooping)
+                                                          reliability_alpha, reliability_power, joint_snooping, repeats)
     if measured_result is not None:  # ellipses at the report's confidence level, tolerance checked at that level
         from .ellipses import apply_result_ellipse_options
         measured_result = apply_result_ellipse_options(measured_result, confidence, measured_tolerance)
@@ -1451,7 +1458,23 @@ def _append_closures(lines: List[str], data: Mapping[str, Any]) -> List[str]:
     return lines + ["", head, "", intro] + body
 
 
+def _append_repeats(lines: List[str], data: Mapping[str, Any]) -> List[str]:
+    """§12.n 往返 / 对向 / 重复观测: only when the measured run was asked to handle repeats."""
+    rep = (data.get("measured") or {}).get("repeats")
+    if not rep:
+        return lines
+    from .repeats import repeats_markdown
+    while lines and lines[-1] == "":
+        lines.pop()
+    head = f"### 12.{max(_section_numbers(lines), default=0) + 1} 往返 / 对向 / 重复观测"
+    return lines + [""] + [head] + repeats_markdown(rep, "####")[1:] + [""]
+
+
 def _measured_markdown_with_ellipses(data: Mapping[str, Any]) -> List[str]:
+    return _append_repeats(_measured_markdown_with_ellipses_base(data), data)
+
+
+def _measured_markdown_with_ellipses_base(data: Mapping[str, Any]) -> List[str]:
     lines = _measured_markdown_body(data)
     from .ellipse_report import ellipse_markdown, result_ellipse_sets
     sets = result_ellipse_sets(data.get("measured"))
@@ -1833,6 +1856,7 @@ def build_report(
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
+    repeats: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -1861,6 +1885,7 @@ def build_report(
         reliability_alpha=reliability_alpha,
         reliability_power=reliability_power,
         joint_snooping=joint_snooping,
+        repeats=repeats,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -1893,6 +1918,7 @@ def write_report(
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
+    repeats: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -1914,6 +1940,7 @@ def write_report(
         reliability_alpha=reliability_alpha,
         reliability_power=reliability_power,
         joint_snooping=joint_snooping,
+        repeats=repeats,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -1960,6 +1987,7 @@ def render_html_report(
     reliability_alpha: Optional[float] = None,
     reliability_power: Optional[float] = None,
     joint_snooping: Optional[str] = None,
+    repeats: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -1980,8 +2008,14 @@ def render_html_report(
             reliability_alpha=reliability_alpha,
             reliability_power=reliability_power,
             joint_snooping=joint_snooping,
+            repeats=repeats,
         )
         return str(data["html"])
+
+
+def _repeats_from_args(mode: Optional[str], config: Optional[str]) -> Optional[Dict[str, Any]]:
+    from .repeats import settings_from_cli
+    return settings_from_cli(mode, config)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -2020,6 +2054,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="实测可靠性检验功效（默认 0.80，Baarda 1968）；设计阶段不受影响")
     parser.add_argument("--measured-joint-snooping", choices=("chi2", "f"), default=None,
                         help="实测节的 GNSS 三维基线用整条基线联合探测（默认关＝分量 w；仅分网平差）")
+    parser.add_argument("--measured-repeats", choices=("individual", "mean"), default=None,
+                        help="实测节处理往返 / 对向 / 重复观测：individual 逐条入平差、mean 取均值后入平差（默认不处理）；细节用 --measured-repeats-config")
+    parser.add_argument("--measured-repeats-config", default=None, metavar="JSON|FILE",
+                        help="repeats 设置（JSON 文本或文件）：families、correlation、tolerance、trig 等，见 docs/repeated_observations.md")
     parser.add_argument("--vce", choices=("none", "helmert", "forstner"), default="none",
                         help="联合平差的方差分量估计（需 --measured-model hybrid）")
     parser.add_argument("--vce-reference", choices=("distance", "angle", "leveling", "gnss3d"), default=None,
@@ -2094,6 +2132,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             reliability_alpha=args.measured_reliability_alpha,
             reliability_power=args.measured_reliability_power,
             joint_snooping=args.measured_joint_snooping,
+            repeats=_repeats_from_args(args.measured_repeats, args.measured_repeats_config),
         )
     except Exception as exc:
         print(f"[error] 报告生成失败：{exc}")

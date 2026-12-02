@@ -328,3 +328,12 @@ select **稳健：无** to inspect the ordinary least-squares solution without r
 The measured panel's Markdown, coordinate CSV, residual CSV, ellipse CSV, GeoJSON and
 DXF links carry the selected limit. The separate design report downloads (`/api/report`)
 do not yet accept this setting; use the measured panel's Markdown for this workflow.
+
+### Repeated / round-trip / reciprocal observations (off by default)
+
+`repeats` (API `repeats=individual|mean|{JSON}`, CLI `--repeats` / `--repeats-config`, report `--measured-repeats`, measured panel
+「往返/对向」) pairs observations on the same point pair (distance, levelling, optionally reciprocal trigonometric heights),
+reports the differences and tolerance flags (**no preset tolerance** — only when a grade or manual value is given), and feeds
+the adjustment either one by one (`individual`) or as one averaged observation per group (`mean`, variance
+`[Σσ² + Σ_{i≠j}c_ij]/n²`). Without it nothing changes (results, cache keys, reports). See
+[repeated_observations.md](repeated_observations.md) for the settings, the stochastic model and the simulation check.

@@ -24,6 +24,11 @@ def adjust_main(argv=None):
                         help="实测可靠性检验功效（默认 0.80，Baarda 1968）；设计阶段不受此选项影响")
     parser.add_argument("--joint-snooping", choices=("chi2", "f"), default=None,
                         help="整条基线联合探测（仅 GNSS 三维基线，默认关＝分量 Baarda w）：chi2（T_q，σ0 已知，Teunissen 2024）或 f（Studentized F，σ0 未知，Kok 1984）；逐轮剔除 p 值最小者")
+    parser.add_argument("--repeats", choices=("individual", "mean"), default=None,
+                        help="往返 / 对向 / 重复观测的处理（默认不处理，结果与以前完全相同）：individual 逐条入平差，mean 取均值后入平差；"
+                             "设置（观测族、相关系数、限差、三角高程精度）用 --repeats-config，见 docs/repeated_observations.md")
+    parser.add_argument("--repeats-config", default=None, metavar="JSON|FILE",
+                        help="repeats 设置：JSON 文本或文件，如 {\"correlation\":0.3,\"tolerance\":{\"leveling\":{\"grade\":\"4\"}}}；不预设限差")
     parser.add_argument("--robust", choices=("none", "huber", "igg3"), default="none",
                         help="附加稳健估计（等价权迭代重加权：IGG-III / Huber；平面、水准、GNSS 三维及联合平差均支持）")
     parser.add_argument("--robust-k0", type=float, default=None, metavar="K0",
@@ -85,9 +90,12 @@ def adjust_main(argv=None):
         parser.error("--reliability-alpha / --reliability-power 只用于 --measured（设计阶段默认不变）")
     if getattr(args, "joint_snooping", None) and not args.measured:
         parser.error("--joint-snooping 只用于 --measured")
+    if (getattr(args, "repeats", None) or getattr(args, "repeats_config", None)) and not args.measured:
+        parser.error("--repeats / --repeats-config 只用于 --measured")
     if args.measured:
         from .exceptions import AdjustmentError
         from .measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
+        from .repeats import RepeatsError, settings_from_cli
         from .ellipses import parse_tolerance
         if not 0.0 < args.alpha < 0.5:
             parser.error("--alpha 必须在 (0, 0.5) 内")
@@ -108,8 +116,9 @@ def adjust_main(argv=None):
                                                  ("min_redundancy", args.vce_min_redundancy)) if v is not None} or None,
                                              reliability_alpha=args.reliability_alpha,
                                              reliability_power=args.reliability_power,
-                                             joint_snooping=args.joint_snooping)
-        except MeasuredDataError as exc:
+                                             joint_snooping=args.joint_snooping,
+                                             repeats=settings_from_cli(args.repeats, args.repeats_config))
+        except (MeasuredDataError, RepeatsError) as exc:
             print(str(exc), file=sys.stderr)
             return 2
         except AdjustmentError as exc:
@@ -385,6 +394,55 @@ def network_main(argv=None):
     else:
         print(content)
     return 0
+
+
+def repeats_main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="ctrlnet repeats",
+        description="往返 / 对向 / 重复观测：配对识别、较差统计、超限标记（只统计，不改动任何观测；限差只在给出等级或手填值时判定）")
+    parser.add_argument("project", type=Path, help="工程文件（.sqlite）")
+    parser.add_argument("--scenario", help="方案 id（默认工程的默认方案）")
+    parser.add_argument("--config", metavar="JSON|FILE", help="repeats 设置：families、correlation、tolerance、trig 等（docs/repeated_observations.md）")
+    parser.add_argument("--families", help="观测族，逗号分隔：distance,leveling,trig（默认 distance,leveling）")
+    parser.add_argument("--leveling-grade", help="水准往返较差限差等级 2 / 3 / 4（k√L，平原）；不给就不判定")
+    parser.add_argument("--trig-grade", help="三角高程对向较差等级 四等 / 五等（表 4.3.2）；不给就不判定")
+    parser.add_argument("--distance-grade", help="测距往返较差等级 三等 / 四等 / 一级…（表 3.3.16，仪器 --instrument-mm）；不给就不判定")
+    parser.add_argument("--instrument-mm", type=float, default=10.0, help="测距仪器等级 5 或 10（mm 级），默认 10")
+    parser.add_argument("--format", choices=("json", "md"), default="md")
+    parser.add_argument("--out", type=Path, help="写入文件（默认标准输出）")
+    parser.add_argument("--strict", action="store_true", help="有超限组时退出码为 1")
+    args = parser.parse_args(argv)
+    import json as _json
+    from .measured import MeasuredDataError
+    from .repeats import RepeatsError, identify, load_context, normalize_settings, repeats_markdown, settings_from_cli
+    from .store import snapshot
+    try:
+        raw = settings_from_cli(None, args.config) or {}
+        raw.setdefault("mode", "individual")
+        if args.families:
+            raw["families"] = [f.strip() for f in args.families.split(",") if f.strip()]
+        tol = dict(raw.get("tolerance") or {})
+        if args.leveling_grade:
+            tol["leveling"] = {"grade": args.leveling_grade}
+        if args.trig_grade:
+            tol["trig"] = {"grade": args.trig_grade}
+        if args.distance_grade:
+            tol["distance"] = {"grade": args.distance_grade, "instrument_mm": args.instrument_mm}
+        if tol:
+            raw["tolerance"] = tol
+        settings = normalize_settings(raw)
+        ctx = load_context(args.project, args.scenario) if "trig" in settings["families"] else None
+        snap = snapshot(args.project, args.scenario)
+        report = identify(snap["payload"], settings, context=ctx)
+    except (RepeatsError, MeasuredDataError, KeyError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    content = _json.dumps(report, ensure_ascii=False, indent=2) + "\n" if args.format == "json" else "\n".join(repeats_markdown(report, "#")) + "\n"
+    if args.out:
+        args.out.write_text(content, encoding="utf-8")
+    else:
+        print(content, end="")
+    return 1 if args.strict and report["n_flagged"] else 0
 
 
 def closures_main(argv=None):
@@ -805,7 +863,7 @@ def projects_main(argv=None):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "plan": "外业观测计划 / 极坐标放样表", "crs": "坐标系（中国 EPSG / 已有横轴墨卡托 / 自定义 TM）参数、投影正反算、写入工程、转换参数有无", "report": "生成设计报告", "package": "导出、检查与导入工程包", "projects": "工程库：多工程列表/新建/复制/重命名/归档/恢复/删除/最近打开", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
+    descriptions = {"helmert": "JSON seven-parameter Cartesian transform", "adjust": "计算与缓存工程平差结果", "geoid": "导入/查看高程异常格网（GTX/ISG/ASCII/GeoTIFF）", "gridshift": "水平格网改正（NTv2 / GeoTIFF，含子格网）", "import": "导入外业观测（CSV/JSON/GSI）", "reduce": "外业观测归算至投影面（斜距→平距→椭球面→高斯/UTM 平面）", "new": "由通用点/观测文件新建工程", "network": "水准网/GNSS 三维基线网实测平差", "closures": "平差前闭合差检核（水准环/附合路线，GNSS 独立环）", "repeats": "往返/对向/重复观测：配对识别、较差统计、超限标记", "plan": "外业观测计划 / 极坐标放样表", "crs": "坐标系（中国 EPSG / 已有横轴墨卡托 / 自定义 TM）参数、投影正反算、写入工程、转换参数有无", "report": "生成设计报告", "package": "导出、检查与导入工程包", "projects": "工程库：多工程列表/新建/复制/重命名/归档/恢复/删除/最近打开", "serve": "启动离线网页地图", "tiles": "检查或导出离线瓦片"}
     parser = argparse.ArgumentParser(prog="ctrlnet", description="CTRLNET 控制网设计工具")
     from . import __version__
     parser.add_argument("--version", action="version", version=f"ctrlnet {__version__}")
@@ -836,6 +894,8 @@ def main(argv=None):
         return network_main(argv[1:])
     if args.command == "closures":
         return closures_main(argv[1:])
+    if args.command == "repeats":
+        return repeats_main(argv[1:])
     if args.command == "plan":
         return plan_main(argv[1:])
     if args.command == "crs":

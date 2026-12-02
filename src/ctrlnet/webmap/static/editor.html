@@ -89,6 +89,15 @@
         </div>
       </div>
       <div id="projection-summary" class="projection-summary" role="status"></div>
+      <details class="local-origin" id="repeats-box">
+        <summary>重复 / 往返观测（设计） <span class="muted" id="repeats-badge"></span></summary>
+        <div class="local-origin-body">
+          <p class="panel-hint">设计阶段：某条边测了 n 次并取均值时，把它的先验 σ 乘 √((1+(n−1)ρ)/n)（ρ＝重复观测间的相关系数，0＝独立，n=2 时 σ 缩小到 1/√2）。只影响「计算」的中性（严格单位）结果；n=1 表示不设。编辑器里同一对点只能有一条线，所以按线设置 n。</p>
+          <table class="data-table" id="repeats-table"><thead><tr><th>线</th><th>点对</th><th>n</th><th>ρ</th></tr></thead><tbody id="repeats-body"></tbody></table>
+          <button class="btn" id="repeats-apply" type="button">应用重复观测设置</button>
+          <p class="panel-hint" id="repeats-status" role="status"></p>
+        </div>
+      </details>
       <details class="local-origin" id="local-origin-box">
         <summary>局部坐标原点 <span class="muted" id="local-origin-badge"></span></summary>
         <div class="local-origin-body">
@@ -309,5 +318,41 @@
   <script src="/static/thesis.js"></script>
   <script src="/static/engineering.js"></script>
   <script src="/static/projects_panel.js"></script>
+  <script>
+  (function () {
+    const API = window.CTRLNET_EDITOR.api;
+    const $ = id => document.getElementById(id);
+    const box = $("repeats-box");
+    if (!box) return;
+    async function load() {
+      const st = await fetch(API + "/state").then(r => r.json());
+      const cur = (st.network && st.network.repeats) || {};
+      const body = $("repeats-body"); body.textContent = "";
+      (st.lines || []).forEach(line => {
+        const tr = document.createElement("tr"); tr.dataset.line = line.id;
+        const cells = [line.name != null ? String(line.name) : line.id, (line.from_name || line.from) + "–" + (line.to_name || line.to)];
+        cells.forEach(t => { const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+        const mk = (cls, val, min, max, step) => { const td = document.createElement("td"); const i = document.createElement("input");
+          i.type = "number"; i.className = cls; i.min = min; i.max = max; i.step = step; i.value = val; i.style.width = "4.5em"; td.append(i); tr.append(td); };
+        mk("rep-n", cur[line.id] ? cur[line.id].n : 1, 1, 100, 1);
+        mk("rep-rho", cur[line.id] ? cur[line.id].correlation : 0, 0, 0.99, 0.05);
+        body.append(tr);
+      });
+      $("repeats-badge").textContent = Object.keys(cur).length ? "· 已设 " + Object.keys(cur).length + " 条" : "";
+    }
+    box.addEventListener("toggle", () => { if (box.open) load().catch(e => { $("repeats-status").textContent = "读取失败：" + e.message; }); });
+    $("repeats-apply").addEventListener("click", async () => {
+      const rep = {};
+      document.querySelectorAll("#repeats-body tr").forEach(tr => {
+        const n = Number(tr.querySelector(".rep-n").value);
+        if (n > 1) rep[tr.dataset.line] = {n, correlation: Number(tr.querySelector(".rep-rho").value) || 0};
+      });
+      const r = await fetch(API + "/network", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({repeats: rep})});
+      const body = await r.json();
+      $("repeats-status").textContent = r.ok ? "已应用 " + Object.keys(rep).length + " 条重复观测；点「计算」查看效果。" : "设置失败：" + (body.detail || r.statusText);
+      if (r.ok) load();
+    });
+  })();
+  </script>
 </body>
 </html>

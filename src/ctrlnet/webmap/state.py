@@ -595,6 +595,7 @@ class ProjectStore:
         vce: Optional[str] = None, vce_params: Optional[dict] = None,
         reliability_alpha: Optional[float] = None, reliability_power: Optional[float] = None,
         joint_snooping: Optional[str] = None,
+        repeats: Optional[dict] = None,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         fmt = str(fmt or "html").lower().lstrip(".")
@@ -635,6 +636,10 @@ class ProjectStore:
         key = (sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key, rel_key)
         if js is not None:  # default keys do not move
             key += (("joint_snooping", js),)
+        from ..repeats import normalize_settings, settings_key
+        rep = normalize_settings(repeats)  # RepeatsError (ValueError) -> HTTP 400
+        if rep is not None:
+            key += (("repeats", settings_key(rep)),)
         with self._lock:
             if key in self._report_cache:
                 return self._report_cache[key]
@@ -682,6 +687,7 @@ class ProjectStore:
                     reliability_alpha=reliability_alpha,
                     reliability_power=reliability_power,
                     joint_snooping=js,
+                    repeats=rep,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):

@@ -88,6 +88,7 @@ ctrlnet package --help                                     # 工程包导出 / �
 | 实测平差（平面）、Pope τ、报告第 12 节 | [docs/measured_adjustment.md](docs/measured_adjustment.md) |
 | 联合平差（平面 + 水准 + GNSS，ζ 模型） | [docs/hybrid_adjustment.md](docs/hybrid_adjustment.md) |
 | 导入导出格式（CSV / JSON / GSI / GeoJSON / DXF），水准与 GNSS 行 | [docs/field_io.md](docs/field_io.md) |
+| 对向 / 往返 / 重复观测：配对识别、较差统计、限差（不预设）、取均值或逐条入平差、随机模型与模拟验证 | [docs/repeated_observations.md](docs/repeated_observations.md) |
 | 中国坐标系、EPSG 有无公布转换参数、公共点解算流程（`ctrlnet crs`） | [docs/helmert.md](docs/helmert.md#中国常用坐标系cgcs2000--xian-1980--beijing-1954) |
 | 底图（DEM / 影像 / OSM / MBTiles） | [docs/basemaps.md](docs/basemaps.md) |
 | 方案生命周期 | [docs/scenario-lifecycle.md](docs/scenario-lifecycle.md) |

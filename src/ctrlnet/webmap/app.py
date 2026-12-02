@@ -24,6 +24,15 @@ from .state import NoDEMError, NoRegistrationDemoError, ProjectStore, UnsolvedSc
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+def _repeats_query(text: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The ``repeats`` query value as settings; a malformed value is a 422 (validation happens in the engine)."""
+    from ..repeats import RepeatsError, settings_from_query
+    try:
+        return settings_from_query(text)
+    except RepeatsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _vce_params(reference: Optional[str], min_redundancy: Optional[float]) -> Optional[Dict[str, Any]]:
     """Query values of the variance-component options as the ``vce_params`` mapping (None when unset)."""
     out = {k: v for k, v in (("reference", reference), ("min_redundancy", min_redundancy)) if v is not None}
@@ -519,6 +528,8 @@ def create_app(
         reliability_power: Optional[float] = Query(None, description="实测可靠性检验功效（默认 0.80，Baarda 1968）"),
         joint_snooping: str = Query("none", pattern="^(none|chi2|f)$",
                                     description="实测节的 GNSS 三维基线用整条基线联合探测（仅分网平差，默认关）"),
+        repeats: Optional[str] = Query(None, max_length=4000,
+                                       description="实测节的往返 / 对向 / 重复观测处理：individual | mean 或 JSON 设置（默认不处理）"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
@@ -536,7 +547,8 @@ def create_app(
                                                             leveling_datum, quasi_stable, vce,
                                                             _vce_params(vce_reference, vce_min_redundancy),
                                                             reliability_alpha, reliability_power,
-                                                            None if joint_snooping == "none" else joint_snooping)
+                                                            None if joint_snooping == "none" else joint_snooping,
+                                                            _repeats_query(repeats))
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -609,6 +621,25 @@ def create_app(
                 "Cache-Control": "no-store"})
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/repeats", summary="往返 / 对向 / 重复观测：配对识别、较差统计、超限标记（只统计，不改动观测）")
+    def repeats_api(
+        scenario: Optional[str] = Query(None, description="方案 id 或名称"),
+        repeats: Optional[str] = Query(None, max_length=4000,
+                                       description="设置：JSON（families、tolerance、trig…）；省略 = 距离 + 水准、不判定限差"),
+    ) -> JSONResponse:
+        from ..repeats import RepeatsError, identify, load_context, normalize_settings
+        from ..store import snapshot
+        sid = _scenario_or_404(scenario)
+        raw = _repeats_query(repeats) or {}
+        raw.setdefault("mode", "individual")
+        try:
+            settings = normalize_settings(raw)
+            ctx = load_context(store.project_path, sid) if "trig" in settings["families"] else None
+            report = identify(snapshot(store.project_path, sid)["payload"], settings, context=ctx)
+        except RepeatsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(report, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/adjust/measured", summary="实测平差：最小二乘 + χ² 整体检验 + 数据探测（可选稳健估计）")
     def adjust_measured(
         scenario: Optional[str] = Query(None, description="方案 id 或名称"),
@@ -625,6 +656,8 @@ def create_app(
         reliability_power: Optional[float] = Query(None, description="实测可靠性检验功效（默认 0.80，Baarda 1968）"),
         joint_snooping: str = Query("none", pattern="^(none|chi2|f)$",
                                     description="整条基线联合探测（仅分网、仅 GNSS 三维，默认关）：chi2（T_q，σ0 已知）| f（Studentized F，σ0 未知，Kok 1984）"),
+        repeats: Optional[str] = Query(None, max_length=4000,
+                                       description="往返 / 对向 / 重复观测处理：individual（逐条入平差）| mean（取均值后入平差）或 JSON 设置（观测族、相关系数、限差、三角高程精度）；默认不处理"),
         format: str = Query("json", pattern="^(json|md|csv|obs-csv|ellipse-csv|geojson|dxf)$"),
         model: str = Query("separate", pattern="^(separate|hybrid)$",
                            description="separate（各网型分别平差）| hybrid（平面+水准+GNSS 三维联合）"),
@@ -656,7 +689,8 @@ def create_app(
                                              leveling_datum=leveling_datum, quasi_stable=qs,
                                              vce=vce, vce_params=_vce_params(vce_reference, vce_min_redundancy),
                                              reliability_alpha=reliability_alpha, reliability_power=reliability_power,
-                                             joint_snooping=None if joint_snooping == "none" else joint_snooping)
+                                             joint_snooping=None if joint_snooping == "none" else joint_snooping,
+                                             repeats=_repeats_query(repeats))
         except MeasuredDataError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except AdjustmentError as exc:
