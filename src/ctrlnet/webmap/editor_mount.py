@@ -61,5 +61,5 @@ def mount_editor(app: FastAPI, editor_db: Optional[Path | str] = None, project_p
     lazy = LazyEditorService(path)
     app.state.editor = lazy
     app.include_router(create_bridge_router(lazy, prefix="/api/editor/engineering", path=lazy.path))
-    app.include_router(create_editor_router(lazy))
+    app.include_router(create_editor_router(lazy, neutral_options=True))
     return lazy

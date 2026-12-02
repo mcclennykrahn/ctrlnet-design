@@ -26,6 +26,7 @@ def create_editor_router(
     page_file: str = "editor.html",
     new_name: Optional[str] = None,
     import_name: Optional[str] = None,
+    neutral_options: bool = False,
 ) -> APIRouter:
     """``service`` 是 :class:`~ctrlnet.webmap.editor_service.EditorService`（或子类）；也可以是惰性代理。"""
     router = APIRouter()
@@ -150,6 +151,14 @@ def create_editor_router(
             return JSONResponse(service.configure_network(payload))
         except EditorError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    if neutral_options:  # 仅中性编辑器：局部原点设置（论文接口集合不变）
+        @router.post(prefix + "/local-origin")
+        def local_origin(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+            try:
+                return JSONResponse(service.set_local_origin(payload))
+            except (EditorError, ValueError) as exc:
+                raise HTTPException(status_code=getattr(exc, "status_code", 400), detail=str(exc)) from exc
 
     @router.post(prefix + "/calculate")
     def calculate() -> JSONResponse:

@@ -1514,3 +1514,17 @@ body[data-stage="angles"] #map { height: calc(100vh - 50px); max-height: none; }
 .basemap-overlay input[type=range] { width: 90px; vertical-align: middle; }
 .basemap-licence { font-size: 11px; line-height: 1.5; color: #4b5b45; overflow-wrap: anywhere; }
 .basemap-licence[hidden] { display: none; }
+
+/* ---- 中性编辑页：等级表 / 自定义等级 / 局部原点（仅 editor.html 使用） ---- */
+.grade-config, .local-origin { margin: 8px 0; border: 1px solid #d8dde6; border-radius: 6px; background: #fff; }
+.grade-config > summary, .local-origin > summary, .grade-verify > summary { cursor: pointer; padding: 7px 10px; font-weight: 600; }
+.grade-config > summary:focus-visible, .local-origin > summary:focus-visible, .grade-verify > summary:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+.grade-config-body, .local-origin-body { padding: 8px 10px 10px; display: grid; gap: 8px; }
+.grade-verify { border: 1px solid #e3e7ee; border-radius: 6px; }
+.custom-grade { border: 1px solid #d8dde6; border-radius: 6px; padding: 8px 10px; display: grid; gap: 6px; }
+.custom-grade label, .local-origin-body label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; }
+.custom-grade input[type=number], .local-origin-body input[type=number] { width: 8em; }
+.custom-grade-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.grade-status-bad { color: #b42318; }
+.grade-status-ok { color: #067647; }
+.grade-config .chip-bad { color: #b42318; font-weight: 600; }

@@ -18,7 +18,7 @@ def editor_records(state):
     points = [dict(name=str(p['name']), E=p['y'], N=p['x'], fixed=p.get('fixed', False)) for p in state['points']]
     names = {p['id']: str(p['name']) for p in state['points']}
     net = state['network']
-    grade = _grade_payload(net['grade'])
+    grade = _grade_payload(net['grade'], net)
     edges = set(net['observed_edges'] + net['added_edges'])
     angles = set(net['observed_angles'] + net['added_angles'])
     obs = [dict(kind='distance', **{'from':names[l['from']], 'to':names[l['to']]},

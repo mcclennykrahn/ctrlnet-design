@@ -637,12 +637,14 @@
     const summary = state.data.summary || {};
     $("network-count").textContent = `${summary.n_lines || 0} 边 / ${summary.n_angles || 0} 角`;
     const gradeSelect = $("grade-select");
+    if (network.grade === "自定义") state.gradeTouched = true;  // 自定义等级不被“建议等级”覆盖
     if (document.activeElement !== gradeSelect) {
       gradeSelect.value = network.grade || "二级";
     }
     if (!state.gradeTouched && (state.data.lines || []).length && summary.suggested_grade) {
       gradeSelect.value = summary.suggested_grade;
     }
+    renderGradeConfig();
     $("tolerance-input").value = network.tolerance_mm || 20;
     $("show-ellipses").checked = network.show_ellipses !== false;
     if (document.activeElement !== $("ellipse-scale")) {
@@ -725,6 +727,149 @@
     return Array.from($(containerId).querySelectorAll('input[type="checkbox"]:checked')).map(
       (input) => input.dataset.id
     );
+  }
+
+
+  // ------------------------------------------------------------------
+  // 等级表 / 自定义等级 / 局部原点（仅中性编辑页有对应元素）
+  // ------------------------------------------------------------------
+  function gradeCell(value, digits) {
+    if (value === null || value === undefined) return "—";
+    return Number.isInteger(value) && !digits ? String(value) : String(Number(value));
+  }
+
+  function renderGradeConfig() {
+    if (!$("grade-config")) return;
+    const data = state.data;
+    const network = data.network || {};
+    const tables = data.grade_tables || [];
+    const select = $("grade-table-select");
+    if (select.options.length !== tables.length) {
+      select.innerHTML = tables.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.label)}</option>`).join("");
+    }
+    if (document.activeElement !== select) select.value = network.grade_table || "thesis";
+    const current = tables.find((t) => t.id === (network.grade_table || "thesis")) || {};
+    const custom = network.grade === "自定义";
+    $("grade-table-badge").textContent = custom ? "· 当前使用自定义等级" : current.verified ? "· 已核对 GB 50026-2020" : "· 内置默认表（未核对）";
+    const verification = data.grade_verification || {};
+    const rows = verification.thesis_vs_standard || [];
+    const bad = rows.filter((r) => r.status !== "verified");
+    $("grade-table-note").textContent = current.verified
+      ? "数值取自 GB 50026-2020 表 3.2.1（卫星定位）与表 3.4.1（三角形网）；a=10 mm 与 b 为标准给出的上限值，不是实测精度。选“自定义”可覆盖。"
+      : `内置默认表仅作默认值：与 GB 50026-2020 逐项比对，${rows.length - bad.length}/${rows.length} 项一致，${bad.length} 项不一致（见下）。需要标准数值请改选 GB 50026-2020 表。`;
+    $("grade-table-body").innerHTML = (data.grade_table || []).map((g) =>
+      `<tr><td>${escapeHtml(g.name)}</td><td>${gradeCell(g.mean_side_km)}</td><td>${gradeCell(g.angle_sigma_arcsec)}</td>` +
+      `<td>${gradeCell(g.a_mm)}</td><td>${gradeCell(g.b_ppm)}</td><td>1/${gradeCell(g.max_relative_denominator)}</td></tr>`).join("");
+    $("grade-verify-count").textContent = rows.length ? `· ${rows.length - bad.length}/${rows.length} 项一致，${bad.length} 项不一致` : "";
+    $("grade-verify-body").innerHTML = bad.map((r) =>
+      `<tr><td>${escapeHtml(r.grade)}</td><td>${escapeHtml(r.label)}</td><td>${gradeCell(r.thesis)}</td>` +
+      `<td>${gradeCell(r.gb50026_2020)}</td><td class="chip-bad">不一致</td></tr>`).join("") ||
+      '<tr><td colspan="5">无不一致项</td></tr>';
+    $("grade-verify-origin").textContent = verification.edition
+      ? `${verification.edition}。来源：${verification.origin || ""}` : "";
+    const box = $("grade-config");
+    const customGrade = network.custom_grade;
+    if (!box.contains(document.activeElement)) {
+      const set = (id, v) => { $(id).value = v === null || v === undefined ? "" : v; };
+      set("cg-angle", customGrade && customGrade.angle_sigma_arcsec);
+      set("cg-a", customGrade && customGrade.a_mm);
+      set("cg-b", customGrade && customGrade.b_ppm);
+      set("cg-den", customGrade && customGrade.max_relative_denominator);
+      set("cg-side", customGrade && customGrade.mean_side_km);
+    }
+    const status = $("cg-status");
+    if (!status.classList.contains("grade-status-bad")) {
+      status.textContent = customGrade
+        ? `已保存：测角 ${customGrade.angle_sigma_arcsec}″，a=${customGrade.a_mm} mm，b=${customGrade.b_ppm} mm/km，最弱边 1/${customGrade.max_relative_denominator}。${custom ? "当前正在使用。" : "在“控制网等级”中选择“自定义”后生效。"}`
+        : "未设置。a、b 不能同时为 0；测角中误差须大于 0。";
+    }
+    const origin = data.local_origin;
+    if (origin && $("local-origin-box")) {
+      $("local-origin-badge").textContent = origin.custom ? "· 已自定义" : "· 默认";
+      const lat = $("lo-lat"), lon = $("lo-lon");
+      if (document.activeElement !== lat && document.activeElement !== lon) {
+        lat.value = origin.lat; lon.value = origin.lon;
+      }
+      const isLocal = (data.points || []).some((p) => Math.abs(p.x) < 100000);
+      $("lo-status").textContent = `当前原点 ${origin.lat}°N, ${origin.lon}°E${origin.custom ? "" : "（默认值）"}；` +
+        (isLocal ? "当前工程使用局部坐标，原点决定其地图位置。" : "当前工程不是局部坐标，原点暂不影响显示，会随工程保存。");
+    }
+  }
+
+  function customGradeFromForm() {
+    const read = (id) => { const raw = $(id).value.trim(); return raw === "" ? null : Number(raw); };
+    return {
+      angle_sigma_arcsec: read("cg-angle"), a_mm: read("cg-a"), b_ppm: read("cg-b"),
+      max_relative_denominator: read("cg-den"), mean_side_km: read("cg-side"),
+    };
+  }
+
+  function setGradeStatus(message, bad) {
+    const status = $("cg-status");
+    status.textContent = message;
+    status.classList.toggle("grade-status-bad", Boolean(bad));
+    status.classList.toggle("grade-status-ok", !bad);
+  }
+
+  function bindGradeConfig() {
+    if (!$("grade-config")) return;
+    $("grade-table-select").addEventListener("change", async () => {
+      try {
+        setBusy(true);
+        await syncNetwork({ grade_table: $("grade-table-select").value });
+      } catch (err) { toast(err.message, true); renderGradeConfig(); }
+      finally { setBusy(false); }
+    });
+    $("cg-save").addEventListener("click", async () => {
+      const form = customGradeFromForm();
+      if (["angle_sigma_arcsec", "a_mm", "b_ppm", "max_relative_denominator"].some((k) => form[k] === null || !Number.isFinite(form[k]))) {
+        setGradeStatus("请填写测角中误差、a、b 和最弱边 1/N（平均边长可空）。", true);
+        return;
+      }
+      try {
+        setBusy(true);
+        state.gradeTouched = true;
+        await syncNetwork({ custom_grade: form, grade: "自定义" });
+        setGradeStatus("已保存并采用自定义等级。", false);
+        $("cg-status").classList.remove("grade-status-ok");
+        toast("自定义等级已保存");
+      } catch (err) {
+        setGradeStatus(err.message, true);
+        toast(err.message, true);
+      } finally { setBusy(false); }
+    });
+    $("cg-clear").addEventListener("click", async () => {
+      try {
+        setBusy(true);
+        const extra = { custom_grade: null };
+        if ($("grade-select").value === "自定义") { extra.grade = "二级"; $("grade-select").value = "二级"; }
+        await syncNetwork(extra);
+        $("cg-status").classList.remove("grade-status-bad");
+        renderGradeConfig();
+        toast("已清除自定义等级");
+      } catch (err) { setGradeStatus(err.message, true); toast(err.message, true); }
+      finally { setBusy(false); }
+    });
+    for (const id of ["cg-angle", "cg-a", "cg-b", "cg-den", "cg-side"]) {
+      $(id).addEventListener("input", () => $("cg-status").classList.remove("grade-status-bad"));
+    }
+    const applyOrigin = async (body, done) => {
+      try {
+        setBusy(true);
+        applyState(await api(API + "/local-origin", { method: "POST", body }), { fit: true });
+        toast(done);
+      } catch (err) { toast(err.message, true); $("lo-status").textContent = err.message; }
+      finally { setBusy(false); }
+    };
+    $("lo-apply").addEventListener("click", () => {
+      const lat = Number($("lo-lat").value), lon = Number($("lo-lon").value);
+      if (!$("lo-lat").value.trim() || !$("lo-lon").value.trim() || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+        $("lo-status").textContent = "请填写有效的纬度和经度（°，WGS84）。";
+        return;
+      }
+      applyOrigin({ lat, lon, auto_zone: $("lo-auto-zone").checked }, "局部原点已更新；平面坐标不变，地图位置已重算");
+    });
+    $("lo-reset").addEventListener("click", () => applyOrigin({ reset: true, auto_zone: $("lo-auto-zone").checked }, "局部原点已恢复默认"));
   }
 
   async function syncNetwork(extra) {
@@ -1208,8 +1353,16 @@
       button.addEventListener("click", () => loadExample(button.dataset.example));
     });
 
+    bindGradeConfig();
     $("grade-select").addEventListener("change", async () => {
       state.gradeTouched = true;
+      const network = (state.data && state.data.network) || {};
+      if ($("grade-select").value === "自定义" && !network.custom_grade && $("grade-config")) {
+        $("grade-select").value = network.grade || "二级";
+        $("grade-config").open = true;
+        toast("请先在“等级表与自定义等级”里填写并保存自定义参数", true);
+        return;
+      }
       try {
         setBusy(true);
         await syncNetwork();

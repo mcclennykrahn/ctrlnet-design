@@ -129,6 +129,7 @@ class ThesisService(EditorService):
     Q_UNIT = THESIS_Q_UNIT
     CALC_NOTE = THESIS_CALC_NOTE
     REPOSITORY = ThesisRepository
+    GRADE_OPTIONS = False  # 论文模式：只用表 3-1，不提供标准表 / 自定义等级 / 局部原点设置
     AUTO_ZONE = False
 
     def __init__(self, db_path: Optional[Path | str] = None, *, sample_dir: Optional[Path | str] = None) -> None:

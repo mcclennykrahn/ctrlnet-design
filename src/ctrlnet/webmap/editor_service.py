@@ -27,11 +27,24 @@ from ..thesis import (
     export_coordinate_text,
     parse_coordinate_text,
 )
-from ..netgrades import suggest_grade
+from ..netgrades import (
+    CUSTOM_GRADE_NAME,
+    GB50026_2020_EDITION,
+    GB50026_2020_ORIGIN,
+    GB50026_2020_SOURCES,
+    GB50026_TABLE_ID,
+    THESIS_TABLE_ID,
+    custom_grade,
+    grade_table_options,
+    suggest_grade,
+    verify_thesis_table,
+)
 from .editor_core import (
     DEFAULT_PROJECT_NAME,
     SCHEMA,
     EditorError,
+    ORIGIN_LAT,
+    ORIGIN_LON,
     _empty_state,
     _public_state as _core_public_state,
     _angle_by_id,
@@ -76,7 +89,8 @@ def _calculate_impl(
     q_unit: str = Q_UNIT,
     note: str = CALC_NOTE,
 ) -> Dict[str, Any]:
-    grade = _grade_payload(grade_name)
+    network_cfg = state.get("network") if isinstance(state.get("network"), Mapping) else None
+    grade = _grade_payload(grade_name, network_cfg)
     points = {str(p["name"]): (float(p["x"]), float(p["y"])) for p in state.get("points", [])}
     if not points:
         raise EditorError("点库为空，无法计算")
@@ -224,7 +238,10 @@ def _calculate_impl(
         lengths.append(row["length"])
     mean_side = float(np.mean(lengths)) if lengths else 0.0
     try:
-        suggested = suggest_grade(mean_side).name if mean_side > 0 else grade["name"]
+        suggested = (
+            suggest_grade(mean_side, (network_cfg or {}).get("grade_table")).name
+            if mean_side > 0 else grade["name"]
+        )
     except ValueError:
         suggested = grade["name"]
 
@@ -438,6 +455,7 @@ class EditorService:
     Q_UNIT = Q_UNIT
     CALC_NOTE = CALC_NOTE
     REPOSITORY = EditorRepository
+    GRADE_OPTIONS = True  # 中性编辑器：可选 GB 50026-2020 核对表、自定义等级与局部原点；论文模式（ThesisService）关闭
     AUTO_ZONE = True  # 中性编辑器：空工程首点按经度自动选 3° 带；论文模式（ThesisService）关闭，保持固定 117°E
 
     def __init__(
@@ -469,6 +487,21 @@ class EditorService:
         """编辑器页面与共享工程桥接使用的公开状态（子类可追加字段）。"""
         payload = _core_public_state(state)
         payload["basemap"] = {"bounds": list(self.VIEW_BOUNDS), "png_exists": False}
+        if self.GRADE_OPTIONS:
+            payload["network"].setdefault("grade_table", THESIS_TABLE_ID)
+            payload["grade_tables"] = grade_table_options()
+            payload["grade_custom_name"] = CUSTOM_GRADE_NAME
+            payload["grade_verification"] = {
+                "edition": GB50026_2020_EDITION,
+                "origin": GB50026_2020_ORIGIN,
+                "sources": [dict(row) for row in GB50026_2020_SOURCES],
+                "thesis_vs_standard": verify_thesis_table(),
+            }
+            lat, lon = _local_origin(state)
+            payload["local_origin"] = {
+                "lat": lat, "lon": lon, "custom": isinstance(state.get("local_origin"), Mapping),
+                "default_lat": ORIGIN_LAT, "default_lon": ORIGIN_LON,
+            }
         return payload
 
     def _persist_draft(self):
@@ -665,10 +698,13 @@ class EditorService:
                 raise EditorError("JSON 不得超过 4 MB")
             candidate = self._new_state(str(raw.get("name") or "导入工程"))
             candidate["projection"] = _projection(raw)
-            if raw.get("local_origin") is not None:
-                candidate["local_origin"] = dict(lat=raw["local_origin"].get("lat"), lon=raw["local_origin"].get("lon")) \
-                    if isinstance(raw["local_origin"], dict) else None
-                _local_origin(candidate)
+            origin = raw.get("local_origin")
+            if origin is not None:
+                if not isinstance(origin, dict):
+                    raise EditorError("local_origin 必须是 {lat, lon} 对象")
+                if origin.get("custom", True):  # 导出的公开状态里 custom=false 表示默认值，不当作工程设置
+                    candidate["local_origin"] = dict(lat=origin.get("lat"), lon=origin.get("lon"))
+                    _local_origin(candidate)
             if raw.get("basemap_preference"):
                 from .basemaps import normalize_basemap_preference
                 try:
@@ -708,7 +744,12 @@ class EditorService:
                     raise EditorError("角需要三个不同点")
             candidate["network"].update(raw.get("network", {}))
             network = candidate["network"]
-            _grade_payload(network["grade"])
+            if not self.GRADE_OPTIONS:
+                network.pop("grade_table", None)  # 论文模式只用表 3-1，不接受工程里的标准表 / 自定义等级
+                network.pop("custom_grade", None)
+            else:
+                self._check_grade_config(network)
+            _grade_payload(network["grade"], network)
             for key in ("tolerance_mm", "ellipse_scale"):
                 if _finite(network[key], key) <= 0:
                     raise EditorError(f"{key} 必须为正数")
@@ -902,9 +943,12 @@ class EditorService:
         network = self.state["network"]
         known_edges = {str(line["id"]) for line in self.state["lines"]}
         known_angles = {str(angle["id"]) for angle in self.state["angles"]}
+        if self.GRADE_OPTIONS:
+            self._configure_grade(network, payload)
         if "grade" in payload and payload["grade"] is not None:
-            _grade_payload(str(payload["grade"]))
+            _grade_payload(str(payload["grade"]), network)
             network["grade"] = str(payload["grade"])
+        _grade_payload(str(network.get("grade", "二级")), network)  # 表 / 自定义参数变化后，当前等级必须仍然有效
         if "observed_edges" in payload:
             network["observed_edges"] = _ids(
                 payload.get("observed_edges"), known_edges, "观测边"
@@ -946,6 +990,72 @@ class EditorService:
         ]
         _touch(self.state)
         return self.public_state(self.state)
+
+    @staticmethod
+    def _check_grade_config(network: Dict[str, Any]) -> None:
+        """校验并规范化工程里的 ``grade_table`` / ``custom_grade``（失败抛 :class:`EditorError`）。"""
+        table = network.get("grade_table")
+        if table in (None, "", THESIS_TABLE_ID):
+            network.pop("grade_table", None)
+        elif table != GB50026_TABLE_ID:
+            raise EditorError(f"未知等级表 {table!r}，可选：{THESIS_TABLE_ID}, {GB50026_TABLE_ID}")
+        if network.get("custom_grade") is None:
+            network.pop("custom_grade", None)
+        else:
+            try:
+                g = custom_grade(network["custom_grade"])
+            except ValueError as exc:
+                raise EditorError(str(exc)) from exc
+            network["custom_grade"] = dict(
+                mean_side_km=g.mean_side_km, angle_sigma_arcsec=g.angle_sigma_arcsec, a_mm=g.a_mm,
+                b_ppm=g.b_ppm, max_relative_denominator=g.max_relative_denominator,
+            )
+
+    @classmethod
+    def _configure_grade(cls, network: Dict[str, Any], payload: Mapping[str, Any]) -> None:
+        if "grade_table" in payload:
+            network["grade_table"] = payload["grade_table"]
+        if "custom_grade" in payload:
+            network["custom_grade"] = payload["custom_grade"]
+            if payload["custom_grade"] is None and "grade" not in payload and network.get("grade") == CUSTOM_GRADE_NAME:
+                network["grade"] = "二级"
+        cls._check_grade_config(network)
+
+    @_durable_edit
+    def set_local_origin(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        """设置（或用 ``reset`` 恢复默认的）局部坐标原点经纬度。
+
+        只对“局部（小数值）平面坐标”的工程有几何意义：平面坐标 x/y 不变，点的经纬度（地图位置）按新原点重算，
+        因此平差结果不受影响；``auto_zone`` 为真时同时把投影设为原点经度所在的 3° 高斯带。
+        """
+        if not self.GRADE_OPTIONS:
+            raise EditorError("论文模式不提供局部原点设置", status_code=404)
+        if not isinstance(payload, Mapping):
+            raise EditorError("请求体必须是对象")
+        with self._lock:
+            candidate = copy.deepcopy(self.state)
+            if payload.get("reset"):
+                candidate.pop("local_origin", None)
+            else:
+                lat = _finite(payload.get("lat"), "局部原点纬度")
+                lon = _finite(payload.get("lon"), "局部原点经度")
+                candidate["local_origin"] = dict(lat=lat, lon=lon)
+            _local_origin(candidate)  # 范围校验
+            if payload.get("auto_zone"):
+                lon = _local_origin(candidate)[1]
+                candidate["projection"] = _projection({"projection": dict(
+                    central_meridian=float(3 * round(lon / 3)), zone_width=3, convention="gauss", false_easting_m=500000)})
+            _project_xy(candidate, *_local_origin(candidate))  # 原点必须落在当前投影带内
+            if any(abs(p["x"]) < 100000 for p in candidate["points"]):
+                ox, oy = _origin_xy(candidate)
+                for point in candidate["points"]:
+                    lat, lon = _inverse_xy(candidate, float(point["x"]) + ox, float(point["y"]) + oy)
+                    _project_xy(candidate, lat, lon)  # 跨带则报错并整体回滚
+                    point["lat"], point["lon"] = lat, lon
+            _touch(candidate)
+            payload_out = self.public_state(candidate)
+            self.state = candidate
+            return payload_out
 
     def calculate(self) -> Dict[str, Any]:
         with self._lock:

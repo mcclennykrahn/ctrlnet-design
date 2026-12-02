@@ -18,7 +18,17 @@ import numpy as np
 
 from ..store import EDITOR_STATE_KEY  # noqa: F401  (re-exported)
 from ..geodesy import gauss_forward, gauss_inverse
-from ..netgrades import GRADES, get_grade, suggest_grade
+from ..netgrades import (
+    CUSTOM_GRADE_NAME,
+    GB50026_TABLE_ID,
+    GRADES,
+    THESIS_TABLE_ID,
+    custom_grade,
+    get_grade,
+    grade_row,
+    grade_table,
+    suggest_grade,
+)
 
 DEFAULT_CENTRAL_MERIDIAN = 117.0
 # 旧版工程（局部小坐标）沿用的历史锚点；仅用于补齐缺失的经纬度，不是产品默认数据。
@@ -367,7 +377,10 @@ def _public_state(state: Dict[str, Any], *, local_note: str = LOCAL_NOTE) -> Dic
     lengths = [line["length"] for line in lines]
     mean_side = float(np.mean(lengths)) if lengths else 0.0
     try:
-        suggested = suggest_grade(mean_side).name if mean_side > 0 else str(network.get("grade", "二级"))
+        suggested = (
+            suggest_grade(mean_side, network.get("grade_table")).name
+            if mean_side > 0 else str(network.get("grade", "二级"))
+        )
     except ValueError:
         suggested = str(network.get("grade", "二级"))
     payload = {
@@ -390,6 +403,9 @@ def _public_state(state: Dict[str, Any], *, local_note: str = LOCAL_NOTE) -> Dic
             "tolerance_mm": float(network.get("tolerance_mm", 20.0)),
             "ellipse_scale": float(network.get("ellipse_scale", 200.0)),
             "show_ellipses": bool(network.get("show_ellipses", True)),
+            # 仅在工程显式选择了标准表或自定义等级时出现；缺省时与历史公开状态逐字节一致
+            **({"grade_table": str(network["grade_table"])} if network.get("grade_table") else {}),
+            **({"custom_grade": dict(network["custom_grade"])} if isinstance(network.get("custom_grade"), Mapping) else {}),
         },
         "seq": dict(state.get("seq", {})),
         "summary": {
@@ -402,15 +418,11 @@ def _public_state(state: Dict[str, Any], *, local_note: str = LOCAL_NOTE) -> Dic
             "suggested_grade": suggested,
         },
         "grade_table": [
-            {
-                "name": grade.name,
-                "mean_side_km": grade.mean_side_km,
-                "angle_sigma_arcsec": grade.angle_sigma_arcsec,
-                "a_mm": grade.a_mm,
-                "b_ppm": grade.b_ppm,
-                "max_relative_denominator": grade.max_relative_denominator,
-            }
-            for grade in GRADES
+            grade_row(grade)
+            for grade in (
+                grade_table(network.get("grade_table")).values()
+                if network.get("grade_table") else GRADES
+            )
         ],
         "basemap_preference": state.get("basemap_preference"),
         "offline": True,
@@ -419,18 +431,24 @@ def _public_state(state: Dict[str, Any], *, local_note: str = LOCAL_NOTE) -> Dic
     return payload
 
 
-def _grade_payload(name: str) -> Dict[str, Any]:
+def _grade_payload(name: str, network: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """等级参数。``network`` 给出时按工程选择的等级表 / 自定义等级解析；默认（缺省）与论文表 3-1 完全一致。"""
+    table = (network or {}).get("grade_table") if isinstance(network, Mapping) else None
+    if str(name).strip() == CUSTOM_GRADE_NAME:
+        try:
+            raw = network.get("custom_grade") if isinstance(network, Mapping) else None
+            if raw is None:
+                raise ValueError("尚未设置自定义等级参数")
+            return dict(grade_row(custom_grade(raw)), source="custom")
+        except ValueError as exc:
+            raise EditorError(str(exc)) from exc
     try:
-        grade = get_grade(name)
+        grade = get_grade(name, table)
     except ValueError as exc:
         raise EditorError(str(exc)) from exc
-    return {
-        "name": grade.name,
-        "mean_side_km": grade.mean_side_km,
-        "angle_sigma_arcsec": grade.angle_sigma_arcsec,
-        "a_mm": grade.a_mm,
-        "b_ppm": grade.b_ppm,
-        "max_relative_denominator": grade.max_relative_denominator,
-    }
+    payload = grade_row(grade)
+    if table not in (None, "", THESIS_TABLE_ID):
+        payload["source"] = str(table)
+    return payload
 
 

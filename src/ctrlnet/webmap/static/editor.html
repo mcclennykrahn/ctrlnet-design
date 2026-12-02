@@ -76,6 +76,20 @@
         </div>
       </div>
       <div id="projection-summary" class="projection-summary" role="status"></div>
+      <details class="local-origin" id="local-origin-box">
+        <summary>局部坐标原点 <span class="muted" id="local-origin-badge"></span></summary>
+        <div class="local-origin-body">
+          <p class="panel-hint">仅当点库使用局部（小数值）平面坐标时生效：平面 x/y 保持不变，地图位置按所填经纬度（WGS84）重算，平差结果不受影响。</p>
+          <label>原点纬度 ° <input id="lo-lat" type="number" min="-85" max="85" step="any" inputmode="decimal"></label>
+          <label>原点经度 ° <input id="lo-lon" type="number" min="-180" max="180" step="any" inputmode="decimal"></label>
+          <label class="check-inline"><input id="lo-auto-zone" type="checkbox" checked> 同时把投影设为该经度所在 3° 带</label>
+          <div class="custom-grade-actions">
+            <button class="btn" id="lo-apply" type="button">应用原点</button>
+            <button class="btn btn-gray" id="lo-reset" type="button">恢复默认</button>
+          </div>
+          <p class="panel-hint" id="lo-status" role="status"></p>
+        </div>
+      </details>
       <div class="project-load-row coordinate-import"><label>导入坐标 <input id="coordinate-file" type="file" accept=".txt,.csv" aria-describedby="coordinate-import-help" /></label>
       <span id="coordinate-import-help">点号；x北，y东（m），按当前所选中央子午线/假东/gauss 或 utm 解算的绝对坐标。替换四库，类型初始为未知。</span></div>
       <section class="panel" id="panel-points">
@@ -138,12 +152,13 @@
         <div class="panel-body">
           <div class="network-top">
             <label class="field-label">控制网等级
-              <select id="grade-select" title="默认等级表（二等～二级）仅作默认值，未与国家标准核对">
+              <select id="grade-select" title="默认为内置默认表，未与国家标准核对；可在下方改选已核对的 GB 50026-2020 表或自定义">
                 <option value="二等">二等</option>
                 <option value="三等">三等</option>
                 <option value="四等">四等</option>
                 <option value="一级">一级</option>
                 <option value="二级">二级</option>
+                <option value="自定义">自定义</option>
               </select>
             </label>
             <label class="field-label">限差 mm
@@ -151,6 +166,45 @@
             </label>
             <div class="grade-suggestion" id="grade-suggestion">平均边长 —，建议等级 —。</div>
           </div>
+
+          <details class="grade-config" id="grade-config">
+            <summary>等级表与自定义等级 <span class="muted" id="grade-table-badge"></span></summary>
+            <div class="grade-config-body">
+              <label class="field-label">等级表
+                <select id="grade-table-select" aria-describedby="grade-table-note"></select>
+              </label>
+              <p class="panel-hint" id="grade-table-note" role="status"></p>
+              <div class="table-wrap">
+                <table class="data-table" id="grade-table-view">
+                  <thead><tr><th>等级</th><th>平均边长 km</th><th>测角 ″</th><th>a mm</th><th>b mm/km</th><th>最弱边 1/N</th></tr></thead>
+                  <tbody id="grade-table-body"></tbody>
+                </table>
+              </div>
+              <details class="grade-verify" id="grade-verify">
+                <summary>内置默认表与 GB 50026-2020 逐项核对 <span class="muted" id="grade-verify-count"></span></summary>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>等级</th><th>项目</th><th>内置默认表</th><th>GB 50026-2020</th><th>结论</th></tr></thead>
+                    <tbody id="grade-verify-body"></tbody>
+                  </table>
+                </div>
+                <p class="panel-hint" id="grade-verify-origin"></p>
+              </details>
+              <fieldset class="custom-grade" aria-label="自定义等级参数">
+                <legend>自定义等级（保存在工程里，数值由你负责）</legend>
+                <label>测角中误差 ″ <input id="cg-angle" type="number" min="0.01" max="60" step="any" inputmode="decimal"></label>
+                <label>测距固定误差 a mm <input id="cg-a" type="number" min="0" max="1000" step="any" inputmode="decimal"></label>
+                <label>比例系数 b mm/km <input id="cg-b" type="number" min="0" max="1000" step="any" inputmode="decimal"></label>
+                <label>最弱边相对中误差 1/N，N= <input id="cg-den" type="number" min="1" max="100000000" step="1" inputmode="numeric"></label>
+                <label>平均边长 km（可空） <input id="cg-side" type="number" min="0" max="1000" step="any" inputmode="decimal"></label>
+                <div class="custom-grade-actions">
+                  <button class="btn" id="cg-save" type="button">保存并采用</button>
+                  <button class="btn btn-gray" id="cg-clear" type="button">清除自定义</button>
+                </div>
+                <p class="panel-hint" id="cg-status" role="status">未设置。a、b 不能同时为 0；测角中误差须大于 0。</p>
+              </fieldset>
+            </div>
+          </details>
 
           <div class="obs-grid">
             <div class="obs-block">
