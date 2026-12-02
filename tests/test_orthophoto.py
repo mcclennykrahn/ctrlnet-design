@@ -285,3 +285,66 @@ def test_uint16_alpha_empty_and_missing_range_leave_no_cache(tmp_path):
             orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=limits)
         assert not out.exists()
         assert not list(tmp_path.glob('.orthophoto-*'))
+
+
+@pytest.mark.parametrize('crs', ['EPSG:3857', 'EPSG:4326'])
+def test_auto_zoom_native_resolution_and_cli(tmp_path, crs):
+    src, out = tmp_path/'native.tif', tmp_path/'native.mbtiles'
+    bounds = (0, 0, WEB_MERCATOR_LIMIT, WEB_MERCATOR_LIMIT) if crs.endswith('3857') else (0, 0, 10, 10)
+    with rasterio.open(src, 'w', driver='GTiff', width=256, height=256,
+                       count=3, dtype='uint8', crs=crs,
+                       transform=from_bounds(*bounds, 256, 256)) as dst:
+        dst.write(np.full((3, 256, 256), 170, dtype='uint8'))
+    assert main(['tiles', 'import-orthophoto', str(src), str(out), '--auto-zoom',
+                 '--attribution', 'Synthetic test only']) == 0
+    with MBTiles(out, readonly=True) as db:
+        meta = db.metadata
+        assert meta['ctrlnet:zoom_selection'] == 'auto-native'
+        z = int(meta['maxzoom'])
+        assert meta['minzoom'] == '0'
+        assert z == (1 if crs.endswith('3857') else 6)
+        resolution = float(meta['ctrlnet:source_resolution_m'])
+        assert WEB_MERCATOR_LIMIT*2/(256*2**z) <= resolution
+        assert db.connection.execute('SELECT DISTINCT zoom_level FROM tiles ORDER BY zoom_level').fetchall() == [
+            (level,) for level in range(z + 1)
+        ]
+
+
+@pytest.mark.parametrize('flags', [[], ['--min-zoom', '1'], ['--auto-zoom', '--min-zoom', '1'],
+                                   ['--auto-zoom', '--max-zoom', '1']])
+def test_auto_zoom_cli_rejects_ambiguous_selection(tmp_path, flags):
+    out = tmp_path/'invalid.mbtiles'
+    assert main(['tiles', 'import-orthophoto', str(tmp_path/'unused.tif'), str(out),
+                 '--attribution', 'test'] + flags) == 2
+    assert not out.exists()
+
+
+def test_auto_zoom_cap_does_not_silently_reduce_resolution(tmp_path):
+    src, out = tmp_path/'native.tif', tmp_path/'native.mbtiles'
+    # The four native tiles fit this cap by themselves, but the overviews add two.
+    with rasterio.open(src, 'w', driver='GTiff', width=512, height=512, count=3,
+                       dtype='uint8', crs='EPSG:3857',
+                       transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT, WEB_MERCATOR_LIMIT, 512, 512)) as dst:
+        dst.write(np.full((3, 512, 512), 100, dtype='uint8'))
+    with pytest.raises(ValueError, match='超过上限'):
+        orthophoto_to_mbtiles(src, out, attribution='test', max_tiles=4)
+    assert not out.exists()
+    assert not list(tmp_path.glob('.orthophoto-*'))
+
+
+def test_auto_zoom_metadata_excludes_empty_overviews(tmp_path):
+    src, out = tmp_path/'survey.tif', tmp_path/'survey.mbtiles'
+    bounds = (1_000_000, 1_000_000, 1_000_256, 1_000_256)
+    with rasterio.open(src, 'w', driver='GTiff', width=256, height=256, count=3,
+                       dtype='uint8', crs='EPSG:3857',
+                       transform=from_bounds(*bounds, 256, 256)) as dst:
+        dst.write(np.full((3, 256, 256), 100, dtype='uint8'))
+    orthophoto_to_mbtiles(src, out, attribution='Synthetic test only')
+    with MBTiles(out, readonly=True) as db:
+        levels = [row[0] for row in db.connection.execute(
+            'SELECT DISTINCT zoom_level FROM tiles ORDER BY zoom_level'
+        )]
+        assert 0 < levels[0] < levels[-1] == 18
+        assert db.metadata['minzoom'] == str(levels[0])
+        assert db.metadata['maxzoom'] == str(levels[-1])
+        assert db.get_tile(0, 0, 0) is None

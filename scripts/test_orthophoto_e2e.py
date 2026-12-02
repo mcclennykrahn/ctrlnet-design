@@ -54,9 +54,19 @@ with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=col
     dst.write(pixels)
     if palette:
         dst.write_colormap(1, {i: (i, 255-i, 100, 255) for i in range(256)})
-assert main(['tiles', 'import-orthophoto', str(source), str(cache), '--min-zoom', '4',
-             '--max-zoom', '6', '--attribution', label + '; test use only'] +
+auto_zoom = os.environ.get('CTRLNET_E2E_AUTO_ZOOM') == '1'
+zoom_flags = ['--auto-zoom'] if auto_zoom else ['--min-zoom', '4', '--max-zoom', '6']
+assert main(['tiles', 'import-orthophoto', str(source), str(cache)] + zoom_flags +
+            ['--attribution', label + '; test use only'] +
             (['--display-range', '0', '65535'] if uint16 else [])) == 0
+if auto_zoom:
+    site = cache.with_name('orthophoto_survey.tif')
+    with rasterio.open(site, 'w', driver='GTiff', width=256, height=256, count=3,
+                       dtype='uint8', crs='EPSG:32650',
+                       transform=from_bounds(414000, 4417000, 421000, 4424000, 256, 256)) as dst:
+        dst.write(np.full((3, 256, 256), 120, dtype='uint8'))
+    assert main(['tiles', 'import-orthophoto', str(site), str(site.with_suffix('.mbtiles')),
+                 '--auto-zoom', '--attribution', 'Synthetic survey fixture']) == 0
 port = _free_port()
 base = f'http://127.0.0.1:{port}'
 server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:app',
@@ -89,9 +99,27 @@ try:
                 assert page.locator('#map img.leaflet-image-layer').count() == 1
                 page.uncheck('#basemap-dem-overlay')
                 assert page.locator('#map img.leaflet-image-layer').count() == 0
-            assert not errors, errors
             page.screenshot(path=str(out / ('dashboard-orthophoto.png' if path == '/' else path.strip('/') + '-orthophoto.png')))
             print(f'{path}: {rendered} synthetic GeoTIFF tiles rendered; HTTP image/png; no page errors')
+            if auto_zoom and path == '/':
+                page.evaluate('window.ctrlnetXYZ.map.setZoom(2, {animate: false})')
+                page.wait_for_function("""Array.from(document.querySelectorAll('#xyz-map img.leaflet-tile'))
+                    .some(img => img.src.includes('/tiles/orthophoto_test/2/') && img.complete && img.naturalWidth === 256)""")
+                page.wait_for_function("""window.ctrlnetBasemap.id === 'mbtiles:orthophoto_test' &&
+                    ['ready', 'partial'].includes(window.ctrlnetBasemap.state)""")
+                page.screenshot(path=str(out / 'dashboard-orthophoto-overview.png'))
+                print('dashboard: synthetic zoom-2 overview rendered')
+                page.select_option(selector, 'mbtiles:orthophoto_survey')
+                page.wait_for_function("""window.ctrlnetBasemap.id === 'mbtiles:orthophoto_survey' &&
+                    ['ready', 'partial'].includes(window.ctrlnetBasemap.state)""")
+                with page.expect_response(lambda response: '/tiles/orthophoto_survey/2/' in response.url) as missing:
+                    page.evaluate('window.ctrlnetXYZ.map.setZoom(2, {animate: false})')
+                assert missing.value.status == 404
+                page.wait_for_function("""window.ctrlnetBasemap.id === 'offline' &&
+                    window.ctrlnetBasemap.failure.includes('瓦片未加载')""")
+                page.screenshot(path=str(out / 'dashboard-orthophoto-below-coverage.png'))
+                print('dashboard: sub-pixel survey overview returned 404 and reported DEM fallback')
+            assert not errors, errors
             page.close()
         browser.close()
 finally:

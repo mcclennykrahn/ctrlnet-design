@@ -204,10 +204,21 @@ in the map attribution and below the selector, escaped as plain text.
 
 The importer accepts georeferenced uint8 RGB/RGBA or grayscale (with optional alpha), or single-band palette GeoTIFFs in a GDAL-supported CRS,
 warps each 256px tile to Web Mercator (bilinear for RGB/grayscale), and retains alpha /
-nodata transparency in PNG. It reads local files only. Zooms are explicit (0–30);
+nodata transparency in PNG. It reads local files only. Zooms can be explicit (0–30);
 the default 4096-tile ceiling rejects oversized requests before writing. Crop the
 source or narrow zooms for larger surveys. The output must not already exist;
 failed imports leave no partial cache. No source imagery is changed.
+
+Alternatively, replace both zoom flags with `--auto-zoom` to build a pyramid from
+zoom 0 up to the level estimated from GDAL's suggested Web Mercator pixel size.
+The upper level targets that display resolution or finer, within zoom 0–30.
+Overview tiles are written where the source has visible pixels. Zoom in before
+selecting a small orthophoto if it falls below display resolution in the current
+view. The selector and cache metadata show the saved zoom bounds. The tile
+ceiling covers the entire planned pyramid, including tiles checked for visible
+pixels. Crop the source or choose explicit zooms if the import exceeds the
+ceiling. Metadata also records the selection method and projected source pixel
+size in metres.
 
 Palette imports use nearest-neighbour resampling to preserve table colours; nodata and masks control transparency (GeoTIFF colour-table alpha is not supported).
 

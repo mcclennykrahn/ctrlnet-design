@@ -61,6 +61,13 @@
     };
   }
 
+  // Small auto-generated orthophotos can have no visible pixels at low zooms.
+  // Let those requests report missing coverage without expanding the whole viewport
+  // into a potentially huge grid at the cache's first stored level.
+  function mbtilesMinNativeZoom(metadata) {
+    return metadata["ctrlnet:zoom_selection"] === "auto-native" ? 0 : Number(metadata.minzoom || 0);
+  }
+
   /** MBTiles "bounds" metadata -> [west, south, east, north] or null. */
   function parseBounds(text) {
     const b = String(text || "").split(",").map(Number);
@@ -139,7 +146,7 @@
   }
 
   global.CtrlnetBasemaps = {
-    PREFIX, TIMEOUT_MS, scopeFor, loadPreference, savePreference, mergePreference, makePersister, parseBounds,
+    PREFIX, TIMEOUT_MS, scopeFor, loadPreference, savePreference, mergePreference, makePersister, mbtilesMinNativeZoom, parseBounds,
     pickOfflineFallback, watchTiles, renderLicence,
   };
 })(window);

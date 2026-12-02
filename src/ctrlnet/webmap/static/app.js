@@ -1117,7 +1117,7 @@
       sources[id] = {url:"/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", kind:"mbtiles",
         label:"离线 MBTiles · " + resource.name, attribution:esc(m.attribution || ("本地 MBTiles · " + resource.name)),
         licence_note:m.attribution || "本地影像；使用前请核对来源许可",
-        minNativeZoom:Number(m.minzoom || 0), maxNativeZoom:Number(m.maxzoom || 18), bounds:B.parseBounds(m.bounds)};
+        minNativeZoom:B.mbtilesMinNativeZoom(m), maxNativeZoom:Number(m.maxzoom || 18), bounds:B.parseBounds(m.bounds)};
       offlineGroup.append(new Option(sources[id].label + " · " + m.bounds + " · z" + m.minzoom + "–" + m.maxzoom, id));
     });
     config.sources.forEach(source => {sources[source.id] = source; onlineGroup.append(new Option(source.label, source.id));});

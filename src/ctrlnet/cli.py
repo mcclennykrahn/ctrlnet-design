@@ -307,8 +307,9 @@ def tiles_main(argv=None):
         parser = argparse.ArgumentParser(prog="ctrlnet tiles import-orthophoto")
         parser.add_argument("source", type=Path, help="本地 uint8 GeoTIFF 或显式缩放的 uint16 灰度/RGB GeoTIFF（可带 alpha）")
         parser.add_argument("output", type=Path, help="新 MBTiles 文件（不覆盖）")
-        parser.add_argument("--min-zoom", type=int, required=True)
-        parser.add_argument("--max-zoom", type=int, required=True)
+        parser.add_argument("--min-zoom", type=int)
+        parser.add_argument("--max-zoom", type=int)
+        parser.add_argument("--auto-zoom", action="store_true", help="按投影像素大小选择最高 zoom 并生成概览；仍受 max-tiles 限制")
         parser.add_argument("--max-tiles", type=int, default=4096)
         parser.add_argument("--display-range", nargs=2, type=float, metavar=("LOW", "HIGH"),
                             help="uint16 显示范围，线性缩放至 0–255；范围外截断，原文件不变")
@@ -316,10 +317,13 @@ def tiles_main(argv=None):
         args = parser.parse_args(argv[1:])
         from .tiles import orthophoto_to_mbtiles
         try:
-            if not 0 <= args.min_zoom <= args.max_zoom <= 30:
+            if args.auto_zoom and (args.min_zoom is not None or args.max_zoom is not None):
+                raise ValueError("auto-zoom 不能与 min-zoom / max-zoom 同时使用")
+            if not args.auto_zoom and (args.min_zoom is None or args.max_zoom is None or
+                                      not 0 <= args.min_zoom <= args.max_zoom <= 30):
                 raise ValueError("需要 0 <= min-zoom <= max-zoom <= 30")
             count = orthophoto_to_mbtiles(args.source, args.output,
-                range(args.min_zoom, args.max_zoom+1), attribution=args.attribution,
+                None if args.auto_zoom else range(args.min_zoom, args.max_zoom+1), attribution=args.attribution,
                 max_tiles=args.max_tiles, display_range=args.display_range)
         except (ValueError, OSError) as exc:
             print(str(exc), file=sys.stderr)

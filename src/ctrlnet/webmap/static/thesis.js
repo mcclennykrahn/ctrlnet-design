@@ -250,7 +250,7 @@
       for (const resource of resources) {
         const m = resource.metadata, bounds = B.parseBounds(m.bounds);
         const id = "mbtiles:" + resource.name;
-        bases[id] = L.layerGroup([L.tileLayer("/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", { minNativeZoom: Number(m.minzoom || 0), maxNativeZoom: Number(m.maxzoom || 18), maxZoom: 20, bounds: [[bounds[1],bounds[0]],[bounds[3],bounds[2]]], attribution: escapeHtml(m.attribution || ("本地 MBTiles · " + resource.name)) })]);
+        bases[id] = L.layerGroup([L.tileLayer("/tiles/" + encodeURIComponent(resource.name) + "/{z}/{x}/{y}.png", { minNativeZoom: B.mbtilesMinNativeZoom(m), maxNativeZoom: Number(m.maxzoom || 18), maxZoom: 20, bounds: [[bounds[1],bounds[0]],[bounds[3],bounds[2]]], attribution: escapeHtml(m.attribution || ("本地 MBTiles · " + resource.name)) })]);
         meta[id] = { label: "离线 MBTiles · " + resource.name, short_label: "MBTiles", kind: "mbtiles", licence_note: m.attribution || "本地影像；使用前请核对来源许可" };
         offlineGroup.append(new Option("离线 MBTiles · " + resource.name + "（" + bounds.map(v => v.toFixed(2)).join(",") + "；z" + m.minzoom + "–" + m.maxzoom + "）", id));
       }

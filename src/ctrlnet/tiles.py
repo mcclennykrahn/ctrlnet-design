@@ -144,7 +144,7 @@ def render_native_overlay(path, bounds, crs, size=512):
     return buf.getvalue()
 
 
-def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096, display_range=None):
+def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=4096, display_range=None):
     """Warp a local RGB/RGBA, grayscale or palette GeoTIFF into bounded, transparent PNG tiles.
 
     No remote sources or overwrite. Publish only a complete cache; retain nodata and
@@ -155,7 +155,7 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096, d
     import rasterio
     from rasterio.enums import ColorInterp, MaskFlags, Resampling
     from rasterio.vrt import WarpedVRT
-    from rasterio.warp import transform_bounds
+    from rasterio.warp import calculate_default_transform, transform_bounds
 
     source, path = Path(source), Path(path)
     if not source.is_file():
@@ -166,10 +166,10 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096, d
         raise ValueError('需要影像来源 / 许可说明 attribution')
     if max_tiles < 1:
         raise ValueError('max_tiles 必须为正数')
-    zooms = sorted(set(zooms))
-    if not zooms:
+    zooms = None if zooms is None else sorted(set(zooms))
+    if zooms == []:
         raise ValueError('至少指定一个 zoom')
-    for z in zooms:
+    for z in zooms or []:
         xyz_to_tms(z, 0)
     if display_range is not None:
         if (len(display_range) != 2 or not all(math.isfinite(v) for v in display_range)
@@ -214,6 +214,16 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096, d
                 raise ValueError('影像范围必须在 Web Mercator 覆盖内且不跨日期变更线')
             left, bottom, right, top = transform_bounds(src.crs, 'EPSG:3857', *src.bounds, densify_pts=41)
             limit = WEB_MERCATOR_LIMIT
+            automatic = zooms is None
+            if automatic:
+                transform, _, _ = calculate_default_transform(
+                    src.crs, 'EPSG:3857', src.width, src.height, *src.bounds)
+                resolution = max(abs(transform.a), abs(transform.e))
+                if not math.isfinite(resolution) or resolution <= 0:
+                    raise ValueError('无法确定影像像素分辨率；请显式指定 zoom')
+                native = max(0, min(30, math.ceil(math.log2((2*limit/256)/resolution))))
+                # Overview levels keep map requests bounded when zoomed out.
+                zooms = range(native + 1)
             jobs = []
             for z in zooms:
                 n, span = 2**z, 2*limit/2**z
@@ -231,6 +241,9 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096, d
                                       if uint16 else '')),
                                  'bounds': ','.join(map(str, (west, south, east, north))),
                                  'minzoom': min(zooms), 'maxzoom': max(zooms)})
+                if automatic:
+                    db.set_metadata({'ctrlnet:zoom_selection': 'auto-native',
+                                     'ctrlnet:source_resolution_m': resolution})
                 for z, x, y in jobs:
                     span = 2*limit/2**z
                     tile_left, tile_top = -limit+x*span, limit-y*span
@@ -260,9 +273,13 @@ def orthophoto_to_mbtiles(source, path, zooms, *, attribution, max_tiles=4096, d
                     buffer = io.BytesIO()
                     Image.fromarray(np.moveaxis(pixels, 0, -1)).save(buffer, format='PNG')
                     db.put_tile(z, x, y, buffer.getvalue())
-                count = db.connection.execute('SELECT count(*) FROM tiles').fetchone()[0]
+                count, first_zoom, last_zoom = db.connection.execute(
+                    'SELECT count(*), min(zoom_level), max(zoom_level) FROM tiles'
+                ).fetchone()
                 if not count:
                     raise ValueError('指定 zoom 未产生可见像素；请提高 zoom')
+                if automatic:
+                    db.set_metadata({'minzoom': first_zoom, 'maxzoom': last_zoom})
             # Atomic no-clobber publication on the same filesystem.
             os.link(temporary, path)
             return count
