@@ -463,12 +463,15 @@ def create_app(
         closure_grade: str = Query("3", max_length=12, description="闭合差检核节的水准等级 2 / 3 / 4 或系数 k"),
         gnss_a: float = Query(10.0, ge=0.0, le=1000.0, description="闭合差检核节的 GNSS 标称固定误差 a（mm）"),
         gnss_b: float = Query(5.0, ge=0.0, le=1000.0, description="闭合差检核节的 GNSS 标称比例误差 b（ppm）"),
+        gnss_rule: str = Query("gb18314", pattern="^(gb18314|gb50026)$", description="异步环限差：gb18314 = 3√n·σ，gb50026 = 2√n·σ"),
+        terrain: str = Query("plain", pattern="^(plain|mountain)$", description="水准地形：mountain = 山区限差（三 / 四等 ±15√L / ±25√L）"),
     ) -> Response:
         sid = _scenario_or_404(scenario)
         try:
             content, media, filename = store.report_content(sid, format, measured_model, measured_zeta, tolerance,
                                                             confidence, {"grade": closure_grade, "a_mm": gnss_a,
-                                                                         "b_ppm": gnss_b})
+                                                                         "b_ppm": gnss_b, "gnss_rule": gnss_rule,
+                                                                         "terrain": terrain})
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -592,6 +595,8 @@ def create_app(
         grade: str = Query("3", max_length=12, description="水准等级 2 / 3 / 4 或系数 k（mm/√km）"),
         gnss_a: float = Query(10.0, ge=0.0, le=1000.0, description="GNSS 标称固定误差 a（mm）"),
         gnss_b: float = Query(5.0, ge=0.0, le=1000.0, description="GNSS 标称比例误差 b（ppm）"),
+        gnss_rule: str = Query("gb18314", pattern="^(gb18314|gb50026)$", description="异步环限差：gb18314 = 3√n·σ，gb50026 = 2√n·σ"),
+        terrain: str = Query("plain", pattern="^(plain|mountain)$", description="水准地形：mountain = 山区限差（三 / 四等 ±15√L / ±25√L）"),
         format: str = Query("json", pattern="^(json|md)$"),
     ) -> Response:
         from ..closures import ClosureError, closures_from_payload, closures_markdown
@@ -599,7 +604,8 @@ def create_app(
         sid = _scenario_or_404(scenario)
         try:
             result = closures_from_payload(snapshot(store.project_path, sid)["payload"], grade=grade,
-                                           a_mm=gnss_a, b_ppm=gnss_b)
+                                           a_mm=gnss_a, b_ppm=gnss_b,
+                                           gnss_rule=gnss_rule, terrain=terrain)
         except ClosureError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if format == "md":

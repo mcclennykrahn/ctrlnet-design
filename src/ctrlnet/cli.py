@@ -284,6 +284,12 @@ def closures_main(argv=None):
     parser.add_argument("--grade", default="3", help="水准等级 2 / 3 / 4（±4 / 12 / 20 √L mm，平原）或系数 k（mm/√km），默认 3")
     parser.add_argument("--gnss-a", type=float, default=10.0, help="GNSS 接收机标称固定误差 a（mm），默认 10")
     parser.add_argument("--gnss-b", type=float, default=5.0, help="GNSS 接收机标称比例误差 b（ppm），默认 5")
+    parser.add_argument("--gnss-rule", choices=("gb18314", "gb50026"), default="gb18314",
+                        help="异步环限差：gb18314 = 3√n·σ（默认），gb50026 = 2√n·σ（工程测量规范 §3.2.11）")
+    parser.add_argument("--terrain", choices=("plain", "mountain"), default="plain",
+                        help="水准地形：mountain = 三 / 四等环线与附合路线用山区限差 ±15√L / ±25√L（GB/T 12898 表 9）；"
+                             "有 n_stations 时按测站数折算（每千米 --stations-per-km 站）")
+    parser.add_argument("--stations-per-km", type=float, default=16.0, help="山区按测站数折算时每千米测站数，默认 16（GB 50026 条文说明）")
     parser.add_argument("--format", choices=("json", "md"), default="md")
     parser.add_argument("--out", type=Path, help="写入文件（默认标准输出）")
     parser.add_argument("--strict", action="store_true", help="有超限项时退出码为 1")
@@ -294,15 +300,17 @@ def closures_main(argv=None):
         if args.project:
             from .store import snapshot
             result = closures_from_payload(snapshot(args.project, args.scenario)["payload"], grade=args.grade,
-                                           a_mm=args.gnss_a, b_ppm=args.gnss_b)
+                                           a_mm=args.gnss_a, b_ppm=args.gnss_b, gnss_rule=args.gnss_rule,
+                                           terrain=args.terrain, stations_per_km=args.stations_per_km)
         elif args.file:
             data = load_network_input(args.file, args.observations, args.type)
             kind = str(data.get("type") or data.get("network_type") or "").lower()
             if kind in ("leveling", "levelling", "level"):
-                net = leveling_closures(data.get("points") or [], data.get("observations") or [], grade=args.grade)
+                net = leveling_closures(data.get("points") or [], data.get("observations") or [], grade=args.grade,
+                                        terrain=args.terrain, stations_per_km=args.stations_per_km)
             elif kind in ("gnss3d", "gnss", "gps"):
                 net = gnss_closures(data.get("points") or [], data.get("baselines") or data.get("observations") or [],
-                                    a_mm=args.gnss_a, b_ppm=args.gnss_b)
+                                    a_mm=args.gnss_a, b_ppm=args.gnss_b, rule=args.gnss_rule)
             else:
                 raise ClosureError(f"未知网类型 {kind!r}（leveling 或 gnss3d）")
             result = {"networks": [net], "n_failed": net["n_failed"]}

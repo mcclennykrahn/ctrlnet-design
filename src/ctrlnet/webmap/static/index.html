@@ -98,6 +98,8 @@
         <summary>闭合差检核（平差前：水准环 / 附合路线，GNSS 独立环 / 重复基线）</summary>
         <div class="measured-controls">
           <label title="水准环线、附合路线、往返测段闭合差限差 ±k√L mm（L 为路线长 km，需要 length_km）">水准等级 <select id="closure-grade"><option value="2">二等 4√L</option><option value="3" selected>三等 12√L</option><option value="4">四等 20√L</option></select></label>
+          <label title="平原：三 / 四等 ±12√L / ±20√L；山区：环线与附合路线 ±15√L / ±25√L（GB/T 12898-2009 表 9，山区 = 高程超过 1000 m 或最大高差超过 400 m；二等无山区限差）">地形 <select id="closure-terrain"><option value="plain" selected>平原</option><option value="mountain">山区</option></select></label>
+          <label title="GB/T 18314 异步环 3√n·σ（默认）；工程测量规范 GB 50026-2007 §3.2.11 为 2√n·σ。同步环（基线有 session 列）按附录 F：√3/5·σ、3/5·σ">异步环限差 <select id="closure-gnss-rule"><option value="gb18314" selected>GB/T 18314 3√n</option><option value="gb50026">GB 50026 2√n</option></select></label>
           <label title="GB/T 18314：σ = √(a² + (b·d)²)，d 为实际平均边长；按外业接收机标称精度填写">GNSS a <input id="closure-gnss-a" type="number" min="0" step="0.5" value="10" style="width:4em"> mm</label>
           <label>b <input id="closure-gnss-b" type="number" min="0" step="0.5" value="5" style="width:4em"> ppm</label>
           <button id="closure-run" class="btn" type="button">检核闭合差</button>

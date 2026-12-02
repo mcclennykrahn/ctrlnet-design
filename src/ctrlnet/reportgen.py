@@ -836,7 +836,8 @@ def _collect(
     copts = normalize_closure_options(closure_options)
     closures, closure_note = None, None
     try:
-        closures = closures_from_payload(snap["payload"], grade=copts["grade"], a_mm=copts["a_mm"], b_ppm=copts["b_ppm"])
+        closures = closures_from_payload(snap["payload"], grade=copts["grade"], a_mm=copts["a_mm"], b_ppm=copts["b_ppm"],
+                                        gnss_rule=copts["gnss_rule"], terrain=copts["terrain"])
     except (ClosureError, KeyError, TypeError, ValueError) as exc:  # never sink the whole report
         closure_note = f"闭合差无法检核：{exc}"
     design_figure, design_scale = None, 1.0
@@ -1317,6 +1318,10 @@ def _closure_args(data: Mapping[str, Any]) -> str:
             out += f" --closure-grade {o['grade']}"
         if "gnss3d" in nets and (o.get("a_mm", 10.0) != 10.0 or o.get("b_ppm", 5.0) != 5.0):
             out += f" --gnss-a {o['a_mm']:g} --gnss-b {o['b_ppm']:g}"
+        if "gnss3d" in nets and o.get("gnss_rule", "gb18314") != "gb18314":
+            out += f" --gnss-rule {o['gnss_rule']}"
+        if "leveling" in nets and o.get("terrain", "plain") != "plain":
+            out += f" --terrain {o['terrain']}"
     return out
 
 
@@ -1887,10 +1892,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--closure-grade", default="3", help="闭合差检核节的水准等级 2 / 3 / 4 或系数 k（mm/√km），默认 3")
     parser.add_argument("--gnss-a", type=float, default=10.0, help="闭合差检核节的 GNSS 接收机标称固定误差 a（mm），默认 10")
     parser.add_argument("--gnss-b", type=float, default=5.0, help="闭合差检核节的 GNSS 接收机标称比例误差 b（ppm），默认 5")
+    parser.add_argument("--gnss-rule", choices=("gb18314", "gb50026"), default="gb18314",
+                        help="异步环限差：gb18314 = 3√n·σ（默认），gb50026 = 2√n·σ（工程测量规范）")
+    parser.add_argument("--terrain", choices=("plain", "mountain"), default="plain",
+                        help="水准地形：mountain 时三 / 四等环线与附合路线用山区限差 ±15√L / ±25√L（GB/T 12898 表 9）")
     args = parser.parse_args(argv)
     from .closures import ClosureError, normalize_closure_options
     try:
-        closure_options = normalize_closure_options({"grade": args.closure_grade, "a_mm": args.gnss_a, "b_ppm": args.gnss_b})
+        closure_options = normalize_closure_options({"grade": args.closure_grade, "a_mm": args.gnss_a, "b_ppm": args.gnss_b,
+                                                     "gnss_rule": args.gnss_rule, "terrain": args.terrain})
     except ClosureError as exc:
         parser.error(str(exc))
     if args.measured_tolerance:

@@ -128,7 +128,7 @@ _ALIASES = {
     "backsight": "backsight", "rear": "backsight", "bs": "backsight",
     "value": "value", "obs": "value", "observation": "value", "unit": "unit", "units": "unit",
     "sigma": "sigma", "sigma_arcsec": "sigma", "a_mm": "a_mm", "sigma_mm": "a_mm", "b_ppm": "b_ppm",
-    "id": "id", "name": "id", "type": "type",
+    "id": "id", "name": "id", "type": "type", "session": "session", "sess": "session",
     "dx": "dX", "dy": "dY", "dz": "dZ", "length_km": "length_km", "sigma_per_km_mm": "sigma_per_km_mm",
     "n_stations": "n_stations", "sigma_per_station_mm": "sigma_per_station_mm",
     "sxx": "sxx", "sxy": "sxy", "sxz": "sxz", "syy": "syy", "syz": "syz", "szz": "szz",
@@ -227,6 +227,8 @@ def _vertical_or_3d(kind: str, row: Mapping[str, Any], require_value: bool) -> D
         obs.update({k: float(v) for k, v in zip(("dX", "dY", "dZ"), values)})
     elif require_value:
         raise ValueError("缺少基线分量 dx/dy/dz")
+    if str(row.get("session") or "").strip():
+        obs["session"] = str(row["session"]).strip()
     if all(row.get(k) not in (None, "") for k in _COV_KEYS):
         obs["cov"] = [float(row[k]) for k in _COV_KEYS]
     elif all(row.get(k) not in (None, "") for k in ("sigma_x_mm", "sigma_y_mm", "sigma_z_mm")):

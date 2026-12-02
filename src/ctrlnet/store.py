@@ -322,6 +322,8 @@ def _observation_model_data(row: Mapping[str, Any]) -> Dict[str, Any]:
         if len(flat) != 6:
             raise ValueError(f"GNSS 三维基线 {data.get('id', '?')} 的协方差须为 6 个上三角元素或 3x3")
         data["cov"] = flat
+        if str(pick("session", "sess", default="")).strip():  # observation session label (同步/异步环判定)
+            data["session"] = str(pick("session", "sess")).strip()
         values = [pick(k, k.lower()) for k in ("dX", "dY", "dZ")]
         if all(v is not None for v in values):
             data.update({"dX": float(values[0]), "dY": float(values[1]), "dZ": float(values[2])})

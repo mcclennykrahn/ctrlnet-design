@@ -912,6 +912,9 @@
     if (conf && conf.value !== "95") query += "&confidence=" + encodeURIComponent(conf.value);
     const grade = document.getElementById("closure-grade");  // the report's closure section uses the closure panel's grade / a / b
     if (grade && grade.value !== "3") query += "&closure_grade=" + encodeURIComponent(grade.value);
+    const terrain = document.getElementById("closure-terrain"), rule = document.getElementById("closure-gnss-rule");
+    if (terrain && terrain.value !== "plain") query += "&terrain=" + encodeURIComponent(terrain.value);
+    if (rule && rule.value !== "gb18314") query += "&gnss_rule=" + encodeURIComponent(rule.value);
     const ga = document.getElementById("closure-gnss-a"), gb = document.getElementById("closure-gnss-b");
     if (ga && gb && (Number(ga.value) !== 10 || Number(gb.value) !== 5) && ga.value !== "" && gb.value !== "")
       query += "&gnss_a=" + encodeURIComponent(ga.value) + "&gnss_b=" + encodeURIComponent(gb.value);
@@ -1901,12 +1904,14 @@
     const out = document.getElementById("closure-result"), md = document.getElementById("closure-md");
     const query = (fmt) => "/api/closures?scenario=" + encodeURIComponent(state.selectedScenario) +
       "&grade=" + encodeURIComponent(document.getElementById("closure-grade").value) +
+      "&terrain=" + encodeURIComponent(document.getElementById("closure-terrain").value) +
+      "&gnss_rule=" + encodeURIComponent(document.getElementById("closure-gnss-rule").value) +
       "&gnss_a=" + encodeURIComponent(document.getElementById("closure-gnss-a").value || "10") +
       "&gnss_b=" + encodeURIComponent(document.getElementById("closure-gnss-b").value || "5") + (fmt ? "&format=" + fmt : "");
     const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
     const num = (v, d) => (v === null || v === undefined) ? "—" : fmt(v, d);
     const verdict = ok => ok === null || ok === undefined ? ["—", ""] : ok ? ["合格", ""] : ["超限", "fail"];
-    ["closure-grade", "closure-gnss-a", "closure-gnss-b"].forEach(id => {
+    ["closure-grade", "closure-gnss-a", "closure-gnss-b", "closure-terrain", "closure-gnss-rule"].forEach(id => {
       const el = document.getElementById(id);
       el.addEventListener("change", updateReportLinks); el.addEventListener("input", updateReportLinks);
     });
@@ -1922,8 +1927,10 @@
         data.networks.forEach(net => {
           const lev = net.network === "leveling";
           lines.push((lev ? "水准网 " + net.rule : "GNSS 三维网 σ = " + fmt(net.sigma_mm, 2) + " mm（a " + net.a_mm + " mm + b " + net.b_ppm + " ppm × 平均边长 " + fmt(net.mean_baseline_km, 3) + " km）") +
-            "：独立环 " + net.n_loops + "、附合路线 " + net.n_routes + "、" + (lev ? "往返/重复测段 " : "重复基线 ") + net.n_repeats +
+            "：" + (net.n_sync_loops ? "同步环 " + net.n_sync_loops + "、" : "") + "独立环 " + net.n_loops + "、附合路线 " + net.n_routes + "、" + (lev ? "往返/重复测段 " : "重复基线 ") + net.n_repeats +
             "；" + (net.n_failed ? net.n_failed + " 项超限" : "已检核项全部合格") + (net.n_unchecked ? "；" + net.n_unchecked + " 项缺 length_km 未判定" : ""));
+          if (!lev && net.sessions && net.sessions.note) lines.push(net.sessions.note);
+          if (lev && net.terrain_note) lines.push(net.terrain_note);
           if (lev && net.mw_mm !== null) lines.push("每千米全中误差 M_W = " + fmt(net.mw_mm, 2) + " mm（" + net.mw_loops + " 个环" + (net.mw_applicable ? "" : "，环数 ≤ 20 仅供参考") + "）");
           const wrap = document.createElement("div"); wrap.className = "measured-table-wrap";
           const table = document.createElement("table"); table.className = "measured-table"; table.dataset.network = net.network;
@@ -1934,7 +1941,8 @@
           const body = document.createElement("tbody");
           net.loops.forEach(lp => {
             const tr = document.createElement("tr"); const [v, cls] = verdict(lp.ok);
-            cell(tr, lp.kind === "loop" ? "环" : "附合"); cell(tr, lp.route); cell(tr, String(lp.n));
+            cell(tr, lp.kind === "sync_loop" ? "同步环" + (lp.session ? "（" + lp.session + "）" : "")
+              : lp.kind === "loop" ? (!lev && net.sessions && net.sessions.n_sessions ? "异步环" : "环") : "附合"); cell(tr, lp.route); cell(tr, String(lp.n));
             if (lev) { cell(tr, num(lp.length_km, 3)); cell(tr, num(lp.w_mm, 1)); cell(tr, num(lp.limit_mm, 1)); }
             else { cell(tr, num(lp.wx_mm, 1)); cell(tr, num(lp.wy_mm, 1)); cell(tr, num(lp.wz_mm, 1)); cell(tr, num(lp.ws_mm, 1));
                    cell(tr, num(lp.limit_component_mm, 1) + " / " + num(lp.limit_mm, 1)); }

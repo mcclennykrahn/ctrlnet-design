@@ -157,6 +157,19 @@ def check_closures(page, base, kind):
     if kind == 'gnss':
         g = nets['gnss3d']
         assert (g['n_loops'], g['n_routes'], g['n_repeats']) == (6, 1, 2), rec
+        # no session column in this project → the fallback is stated, no synchronous loop is invented
+        assert g['n_sync_loops'] == 0 and '没有 session' in g['sessions']['note'], g['sessions']
+        assert '没有 session' in page.inner_text('#closure-status')
+        page.select_option('#closure-gnss-rule', 'gb50026')  # asynchronous limit 2√n σ instead of 3√n σ
+        page.evaluate('window.ctrlnetClosures = null')
+        page.click('#closure-run')
+        page.wait_for_function('window.ctrlnetClosures !== null', timeout=60000)
+        g50 = page.evaluate('window.ctrlnetClosures')['networks'][0]
+        assert g50['async_rule'] == 'gb50026' and all(
+            abs(a['limit_component_mm'] * 2 - b['limit_component_mm'] * 3) < 1e-9
+            for a, b in zip(g['loops'], g50['loops'])), g50['rule']
+        rec['gnss3d']['gb50026_first_loop_limit_mm'] = round(g50['loops'][0]['limit_component_mm'], 3)
+        page.select_option('#closure-gnss-rule', 'gb18314')
         route = next(lp for lp in g['loops'] if lp['kind'] == 'route')
         assert route['known'] == ['A', 'B'], route
         rec['gnss3d'].update(sigma_mm=g['sigma_mm'], max_ws_mm=max(lp['ws_mm'] for lp in g['loops']),
@@ -180,6 +193,21 @@ def check_closures(page, base, kind):
         assert all(lp['ok'] for lp in lev2['loops'] if 'L34' not in [i.lstrip('−') for i in lp['observations']])
         assert page.locator('#closure-result td.fail').count() == lev2['n_failed'] + page.evaluate(
             'window.ctrlnetClosures.networks[1].n_failed')
+        page.select_option('#closure-grade', '3')
+        page.select_option('#closure-terrain', 'mountain')  # 山区 ±15√L on loops: the 12√L limits grow by 15/12
+        page.evaluate('window.ctrlnetClosures = null')
+        page.click('#closure-run')
+        page.wait_for_function('window.ctrlnetClosures !== null', timeout=60000)
+        lev_m = page.evaluate('window.ctrlnetClosures')['networks'][0]
+        for a, b in zip(lev['loops'], lev_m['loops']):
+            if a['kind'] == 'loop':
+                assert abs(b['limit_mm'] - a['limit_mm'] * 15 / 12) < 1e-9 and a['w_mm'] == b['w_mm'], (a, b)
+        assert page.get_attribute('#report-pdf', 'href').count('terrain=mountain') == 1
+        api_m = page.request.get(base + '/api/closures?scenario=base&grade=3&terrain=mountain&gnss_a=5&gnss_b=1')
+        assert api_m.ok and api_m.json() == page.evaluate('window.ctrlnetClosures')
+        rec['leveling']['mountain'] = [{'route': lp['route'], 'limit_mm': round(lp['limit_mm'], 2)} for lp in lev_m['loops']]
+        page.select_option('#closure-terrain', 'plain')
+        page.select_option('#closure-grade', '2')
         rec['leveling']['grade2'] = [{'route': lp['route'], 'w_mm': round(lp['w_mm'], 2), 'limit_mm': round(lp['limit_mm'], 2),
                                       'ok': lp['ok']} for lp in lev2['loops']]
     status = page.inner_text('#closure-status')
