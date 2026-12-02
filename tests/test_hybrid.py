@@ -168,3 +168,27 @@ def test_store_web_and_cli(tmp_path, capsys):
                         "--out", str(out)]) in (0, None)
     text = out.read_text(encoding="utf-8")
     assert "联合平差报告" in text and "zeta0_m" in text
+
+
+@pytest.mark.parametrize('model', ['separate', 'hybrid'])
+def test_project_removal_limit_reaches_mixed_engines(tmp_path, model):
+    db = tmp_path / 'mixed.sqlite'
+    build('mixed', db)
+    normal = run_measured_adjustment(db, 'base', model=model)
+    limited = run_measured_adjustment(db, 'base', model=model, max_remove=0)
+    assert normal['snooping']['removed'] == ['QTR']
+    assert limited['snooping']['removed'] == []
+    assert limited['snooping']['stopped_by_limit']
+    assert limited['n_active'] == limited['n_observations']
+    assert run_measured_adjustment(db, 'base', model=model) == normal
+    if model == 'separate':
+        assert all(not c['snooping']['removed'] for c in limited['components'])
+
+
+def test_cli_hybrid_removal_limit_markdown(tmp_path, capsys):
+    from ctrlnet.cli import main
+    db = tmp_path / 'mixed.sqlite'
+    build('mixed', db)
+    assert main(['adjust', '--project', str(db), '--scenario', 'base', '--measured',
+                 '--model', 'hybrid', '--max-remove', '0', '--format', 'md']) == 0
+    assert '达到剔除上限' in capsys.readouterr().out

@@ -711,7 +711,7 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
         "snooping": {"test": "w", "alpha": alpha, "critical_value": crit,
                      "removed": [str(rows[k].get("id")) for k in removed], "removed_index": list(removed),
                      "history": history,
-                     "stopped_by_limit": len(removed) >= limit and worst[0] > crit},
+                     "stopped_by_limit": bool(len(removed) >= limit and worst[0] > crit)},
         "datum": datum_label, "leveling_datum": datum_label,
         "reliability": rel,
     })
@@ -1018,6 +1018,8 @@ def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差
              f"- χ² 剔除前 {f(g0['statistic'])} / 临界 {f(g0['critical_value'])}（{'通过' if g0['passed'] else '拒绝'}）；"
              f"最终 {f(g['statistic'])} / 临界 {f(g['critical_value'])}（{'通过' if g['passed'] else '拒绝'}）",
              f"- Baarda w 数据探测（临界 {f(sn['critical_value'])}）剔除：{', '.join(sn['removed']) or '无'}"]
+    if sn.get("stopped_by_limit"):
+        lines.append("- 达到剔除上限；仍有超限观测，请检查残差与检验结果")
     for h in sn.get("history") or []:
         if h.get("tied_with"):
             lines.append(f"- 第 {h['round']} 轮：{h['removed']} 与 {', '.join(h['tied_with'])} 的 |w| 相同（{f(h['statistic'])}），"

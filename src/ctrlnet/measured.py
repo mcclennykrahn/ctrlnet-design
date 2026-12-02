@@ -462,6 +462,7 @@ def run_measured_adjustment(
     alpha: float = DEFAULT_ALPHA,
     robust: Optional[str] = None,
     force: bool = False,
+    max_remove: Optional[int] = None,
     model: str = "separate",
     zeta: str = "none",
     robust_params: Optional[Mapping[str, Any]] = None,
@@ -474,6 +475,9 @@ def run_measured_adjustment(
 ) -> Dict[str, Any]:
     """Adjust a project scenario's measured values; cached by input hash like design results.
 
+    ``max_remove`` caps automatic snooping removals per network; 0 retains all observations.
+    Optional robust reweighting is independent of this cap.
+
     ``vce`` = ``helmert`` | ``forstner`` (hybrid model only) adds variance component estimation per observation
     group (:mod:`ctrlnet.varcomp`); ``vce_params``: ``reference`` group, ``min_redundancy``, ``tol``, ``max_iter``.
 
@@ -484,6 +488,8 @@ def run_measured_adjustment(
     """
     from .store import get_or_compute_result
 
+    if max_remove is not None and (isinstance(max_remove, bool) or not isinstance(max_remove, int) or max_remove < 0):
+        raise MeasuredDataError("max_remove 必须是非负整数或 None")
     if model not in ("separate", "hybrid"):
         raise MeasuredDataError("model 只能是 separate 或 hybrid")
     if robust not in (None, "none", "huber", "igg3"):
@@ -495,6 +501,9 @@ def run_measured_adjustment(
         raise MeasuredDataError(str(exc)) from exc
     options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none", "reliability_v": 1}
     options.update(rel_opts)
+    if max_remove is not None:
+        options["max_remove"] = max_remove
+
     rp: Dict[str, Any] = {}
     if robust not in (None, "none"):  # keys of runs without robust estimation do not move
         rp = robust_kwargs(robust_params)
@@ -522,7 +531,7 @@ def run_measured_adjustment(
             options.update(vce={k: v for k, v in vk.items()}, vce_v=1)
         return get_or_compute_result(path, scenario_id, options=options, force=force,
                                      compute=lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
-                                                                                   alpha=alpha, robust=robust,
+                                                                                   alpha=alpha, robust=robust, max_remove=max_remove,
                                                                                    robust_params=rp or None,
                                                                                    vce=vce, vce_params=vce_params,
                                                                                    leveling_datum=leveling_datum,
@@ -537,7 +546,7 @@ def run_measured_adjustment(
         options["quasi_stable"] = [str(n) for n in quasi_stable]
     return get_or_compute_result(
         path, scenario_id, options=options, force=force,
-        compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust,
+        compute=lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust, max_remove=max_remove,
                                                         robust_params=rp or None,
                                                         leveling_datum=leveling_datum, quasi_stable=quasi_stable,
                                                         reliability_alpha=reliability_alpha,
@@ -576,7 +585,7 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
 def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", test: str = "w",
                           alpha: float = DEFAULT_ALPHA, robust: Optional[str] = None,
                           robust_params: Optional[Mapping[str, Any]] = None, vce: Optional[str] = None,
-                          vce_params: Optional[Mapping[str, Any]] = None,
+                          vce_params: Optional[Mapping[str, Any]] = None, max_remove: Optional[int] = None,
                           leveling_datum: Any = None,
                           quasi_stable: Optional[Sequence[str]] = None,
                           reliability_alpha: Optional[float] = None,
@@ -591,7 +600,7 @@ def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", tes
         rk = {"robust": robust, "robust_k0": rp["k0"], "robust_k1": rp["k1"], "robust_c": rp["c"],
               "robust_scale": rp["scale"]}
     try:
-        result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha,
+        result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha, max_remove=max_remove,
                                geoid=_payload_geoid(payload, zeta), vce=vce, vce_params=vce_params,
                                leveling_datum=leveling_datum, quasi_stable=quasi_stable,
                                reliability_alpha=reliability_alpha, reliability_power=reliability_power, **rk)

@@ -206,3 +206,85 @@ def test_azimuth_across_north_wraps():
     b = {p["name"]: p for p in result["points"]}["B"]
     assert result["converged"] and b["E"] == pytest.approx(-1000.0005 * 0.0005 * 3.141592653589793 / 180, abs=1e-6)
     assert b["N"] == pytest.approx(1000.0005, abs=1e-6)
+
+
+def test_project_removal_limit_and_cache_isolation(tmp_path):
+    path = _simulated_project(tmp_path / 'limit.sqlite')
+    automatic = run_measured_adjustment(path)
+    inspect_only = run_measured_adjustment(path, max_remove=0)
+    assert inspect_only['snooping']['removed'] == []
+    assert inspect_only['snooping']['stopped_by_limit']
+    assert inspect_only['n_active'] == inspect_only['n_observations']
+    assert not inspect_only['global_test']['passed']
+    assert any(o['status'] == 'flagged' for o in inspect_only['observations'])
+    assert run_measured_adjustment(path, max_remove=1)['snooping']['removed'] == ['d3']
+    assert run_measured_adjustment(path) == automatic
+    assert run_measured_adjustment(path, max_remove=0) == inspect_only
+
+
+@pytest.mark.parametrize('limit', [-1, 1.5, True, '0'])
+def test_project_rejects_invalid_removal_limit(tmp_path, limit):
+    with pytest.raises(MeasuredDataError, match='max_remove'):
+        run_measured_adjustment(tmp_path / 'unused.sqlite', max_remove=limit)
+
+
+def test_cli_inspect_without_removal(tmp_path, capsys):
+    path = _simulated_project(tmp_path / 'limit.sqlite')
+    args = ['adjust', '--project', str(path), '--measured', '--max-remove', '0']
+    assert cli_main(args) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data['snooping']['removed'] == [] and data['snooping']['stopped_by_limit']
+    assert cli_main(args + ['--format', 'md']) == 0
+    assert '达到剔除上限' in capsys.readouterr().out
+    for flags in (['--max-remove', '0'], ['--measured', '--max-remove', '-1'],
+                  ['--measured', '--max-remove', '1.5']):
+        with pytest.raises(SystemExit) as exc:
+            cli_main(['adjust', '--project', str(path)] + flags)
+        assert exc.value.code == 2
+
+
+@pytest.mark.parametrize('kind', ['leveling', 'gnss'])
+def test_project_component_removal_limit(tmp_path, kind):
+    from mixed_fixtures import gnss_files, leveling_files
+    from ctrlnet.fieldio import create_project
+    import csv
+    import io
+    points_text, obs_text = (leveling_files if kind == 'leveling' else gnss_files)()
+    rows = list(csv.DictReader(io.StringIO(obs_text)))
+    # Deliberate synthetic corruption, not a reference accuracy claim.
+    key = 'value' if kind == 'leveling' else 'dx'
+    rows[0][key] = str(float(rows[0][key]) + 1.0)
+    text = io.StringIO()
+    writer = csv.DictWriter(text, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+    modified = tmp_path / 'corrupted.sqlite'
+    create_project(modified, points_text, observations_text=text.getvalue(), crs='LOCAL')
+    inspect_only = run_measured_adjustment(modified, max_remove=0)
+    comp = inspect_only['components'][0]
+    assert comp['snooping']['removed'] == []
+    assert comp['snooping']['stopped_by_limit']
+    assert comp['n_active'] == comp['n_observations']
+    assert not comp['global_test']['passed']
+    automatic = run_measured_adjustment(modified)
+    assert automatic['components'][0]['snooping']['removed']
+    assert run_measured_adjustment(modified, max_remove=0) == inspect_only
+
+
+def test_cli_removal_limit_with_custom_reliability_cache(tmp_path, capsys):
+    """Concurrent product options retain both policies and distinct cache entries."""
+    path = _simulated_project(tmp_path / 'combined-options.sqlite')
+    args = ['adjust', '--project', str(path), '--measured', '--max-remove', '0',
+            '--reliability-alpha', '0.01', '--reliability-power', '0.90']
+    assert cli_main(args) == 0
+    combined = json.loads(capsys.readouterr().out)
+    assert combined['snooping']['removed'] == []
+    assert combined['snooping']['stopped_by_limit']
+    assert combined['reliability']['alpha'] == 0.01
+    assert combined['reliability']['power'] == 0.90
+    default = run_measured_adjustment(path)
+    assert default['snooping']['removed'] == ['d3']
+    assert default['reliability']['alpha'] == 0.001
+    assert run_measured_adjustment(path, max_remove=0, reliability_alpha=0.01,
+                                   reliability_power=0.90) == combined
+    assert run_measured_adjustment(path) == default

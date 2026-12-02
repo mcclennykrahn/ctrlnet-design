@@ -39,6 +39,21 @@ ctrlnet adjust --project proj.sqlite --measured --leveling-datum quasi --quasi-s
 Web: dashboard panel **实测平差 · 粗差探测**, API `GET /api/adjust/measured?scenario=&test=w|tau&robust=none|huber|igg3&robust_engine=irls|legacy&robust_k0=&robust_k1=&robust_c=&robust_scale=prior|mad&alpha=&leveling_datum=&quasi_stable=&format=json|md`.
 The product path (CLI / API / panel) uses the shared IRLS engine for planar robust estimation (`engine=irls`, exact residual covariance, scale `prior` or `mad`). `robust_engine=legacy` keeps the older planar implementation (z from the a priori Qv, scale always MAD) so existing projects can be reproduced. The library function `robust_estimate` still defaults to `engine=legacy`. Cache keys of legacy runs are unchanged (`robust_v=2`); IRLS runs use `robust_v=3`.
 
+### Inspect observations before automatic removal
+
+`ctrlnet adjust --project proj.sqlite --measured --max-remove 0` keeps every observation
+in the least-squares solution while still calculating residuals, global tests and flagged
+observations. JSON `snooping.stopped_by_limit` and the Markdown removal-limit notice
+identify a run that still has an above-threshold observation. This is not a passed quality check.
+Use `--max-remove N` to cap automatic removals at a nonnegative integer. In separate mode
+the cap applies independently to each network; in hybrid mode it applies to the combined
+network (and each snooping pass when VCE is enabled). Omit the option for the existing
+engine default. Robust IRLS, if explicitly requested, can still downweight/reject observations
+independently of this snooping cap. The option requires `--measured`; project API
+`run_measured_adjustment(..., max_remove=0)` provides the same behavior and caches each
+explicit limit separately. The web panel retains its existing automatic behavior.
+
+
 
 ## Levelling datums (fixed, weighted, free, quasi-stable)
 
