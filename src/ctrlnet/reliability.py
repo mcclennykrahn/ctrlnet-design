@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from math import isfinite, sqrt
 from statistics import NormalDist
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -34,6 +34,44 @@ def noncentrality(alpha: float = 0.05, power: float = 0.80) -> float:
 # 设计回归采用惯用的三位小数 λ0=7.849（α=0.05，power=0.80）；
 # noncentrality() 仍按 NormalDist 精确计算，供自定义显著性/功效使用。
 LAMBDA0_DEFAULT = round(noncentrality(0.05, 0.80), 3)
+
+# Baarda (1968) data-snooping convention used for measured-adjustment MDB:
+# two-sided α0 = 0.001, power β0 complementary = 0.80 (type-II error 0.20).
+# The conventional rounded figures are δ0 = 4.13 and λ0 = δ0² = 17.075.
+# delta0() / noncentrality() return the exact NormalDist values (~4.13215 / 17.0747).
+BAARDA_ALPHA0 = 0.001
+BAARDA_POWER = 0.80
+BAARDA_DELTA0_PUBLISHED = 4.13
+BAARDA_LAMBDA0_PUBLISHED = 17.075
+
+
+def delta0(alpha: float = BAARDA_ALPHA0, power: float = BAARDA_POWER) -> float:
+    """Baarda's non-centrality shift δ0 = z_{1-α/2} + z_{power}; λ0 = δ0².
+
+    Default arguments are the Baarda 1968 pair (α0=0.001, power=0.80), for which
+    the usual rounded table values are δ0 = 4.13 and λ0 = 17.075.
+    """
+    return float(sqrt(noncentrality(alpha, power)))
+
+
+def resolve_noncentrality(alpha: float, power: float, lambda0_value: Optional[float] = None
+                          ) -> Tuple[float, float, float, float]:
+    """Return ``(alpha, power, delta0, lambda0)``.
+
+    The design default (α=0.05, power=0.80) keeps ``LAMBDA0_DEFAULT`` = 7.849 so existing
+    design numbers do not move. Any other pair, or an explicit ``lambda0_value``, uses the
+    exact formula (or ``sqrt(lambda0_value)`` for δ0).
+    """
+    a, p = float(alpha), float(power)
+    if lambda0_value is not None:
+        lam = float(lambda0_value)
+        if not isfinite(lam) or lam <= 0.0:
+            raise ValueError("lambda0 必须为正的有限值")
+        return a, p, float(sqrt(lam)), lam
+    if abs(a - 0.05) < 1e-15 and abs(p - 0.80) < 1e-15:
+        return a, p, float(sqrt(LAMBDA0_DEFAULT)), float(LAMBDA0_DEFAULT)
+    lam = noncentrality(a, p)
+    return a, p, float(sqrt(lam)), float(lam)
 
 
 @dataclass
@@ -140,7 +178,7 @@ class ReliabilityResult:
 
 
 def _display_unit(kind: str) -> str:
-    if kind in ("distance", "gnss", "constraint", "leveling", "height", "trig_height"):
+    if kind in ("distance", "gnss", "gnss3d", "constraint", "leveling", "height", "trig_height"):
         return "mm"
     if kind in ("angle", "direction", "azimuth"):
         return "arcsec"
@@ -200,14 +238,7 @@ def analyze_reliability(
     ):
         raise TypeError("需要 AdjustmentResult、Scenario、Network 或兼容的平差结果")
 
-    if lambda0_value is not None:
-        lam = float(lambda0_value)
-    elif abs(float(alpha) - 0.05) < 1e-15 and abs(float(power) - 0.80) < 1e-15:
-        lam = LAMBDA0_DEFAULT
-    else:
-        lam = noncentrality(alpha, power)
-    if not isfinite(lam) or lam <= 0.0:
-        raise ValueError("lambda0 必须为正的有限值")
+    alpha, power, d0, lam = resolve_noncentrality(alpha, power, lambda0_value)
 
     Ql = np.asarray(result.Ql, dtype=float)
     A = np.asarray(result.A, dtype=float)
@@ -347,16 +378,253 @@ def w_test_statistics(result: Any, residuals: Sequence[float]) -> np.ndarray:
 
 __all__ = [
     "LAMBDA0_DEFAULT",
+    "BAARDA_ALPHA0",
+    "BAARDA_POWER",
+    "BAARDA_DELTA0_PUBLISHED",
+    "BAARDA_LAMBDA0_PUBLISHED",
     "noncentrality",
+    "delta0",
+    "resolve_noncentrality",
     "ReliabilityRecord",
     "ReliabilityResult",
     "analyze_reliability",
+    "reliability_of_system",
+    "reliability_markdown",
     "redundancy_numbers",
     "mdb_values",
     "w_test",
     "w_test_statistics",
 ]
 
+
+
+def _mdb_unit(kind: str) -> str:
+    return _display_unit(kind or "")
+
+
+def _mdb_scale(kind: str) -> float:
+    unit = _mdb_unit(kind)
+    if unit == "mm":
+        return 1000.0
+    if unit == "arcsec":
+        return 180.0 * 3600.0 / np.pi
+    return 1.0
+
+
+def _group_params(param_names: Sequence[Any]) -> Dict[str, List[int]]:
+    """Map a point name to the parameter columns that belong to it (E/N/h/X/Y/Z)."""
+    by: Dict[str, List[int]] = {}
+    for i, raw in enumerate(param_names):
+        if isinstance(raw, tuple) and len(raw) >= 2:
+            key, name = str(raw[0]), str(raw[1])
+            if key in ("z", "w"):  # zeta / orientation unknowns are not a station
+                continue
+            by.setdefault(name, []).append(i)
+            continue
+        text = str(raw)
+        for prefix in ("E_", "N_", "h_", "H_", "X_", "Y_", "Z_"):
+            if text.startswith(prefix):
+                by.setdefault(text[len(prefix):], []).append(i)
+                break
+        else:
+            by.setdefault(text, []).append(i)
+    return by
+
+
+def reliability_of_system(
+    A: np.ndarray,
+    Q: np.ndarray,
+    Qx: np.ndarray,
+    *,
+    labels: Sequence[str],
+    kinds: Optional[Sequence[str]] = None,
+    owner: Optional[np.ndarray] = None,
+    param_names: Optional[Sequence[Any]] = None,
+    alpha: float = BAARDA_ALPHA0,
+    power: float = BAARDA_POWER,
+    lambda0_value: Optional[float] = None,
+) -> Dict[str, Any]:
+    """r_i, internal reliability (MDB) and external reliability from A, Q, Qx (σ0 = 1).
+
+    ``labels[i]`` names the observation that row i belongs to. Rows with ``owner[i] < 0``
+    (datum pseudo-observations) are skipped. A multi-row observation (a 3-D GNSS baseline)
+    is reported once: ``r_i`` is the weakest component, ``mdb`` the largest MDB, with the
+    per-component arrays alongside — the same convention as the hybrid / GNSS design output.
+
+    External reliability is the effect of an undetected blunder of size MDB on the
+    parameters, ``dx = Qx Aᵀ P e_i · MDB``; the largest point displacement (Euclidean
+    norm of that point's coordinates) and the point name are stored.
+
+    Default α/β are the Baarda 1968 pair (0.001 / 0.80). Pass α=0.05, power=0.80 to
+    reproduce the design-stage λ0 = 7.849.
+    """
+    A = np.asarray(A, dtype=float)
+    Q = np.asarray(Q, dtype=float)
+    Qx = np.asarray(Qx, dtype=float)
+    n = A.shape[0]
+    alpha, power, d0, lam = resolve_noncentrality(alpha, power, lambda0_value)
+    if n == 0:
+        return {"alpha": alpha, "power": power, "delta0": d0, "lambda0": lam,
+                "trace_r": 0.0, "min_r_i": None, "max_mdb": None, "max_mdb_unit": None,
+                "max_external_mm": None, "observations": []}
+    if owner is None:
+        owner = np.arange(n)
+    else:
+        owner = np.asarray(owner, dtype=int)
+    kind_row = list(kinds) if kinds is not None else ["unknown"] * n
+    if len(kind_row) != n or len(labels) != n:
+        raise ValueError("labels / kinds 必须与 A 的行数一致")
+    try:
+        P = np.linalg.inv(Q)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("观测协方差不可逆，无法计算可靠性") from exc
+    Qv = Q - A @ Qx @ A.T
+    Qv = 0.5 * (Qv + Qv.T)
+    red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
+    pqp = np.clip(np.diag(P @ Qv @ P), 0.0, None)
+    influence = Qx @ A.T @ P
+    groups: Dict[str, List[int]] = {}
+    order: List[str] = []
+    for i in range(n):
+        if owner[i] < 0:
+            continue
+        lab = str(labels[i])
+        if lab not in groups:
+            groups[lab] = []
+            order.append(lab)
+        groups[lab].append(i)
+    points = _group_params(param_names or [])
+    rows_out: List[Dict[str, Any]] = []
+    for lab in order:
+        idx = groups[lab]
+        kind = kind_row[idx[0]]
+        scale = _mdb_scale(kind)
+        unit = _mdb_unit(kind)
+        r_comp = [float(red[i]) for i in idx]
+        mdb_nat = []
+        detectable = []
+        for i in idx:
+            if red[i] <= 1e-12 or pqp[i] <= 0.0 or not isfinite(pqp[i]):
+                mdb_nat.append(float("inf"))
+                detectable.append(False)
+            else:
+                mdb_nat.append(float(d0 / sqrt(pqp[i])))
+                detectable.append(True)
+        mdb_disp = [float(v * scale) if isfinite(v) else None for v in mdb_nat]
+        finite = [v for v in mdb_disp if v is not None]
+        best_norm = 0.0
+        best_comp = 0.0
+        best_name: Optional[str] = None
+        best_dx = None
+        for i, mdb, ok in zip(idx, mdb_nat, detectable):
+            if not ok:
+                continue
+            dx = influence[:, i] * mdb
+            if not points:
+                norm = float(np.linalg.norm(dx))
+                comp = float(np.max(np.abs(dx))) if dx.size else 0.0
+                name = None
+            else:
+                norm = 0.0
+                comp = 0.0
+                name = None
+                for pname, cols in points.items():
+                    vec = np.asarray([dx[c] for c in cols], dtype=float)
+                    nrm = float(np.linalg.norm(vec))
+                    cmp = float(np.max(np.abs(vec))) if vec.size else 0.0
+                    if nrm > norm:
+                        norm, name = nrm, pname
+                    if cmp > comp:
+                        comp = cmp
+            if norm > best_norm or (norm == best_norm and comp > best_comp):
+                best_norm, best_comp, best_name, best_dx = norm, comp, name, dx
+        item: Dict[str, Any] = {
+            "id": lab, "kind": kind,
+            "r_i": float(min(r_comp)) if r_comp else None,
+            "r_components": r_comp,
+            "mdb": None if not finite else float(max(finite)),
+            "mdb_components": mdb_disp,
+            "mdb_unit": unit,
+            "undetectable": not all(detectable),
+            "external_max_mm": None if best_dx is None else float(best_comp * 1000.0),
+            "external_max_norm_mm": None if best_dx is None else float(best_norm * 1000.0),
+            "external_point": best_name,
+        }
+        rows_out.append(item)
+    mdb_vals = [r["mdb"] for r in rows_out if r["mdb"] is not None]
+    ext_vals = [r["external_max_norm_mm"] for r in rows_out if r["external_max_norm_mm"] is not None]
+    r_vals = [r["r_i"] for r in rows_out if r["r_i"] is not None]
+    real = [i for i in range(n) if owner[i] >= 0]
+    return {
+        "alpha": alpha, "power": power, "delta0": d0, "lambda0": lam,
+        "convention": ("baarda-1968" if abs(alpha - BAARDA_ALPHA0) < 1e-15 and abs(power - BAARDA_POWER) < 1e-15
+                       else "design-0.05" if abs(alpha - 0.05) < 1e-15 and abs(power - 0.80) < 1e-15
+                       else "custom"),
+        "trace_r": float(sum(red[i] for i in real)),
+        "min_r_i": (min(r_vals) if r_vals else None),
+        "max_mdb": (max(mdb_vals) if mdb_vals else None),
+        "max_mdb_unit": (rows_out[int(np.argmax([r["mdb"] if r["mdb"] is not None else -1 for r in rows_out]))]["mdb_unit"]
+                         if mdb_vals else None),
+        "max_external_mm": (max(ext_vals) if ext_vals else None),
+        "observations": rows_out,
+    }
+
+
+def merge_reliability(observations: Sequence[Mapping[str, Any]], block: Mapping[str, Any],
+                      id_key: str = "id") -> None:
+    """Copy r_i / MDB / external fields from ``block`` onto matching observation dicts (in place)."""
+    by = {str(r["id"]): r for r in block.get("observations") or []}
+    for o in observations:
+        rec = by.get(str(o.get(id_key)))
+        if not rec:
+            continue
+        o["r_i"] = rec["r_i"]
+        o["mdb"] = rec["mdb"]
+        o["mdb_unit"] = rec["mdb_unit"]
+        if len(rec.get("r_components") or []) > 1:
+            o["r_components"] = list(rec["r_components"])
+            o["mdb_components"] = list(rec["mdb_components"])
+        o["external_max_mm"] = rec["external_max_mm"]
+        o["external_max_norm_mm"] = rec["external_max_norm_mm"]
+        o["external_point"] = rec["external_point"]
+
+def reliability_markdown(block: Mapping[str, Any], heading: str = "##") -> List[str]:
+    """Markdown section for a :func:`reliability_of_system` (or compatible) block."""
+    def f(v: Any, d: int = 3) -> str:
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return "—"
+        return f"{x:.{d}f}" if isfinite(x) else "—"
+
+    alpha, power = block.get("alpha"), block.get("power")
+    d0, lam = block.get("delta0"), block.get("lambda0")
+    conv = block.get("convention")
+    note = ""
+    if conv == "baarda-1968":
+        note = f"（Baarda 1968 常用圆整值 δ0={BAARDA_DELTA0_PUBLISHED}、λ0={BAARDA_LAMBDA0_PUBLISHED}）"
+    elif conv == "design-0.05":
+        note = "（设计阶段默认：α=0.05、功效 0.80，λ0=7.849）"
+    lines = [f"{heading} 可靠性（r_i / MDB / 外部）", "",
+             f"- 双侧 α0={f(alpha, 4)}，检验功效 {f(power, 2)}；δ0={f(d0, 3)}，λ0={f(lam, 3)}{note}",
+             f"- min r_i={f(block.get('min_r_i'), 4)}；最大 MDB="
+             f"{f(block.get('max_mdb'), 2)}"
+             + (f" {block['max_mdb_unit']}" if block.get("max_mdb_unit") else "")
+             + f"；外部可靠性最大点位影响 {f(block.get('max_external_mm'), 2)} mm",
+             "",
+             "| 观测 | 类型 | r_i | MDB | 外部最大影响/mm | 影响点 |",
+             "|---|---|---:|---:|---:|---|"]
+    for o in block.get("observations") or []:
+        unit = o.get("mdb_unit") or ""
+        if o.get("mdb_components") and len(o["mdb_components"]) > 1:
+            rtxt = "/".join(f(v, 3) for v in o["r_components"])
+            mtxt = "/".join("—" if v is None else f(v, 1) for v in o["mdb_components"]) + (f" {unit}" if unit else "")
+        else:
+            rtxt = f(o.get("r_i"), 3)
+            mtxt = "—" if o.get("mdb") is None else f"{f(o.get('mdb'), 2)} {unit}".strip()
+        ext = f(o.get("external_max_norm_mm") if o.get("external_max_norm_mm") is not None else o.get("external_max_mm"), 2)
+        lines.append(f"| {o.get('id')} | {o.get('kind') or ''} | {rtxt} | {mtxt} | {ext} | {o.get('external_point') or '—'} |")
+    return lines
 
 # 常用别名
 analyze = analyze_reliability

@@ -73,8 +73,12 @@ and after snooping.
 (subsection 联合设计精度 when the report uses `--measured-model hybrid`) give the a-priori precision and
 reliability of the same joint system — observed values are not needed (they are synthesised from the
 approximate coordinates, so misclosures are zero). Output: σE/σN/mp and the 95 % error ellipse, σh/σH, σ of
-the ζ parameters; per observation σ, redundancy r_i and MDB = sqrt(λ0) / sqrt((P Qv P)_ii) with λ0 = 7.849
-(α 0.05, power 0.80; per X/Y/Z component for baselines); summary maxima, min r_i, trace(R) = dof.
+the ζ parameters; per observation σ, redundancy r_i, MDB = sqrt(λ0) / sqrt((P Qv P)_ii) with λ0 = 7.849
+(α 0.05, power 0.80, δ0 = √λ0 ≈ 2.8016; per X/Y/Z component for baselines), and the external reliability
+(largest point displacement caused by an undetected MDB, in mm, and the affected point); summary maxima,
+min r_i, max external, trace(R) = dof. This design-stage λ0 is unchanged and is not the measured-path
+Baarda pair (α0 = 0.001, power = 0.80, rounded δ0 = 4.13, λ0 = 17.075); see
+[Reliability](measured_adjustment.md#reliability-r_i-mdb-external).
 
 Verification (tests/test_hybrid_design.py):
 
@@ -85,6 +89,12 @@ Verification (tests/test_hybrid_design.py):
   planar σE/σN ≤ 1e-9 mm (an azimuth with r = 0 has no MDB in both).
 - Ghilani §17.8 on UTM 16N equals the ECEF baseline design: dof 27, r_xyz ≤ 1e-12, MDB rel. 1e-9, min r 0.446,
   σh vs σU ≤ 0.0002 mm.
+
+
+The measured combined adjustment (`--measured --model hybrid`) uses the same r_i / MDB / external
+formulae but with the Baarda (1968) pair α0 = 0.001, power = 0.80. The report section
+「可靠性（r_i / MDB / 外部）」 and the measured panel show δ0, λ0, min r_i, the largest MDB and
+the largest external displacement. Cache key: `reliability_v=1`.
 
 ## Geoid / height-anomaly grids (`zeta=grid`, `grid_offset`)
 

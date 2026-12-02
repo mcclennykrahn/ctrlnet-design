@@ -1249,6 +1249,8 @@
         row("最大 σE / σN / mp", f(s.max_sigma_E_mm, 2) + " / " + f(s.max_sigma_N_mm, 2) + " / " + f(s.max_mp_mm, 2) + " mm");
         row("最大 σH", f(s.max_sigma_H_mm, 2) + " mm");
         row("最小 r_i", f(s.min_r_i, 3));
+        if (s.delta0 !== undefined && s.delta0 !== null) row("δ0 / λ0", f(s.delta0, 3) + " / " + f(data.lambda0, 3) + "（α=" + f(s.alpha, 3) + "，功效 " + f(s.power, 2) + "）");
+        if (s.max_external_mm !== undefined && s.max_external_mm !== null) row("外部可靠性最大影响", f(s.max_external_mm, 1) + " mm");
         Object.keys(s.max_mdb_by_kind || {}).forEach(k => row("最大 MDB · " + (labels[k] || k), f(s.max_mdb_by_kind[k], 1) + (["angle", "azimuth", "direction"].includes(k) ? "″" : " mm")));
         (data.zeta || []).forEach(z => row("σ " + z.name, f(z.sigma, 4)));
         const pts = document.getElementById("hybrid-design-points"); pts.innerHTML = "";
@@ -1268,10 +1270,13 @@
             cell(tr, f(Math.max(...o.sigma_xyz), 1) + u, "num");
             cell(tr, f(o.r_i, 3), "num");
             cell(tr, o.mdb === null ? "—" : f(o.mdb, 1) + u, "num");
+            cell(tr, o.external_max_norm_mm == null && o.external_max_mm == null ? "—" : f(o.external_max_norm_mm != null ? o.external_max_norm_mm : o.external_max_mm, 1), "num");
             tr.title = "X/Y/Z  σ " + o.sigma_xyz.map(v => f(v, 1)).join("/") + " mm · r " + o.r_xyz.map(v => f(v, 3)).join("/") +
-              " · MDB " + o.mdb_xyz.map(v => f(v, 1)).join("/") + " mm";
+              " · MDB " + o.mdb_xyz.map(v => f(v, 1)).join("/") + " mm"
+              + (o.external_point ? " · 外部影响点 " + o.external_point : "");
           } else {
             cell(tr, f(o.sigma, 2) + u, "num"); cell(tr, f(o.r_i, 3), "num"); cell(tr, o.mdb === null ? "—" : f(o.mdb, 1) + u, "num");
+            cell(tr, o.external_max_norm_mm == null && o.external_max_mm == null ? "—" : f(o.external_max_norm_mm != null ? o.external_max_norm_mm : o.external_max_mm, 1), "num");
           }
           if (o.r_i < 0.1) tr.className = "weak";
           obs.appendChild(tr);
@@ -1774,13 +1779,18 @@
       if (free.length) row(dl, "最大 σH", fmt(Math.max(...free.map(p => p.sigma_H_mm)), 1) + " mm");
       const freeEN = (data.points || []).filter(p => p.sigma_E_mm !== undefined);
       if (freeEN.length) row(dl, "最大 σE/σN", fmt(Math.max(...freeEN.map(p => Math.max(p.sigma_E_mm, p.sigma_N_mm))), 1) + " mm");
+      if (data.reliability) {
+        const rb = data.reliability;
+        row(dl, "可靠性 δ0 / λ0", fmt(rb.delta0, 3) + " / " + fmt(rb.lambda0, 3) + "（α0=" + fmt(rb.alpha, 4) + "，功效 " + fmt(rb.power, 2) + (rb.convention === "baarda-1968" ? "，Baarda 1968" : "") + "）");
+        row(dl, "min r_i / 最大 MDB / 外部", fmt(rb.min_r_i, 3) + " / " + (rb.max_mdb == null ? "—" : fmt(rb.max_mdb, 1) + (rb.max_mdb_unit === "arcsec" ? "″" : " mm")) + " / " + (rb.max_external_mm == null ? "—" : fmt(rb.max_external_mm, 1) + " mm"));
+      }
       const kindLabels = {distance: "距离", angle: "角度", azimuth: "方位角", direction: "方向", leveling: "水准高差", gnss3d: "GNSS 三维基线"};
       const order = ["distance", "angle", "azimuth", "direction", "leveling", "gnss3d"];
       order.forEach(kind => {
         const obs = data.observations.filter(o => o.kind === kind);
         if (!obs.length) return;
         const tr = document.createElement("tr"); tr.className = "measured-group";
-        const td = document.createElement("td"); td.colSpan = 4; td.textContent = kindLabels[kind]; tr.append(td); body.append(tr);
+        const td = document.createElement("td"); td.colSpan = 7; td.textContent = kindLabels[kind]; tr.append(td); body.append(tr);
         obs.forEach(o => {
           const r = document.createElement("tr"); r.className = o.status; r.dataset.kind = kind;
           const stat = o.statistic !== undefined ? o.statistic : o.statistic_at_removal;
@@ -1788,7 +1798,11 @@
           const res = kind === "gnss3d"
             ? (o.residual_mm ? o.residual_mm.map(v => fmt(v, 1)).join(" / ") + " mm" : "—")
             : (o.residual === undefined ? "—" : fmt(o.residual, 2) + " " + (o.residual_unit === "arcsec" ? "″" : "mm"));
-          [o.id + " " + o.ends.join("→"), res, fmt(big, 2), {ok: "正常", removed: "已剔除", flagged: "超限"}[o.status] || o.status].forEach(text => {
+          const mdbU = o.mdb_unit === "arcsec" ? "″" : (o.mdb_unit ? " " + o.mdb_unit : " mm");
+          const mdbT = o.mdb === undefined || o.mdb === null ? "—" : fmt(o.mdb, 1) + mdbU;
+          const extT = (o.external_max_norm_mm == null && o.external_max_mm == null) ? "—" : fmt(o.external_max_norm_mm != null ? o.external_max_norm_mm : o.external_max_mm, 1);
+          const rT = o.r_i !== undefined && o.r_i !== null ? fmt(o.r_i, 3) : (o.redundancy !== undefined && o.redundancy !== null ? (Array.isArray(o.redundancy) ? fmt(Math.min(...o.redundancy.filter(v => v != null)), 3) : fmt(o.redundancy, 3)) : "—");
+          [o.id + " " + o.ends.join("→"), res, fmt(big, 2), rT, mdbT, extT, {ok: "正常", removed: "已剔除", flagged: "超限"}[o.status] || o.status].forEach(text => {
             const c = document.createElement("td"); c.textContent = text; r.append(c);
           });
           body.append(r);
@@ -1835,9 +1849,14 @@
             const free = (d.points || []).filter(pt => !pt.fixed);
             row(dl, "最大 σ3D", fmt(Math.max(...free.map(pt => Math.hypot(...(pt.sigma_XYZ_mm || [0])))), 1) + " mm（" + free.length + " 个待定点）");
           }
+          if (d.reliability) {
+            const rb = d.reliability;
+            row(dl, "可靠性 δ0 / λ0", fmt(rb.delta0, 3) + " / " + fmt(rb.lambda0, 3) + "（α0=" + fmt(rb.alpha, 4) + "，功效 " + fmt(rb.power, 2) + (rb.convention === "baarda-1968" ? "，Baarda 1968" : "") + "）");
+            row(dl, "min r_i / 最大 MDB / 外部", fmt(rb.min_r_i, 3) + " / " + (rb.max_mdb == null ? "—" : fmt(rb.max_mdb, 1) + (rb.max_mdb_unit === "arcsec" ? "″" : " mm")) + " / " + (rb.max_external_mm == null ? "—" : fmt(rb.max_external_mm, 1) + " mm"));
+          }
           if (multi) {
             const tr = document.createElement("tr"); tr.className = "measured-group";
-            const td = document.createElement("td"); td.colSpan = 4; td.textContent = labels[type] || type; tr.append(td); body.append(tr);
+            const td = document.createElement("td"); td.colSpan = 7; td.textContent = labels[type] || type; tr.append(td); body.append(tr);
           }
           const obs = type === "planar" ? data.observations.filter(o => o.kind !== "leveling" && o.kind !== "gnss3d") : d.observations;
           obs.forEach(o => {
@@ -1847,7 +1866,11 @@
             if (type === "planar") res = o.residual === undefined ? "—" : fmt(o.residual, 2) + " " + o.unit;
             else res = o.residual_mm === undefined ? "—" : vec(o.residual_mm, 1) + " mm";
             const label = type === "planar" ? o.id : o.id + " " + o.from + "→" + o.to;
-            [label, res, fmt(maxAbs(stat), 2), {ok: "正常", removed: "已剔除", flagged: "超限"}[o.status] || o.status].forEach(text => {
+            const mdbU = o.mdb_unit === "arcsec" ? "″" : (o.mdb_unit ? " " + o.mdb_unit : " mm");
+            const mdbT = o.mdb === undefined || o.mdb === null ? "—" : fmt(o.mdb, 1) + mdbU;
+            const extT = (o.external_max_norm_mm == null && o.external_max_mm == null) ? "—" : fmt(o.external_max_norm_mm != null ? o.external_max_norm_mm : o.external_max_mm, 1);
+            const rT = o.r_i !== undefined && o.r_i !== null ? fmt(o.r_i, 3) : (o.redundancy !== undefined && o.redundancy !== null ? (Array.isArray(o.redundancy) ? fmt(Math.min(...o.redundancy.filter(v => v != null)), 3) : fmt(o.redundancy, 3)) : "—");
+            [label, res, fmt(maxAbs(stat), 2), rT, mdbT, extT, {ok: "正常", removed: "已剔除", flagged: "超限"}[o.status] || o.status].forEach(text => {
               const td = document.createElement("td"); td.textContent = text; tr.append(td);
             });
             body.append(tr);

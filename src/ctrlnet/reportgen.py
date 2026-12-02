@@ -1175,10 +1175,18 @@ def render_markdown(data: Mapping[str, Any]) -> str:
     lines.append("## 7. 可靠性（r_i / MDB / 外部）")
     lines.append("")
     rel = selected.get("reliability") or {}
+    import math
+    lam = rel.get("lambda0")
+    try:
+        d0 = math.sqrt(float(lam)) if lam is not None else None
+    except (TypeError, ValueError):
+        d0 = None
     lines.append(
-        f"- λ0={_fmt(rel.get('lambda0'), 6)}，α={_fmt(rel.get('alpha'), 3)}，"
+        f"- λ0={_fmt(lam, 6)}，δ0={_fmt(d0, 3)}，α={_fmt(rel.get('alpha'), 3)}，"
         f"power={_fmt(rel.get('power'), 2)}；Σr_i={_fmt(rel.get('trace_r'), 6)}，"
         f"期望冗余数={rel.get('expected_redundancy', '—')}。"
+        " 设计默认 α=0.05、功效 0.80（λ0=7.849）。Baarda 1968 数据探测常用 α0=0.001、功效 0.80"
+        "（圆整值 δ0=4.13，λ0=17.075）；实测平差的可靠性采用后者。"
     )
     lines.append(
         f"- min r_i={_fmt(rel.get('min_r'), 4)}；max MDB={_fmt(rel.get('max_mdb_arcsec'), 3)}″；"

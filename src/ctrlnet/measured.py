@@ -223,6 +223,17 @@ def adjust_measured_payload(
                 item["status"] = "flagged"  # still above critical (removal limit reached)
         observations.append(item)
 
+    from .reliability import BAARDA_ALPHA0, BAARDA_POWER, merge_reliability, reliability_of_system
+    rel = reliability_of_system(
+        final.A, final.Ql, final.Cx,
+        labels=list(final.row_labels),
+        kinds=[dataset.records[int(final.row_record_indices[i])].kind if final.row_record_indices[i] >= 0
+               else "constraint" for i in range(final.n_rows)] if final.n_rows else [],
+        param_names=list(final.parameter_names),
+        alpha=BAARDA_ALPHA0, power=BAARDA_POWER,
+    )
+    merge_reliability(observations, rel)
+
     names = list(final.parameter_names)
     sig_post = final.sigma0_hat if final.dof > 0 else 1.0
     points = []
@@ -285,6 +296,7 @@ def adjust_measured_payload(
                      "removed": list(snoop.removed_labels), "rounds": len(snoop.rounds),
                      "stopped_by_limit": bool(snoop.rounds and snoop.rounds[-1].stopped_by_limit)},
         "points": points, "observations": observations, "ellipses": ell,
+        "reliability": rel,
     }
     if robust and robust != "none":
         rp = robust_kwargs(robust_params)
@@ -460,7 +472,7 @@ def run_measured_adjustment(
         raise MeasuredDataError("model 只能是 separate 或 hybrid")
     if robust not in (None, "none", "huber", "igg3"):
         raise MeasuredDataError("robust 只能是 none / huber / igg3")
-    options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none"}
+    options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none", "reliability_v": 1}
     rp: Dict[str, Any] = {}
     if robust not in (None, "none"):  # keys of runs without robust estimation do not move
         rp = robust_kwargs(robust_params)
@@ -514,7 +526,8 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
     by input hash like the other results. Observed values are not needed."""
     from .store import get_or_compute_result
 
-    options = {"mode": "design-hybrid", "zeta": zeta, "confidence": float(confidence), "ellipses": 1}
+    options = {"mode": "design-hybrid", "zeta": zeta, "confidence": float(confidence), "ellipses": 1,
+               "reliability_v": 1}
     if leveling_datum not in (None, "", "auto", "fixed"):
         options["leveling_datum"] = str(leveling_datum)
     if quasi_stable:
@@ -649,6 +662,9 @@ def _planar_report_markdown(result: Mapping[str, Any], title: str) -> str:
         stat = o.get("statistic", o.get("statistic_at_removal"))
         lines.append(f"| {o['id']} | {o['kind']} | {value} | {_fmt(o['sigma'])} {o['unit']} | {_fmt(o.get('residual'))} | "
                      f"{_fmt(stat)} | {_fmt(o.get('redundancy'), 3)} | {o['status']} |")
+    if result.get("reliability"):
+        from .reliability import reliability_markdown
+        lines += [""] + reliability_markdown(result["reliability"], "##")
     lines += ["", "## 平差坐标", "", "| 点 | 固定 | E (m) | N (m) | ΔE (mm) | ΔN (mm) | σE (mm) | σN (mm) |", "|---|---|---|---|---|---|---|---|"]
     for p in result["points"]:
         lines.append(f"| {p['name']} | {'是' if p['fixed'] else ''} | {p['E']:.4f} | {p['N']:.4f} | {_fmt(p['dE_mm'])} | {_fmt(p['dN_mm'])} | "

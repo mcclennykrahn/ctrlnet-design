@@ -996,7 +996,7 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 assert sections == ['水准网（高程）'] and len(rows) == 6
                 assert c['snooping']['removed'] == ['AB'], c['snooping']
                 ab = [r for r in rows if r[0].startswith('AB ')][0]
-                assert ab[3] == '已剔除', ab
+                assert ab[-1] == '已剔除', ab
                 rec['measured'] = {'removed': c['snooping']['removed'], 'dof': c['dof'], 'sigma0_hat': c['sigma0_hat'],
                                    'initial_chi2_passed': c['global_test_initial']['passed'],
                                    'H': {p['name']: p['H'] for p in c['points']}}
@@ -1004,9 +1004,10 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 assert data['network_type'] == 'hybrid' and sections == ['联合平差（平面 + 水准 + GNSS 三维）']
                 assert groups == ['距离', '角度', '水准高差', 'GNSS 三维基线'] and len(rows) == 21, (groups, len(rows))
                 assert data['snooping']['removed'] == ['L34'] and data['global_test']['passed'], data['snooping']
-                assert [r for r in rows if r[0].startswith('L34 ')][0][3] == '已剔除'
+                assert [r for r in rows if r[0].startswith('L34 ')][0][-1] == '已剔除'
                 summary_text = page.inner_text('#measured-summary')
                 assert 'zeta0_m' in summary_text and 'EPSG:32650 / plane' in summary_text, summary_text
+                assert '可靠性' in summary_text and 'δ0' in summary_text, summary_text
                 P = {p['name']: p for p in data['points']}
                 rec['measured'] = {'dof': data['dof'], 'sigma0_hat': data['sigma0_hat'], 'removed': data['snooping']['removed'],
                                    'w_removed': data['snooping']['history'][0]['statistic'],
@@ -1025,6 +1026,8 @@ with tempfile.TemporaryDirectory(prefix='ctrlnet-netproj-') as temp, sync_playwr
                 assert len(drows) == 21 and any(r[0].startswith('L46 ') and r[3] == '15.9 mm' for r in drows), drows[:3]
                 dsum = page.inner_text('#hybrid-design-summary')
                 assert '最大 MDB · GNSS 三维基线' in dsum and 'σ zeta0_m' in dsum, dsum
+                assert '外部' in dsum and 'δ0' in dsum, dsum
+                assert any(r[0].startswith('L46 ') and len(r) >= 5 and r[4] not in ('', '—') for r in drows), drows[:3]
                 md_href = page.get_attribute('#hybrid-design-md', 'href')
                 assert '联合设计：观测可靠性' in page.request.get(base + md_href).text()
                 page.locator('#hybrid-design-result').screenshot(path=str(out / 'hybrid-design-panel.png'))

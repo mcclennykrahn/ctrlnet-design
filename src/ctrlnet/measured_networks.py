@@ -494,6 +494,12 @@ def adjust_leveling_measured(
                 Am[:n_obs], Lm[:n_obs], Q0[:n_obs, :n_obs], owner, [o.label for o in hds],
                 ["leveling"] * n_obs, unknown, ["H"], x_b,
                 list(snoop.removed_labels), robust, robust_k0, robust_k1, robust_c, robust_scale)
+    from .reliability import BAARDA_ALPHA0, BAARDA_POWER, merge_reliability, reliability_of_system
+    rel = reliability_of_system(
+        final.A, final.Ql, final.Cx, labels=list(final.row_labels),
+        kinds=["leveling"] * final.n_rows, param_names=list(final.parameter_names),
+        alpha=BAARDA_ALPHA0, power=BAARDA_POWER)
+    merge_reliability(obs_out, rel)
     out = _finite_or_none({
         "mode": "measured", "network_type": "leveling", "engine": "ctrlnet.robust leveling LS",
         "datum": datum_used, "n_observations": len(records), "n_active": final.n_observations,
@@ -504,7 +510,7 @@ def adjust_leveling_measured(
         "snooping": {"test": test, "alpha": float(alpha), "critical_value": critical,
                      "removed": list(snoop.removed_labels), "rounds": len(snoop.rounds),
                      "stopped_by_limit": bool(snoop.rounds and snoop.rounds[-1].stopped_by_limit)},
-        "points": pts_out, "observations": obs_out,
+        "points": pts_out, "observations": obs_out, "reliability": rel,
     })
     if robust_block is not None:
         out["robust"] = _finite_or_none(robust_block)
@@ -584,7 +590,7 @@ def _solve_gnss_lsq(unknown: List[str], ctrl: Mapping[str, np.ndarray], base: Li
     testable = (red > REDUNDANCY_EPS) & (denom > 0.0)  # r ~ 0 (e.g. a spur baseline): untestable
     w = np.full(m, np.nan)
     w[testable] = Pv[testable] / denom[testable]
-    return {"x": x, "Q": Q, "v": v, "w": w, "dof": dof, "vtpv": vtpv, "red": red, "active": list(active)}
+    return {"x": x, "Q": Q, "A": A, "P": P, "v": v, "w": w, "dof": dof, "vtpv": vtpv, "red": red, "active": list(active)}
 
 
 def adjust_gnss3d_measured(
@@ -781,6 +787,16 @@ def adjust_gnss3d_measured(
             Am, Lm, Q0, np.repeat(np.arange(len(base)), 3), [b["id"] for b in base], ["gnss3d"] * len(base), unknown,
             ["X", "Y", "Z"], np.asarray(sol["x"], dtype=float), [base[k]["id"] for k in removed],
             robust, robust_k0, robust_k1, robust_c, robust_scale)
+    from .reliability import BAARDA_ALPHA0, BAARDA_POWER, merge_reliability, reliability_of_system
+    labels, kinds = [], []
+    for k in sol["active"]:
+        labels.extend([base[k]["id"]] * 3)
+        kinds.extend(["gnss3d"] * 3)
+    names = [f"{c}_{n}" for n in unknown for c in "XYZ"]
+    Qobs = np.linalg.inv(sol["P"]) if sol["P"].size else sol["P"]
+    rel = reliability_of_system(sol["A"], Qobs, sol["Q"], labels=labels, kinds=kinds, param_names=names,
+                                alpha=BAARDA_ALPHA0, power=BAARDA_POWER)
+    merge_reliability(obs_out, rel)
     out = _finite_or_none({
         "mode": "measured", "network_type": "gnss3d", "engine": "ctrlnet.measured_networks linear LS (full baseline covariance)",
         "datum": "fixed", "n_observations": len(base), "n_active": len(sol["active"]),
@@ -792,7 +808,7 @@ def adjust_gnss3d_measured(
         "snooping": {"test": test, "alpha": float(alpha), "critical_value": float(crit_final),
                      "removed": [base[k]["id"] for k in removed], "rounds": len(rounds),
                      "stopped_by_limit": bool(rounds[-1]["stopped_by_limit"]), "history": rounds},
-        "points": pts_out, "observations": obs_out, "ellipses": ellipses,
+        "points": pts_out, "observations": obs_out, "ellipses": ellipses, "reliability": rel,
     })
     if robust_block is not None:
         out["robust"] = _finite_or_none(robust_block)
@@ -876,12 +892,13 @@ def component_markdown(result: Mapping[str, Any], heading: str = "##") -> List[s
             out.append(_md_row([p["name"], "是" if p["fixed"] else "", f"{p['H']:.4f}", _n(p.get("dH_mm")),
                                 _n(p.get("sigma_H_mm"))]))
         out += ["", f"{heading} 高差观测", "",
-                _md_row(["观测", "自", "至", "dh (m)", "σ (mm)", "残差 (mm)", "统计量", "r", "状态"]),
-                "|---|---|---|---:|---:|---:|---:|---:|---|"]
+                _md_row(["观测", "自", "至", "dh (m)", "σ (mm)", "残差 (mm)", "统计量", "r", "MDB (mm)", "外部/mm", "状态"]),
+                "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
         for o in result.get("observations", []):
             stat = o.get("statistic") if o.get("statistic") is not None else o.get("statistic_at_removal")
             out.append(_md_row([o["id"], o["from"], o["to"], f"{o['dh_m']:.4f}", _n(o["sigma_mm"]),
-                                _n(o.get("residual_mm")), _n(stat), _n(o.get("redundancy"), 3),
+                                _n(o.get("residual_mm")), _n(stat), _n(o.get("redundancy") if o.get("redundancy") is not None else o.get("r_i"), 3),
+                                _n(o.get("mdb"), 1), _n(o.get("external_max_norm_mm") if o.get("external_max_norm_mm") is not None else o.get("external_max_mm"), 2),
                                 status.get(o["status"], o["status"])]))
     else:
         out += [f"{heading} 坐标（ECEF）", "",
@@ -892,12 +909,20 @@ def component_markdown(result: Mapping[str, Any], heading: str = "##") -> List[s
             se = "/".join(_n(v) for v in p.get("sigma_ENU_mm", [])) or "—"
             out.append(_md_row([p["name"], "是" if p["fixed"] else "", f"{p['X']:.4f}", f"{p['Y']:.4f}",
                                 f"{p['Z']:.4f}", sx, se]))
-        out += ["", f"{heading} 基线", "", _md_row(["基线", "自", "至", "残差 X/Y/Z (mm)", "统计量 X/Y/Z", "状态"]),
-                "|---|---|---|---:|---:|---|"]
+        out += ["", f"{heading} 基线", "",
+                _md_row(["基线", "自", "至", "残差 X/Y/Z (mm)", "统计量 X/Y/Z", "r_i", "MDB (mm)", "外部/mm", "状态"]),
+                "|---|---|---|---:|---:|---:|---:|---:|---|"]
         for o in result.get("observations", []):
             res = "/".join(_n(v) for v in o.get("residual_mm", [])) or "—"
             st = "/".join(_n(v) for v in o.get("statistic", [])) if o.get("statistic") else _n(o.get("statistic_at_removal"))
-            out.append(_md_row([o["id"], o["from"], o["to"], res, st, status.get(o["status"], o["status"])]))
+            rtxt = "/".join(_n(v, 3) for v in o.get("r_xyz") or o.get("r_components") or []) or _n(o.get("r_i") or o.get("redundancy"), 3)
+            mtxt = "/".join(_n(v, 1) for v in (o.get("mdb_xyz") or o.get("mdb_components") or []) if True) or _n(o.get("mdb"), 1)
+            out.append(_md_row([o["id"], o["from"], o["to"], res, st, rtxt, mtxt,
+                                _n(o.get("external_max_norm_mm") if o.get("external_max_norm_mm") is not None else o.get("external_max_mm"), 2),
+                                status.get(o["status"], o["status"])]))
+    if result.get("reliability"):
+        from .reliability import reliability_markdown
+        out += [""] + reliability_markdown(result["reliability"], heading)
     out += ["", "残差 = 观测值 − 平差值；σ 为验后（乘 σ̂0）。", ""]
     if result.get("robust"):
         from .robust_irls import robust_markdown
@@ -963,8 +988,27 @@ def _design_common(names: List[str], fixed: set, rows: List[Dict[str, Any]], dim
     mdb = np.full(m, np.nan)
     ok = (red > REDUNDANCY_EPS) & (pqp > 0.0)
     mdb[ok] = delta0 / np.sqrt(pqp[ok])
-    return {"unknown": unknown, "Q": Q, "red": red, "mdb": mdb, "dof": int(dof), "lambda0": LAMBDA0_DEFAULT,
-            "rank": int(rank)}
+    return {"unknown": unknown, "Q": Q, "A": A, "P": P, "red": red, "mdb": mdb, "dof": int(dof),
+            "lambda0": LAMBDA0_DEFAULT, "rank": int(rank)}
+
+
+
+def _attach_design_reliability(d: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], dim: int, kind: str
+                               ) -> Dict[str, Any]:
+    """External reliability (and a check of r_i / MDB) at the design-stage λ0 = 7.849."""
+    from .reliability import reliability_of_system
+    labels, kinds = [], []
+    for r in rows:
+        for _ in range(dim):
+            labels.append(str(r["id"]))
+            kinds.append(kind)
+    if dim == 1:
+        names: List[Any] = list(d["unknown"])
+    else:
+        names = [f"{c}_{n}" for n in d["unknown"] for c in "XYZ"]
+    Q = np.linalg.inv(d["P"]) if d["P"].size else d["P"]
+    return reliability_of_system(d["A"], Q, d["Q"], labels=labels, kinds=kinds, param_names=names,
+                                 alpha=0.05, power=0.80)
 
 
 WEIGHTED_HEIGHT_UNSUPPORTED = "加权高程点（sigma_h_mm）已支持：不指定 datum 时自动按加权基准平差；也可显式 datum=weighted"
@@ -1038,9 +1082,13 @@ def design_leveling(heights: Sequence[Mapping[str, Any]], observations: Sequence
             "sigma_unit": "mm", "r_i": float(d["red"][k]),
             "mdb": None if not isfinite(d["mdb"][k]) else float(d["mdb"][k]) * 1000.0, "mdb_unit": "mm"}
            for k, r in enumerate(rows) if r.get("from") != "__DATUM__"]
+    from .reliability import merge_reliability
+    rel = _attach_design_reliability(d, rows, 1, "leveling")
+    merge_reliability(obs, rel)
     return _finite_or_none({"network_type": "leveling", "datum": datum_used,
                             "dof": int(d["dof"]), "n_unknowns": int(d.get("rank", len(d["unknown"]))),
-                            "lambda0": d["lambda0"], "points": pts, "observations": obs,
+                            "lambda0": d["lambda0"], "delta0": rel["delta0"], "reliability": rel,
+                            "points": pts, "observations": obs,
                             "max_sigma_H_mm": max((p.get("sigma_H_mm", 0.0) for p in pts), default=0.0)})
 
 
@@ -1124,8 +1172,12 @@ def design_gnss3d(ecef: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping
                     "sigma": float(np.sqrt(np.trace(r["cov"]))) * 1000.0, "sigma_unit": "mm",
                     "r_i": float(min(d["red"][sl])), "r_xyz": [float(v) for v in d["red"][sl]],
                     "mdb": max((v for v in mdb if v is not None), default=None), "mdb_xyz": mdb, "mdb_unit": "mm"})
+    from .reliability import merge_reliability
+    rel = _attach_design_reliability(d, rows, 3, "gnss3d")
+    merge_reliability(obs, rel)
     return _finite_or_none({"network_type": "gnss3d", "dof": int(d["dof"]), "n_unknowns": 3 * len(d["unknown"]),
-                            "lambda0": d["lambda0"], "points": pts, "observations": obs, "ellipses": ellipses,
+                            "lambda0": d["lambda0"], "delta0": rel["delta0"], "reliability": rel,
+                            "points": pts, "observations": obs, "ellipses": ellipses,
                             "enu_reference": None if lat is None else {"lat_deg": float(lat), "lon_deg": float(lon)},
                             "max_sigma_3d_mm": max((float(np.linalg.norm(p["sigma_XYZ_mm"])) for p in pts
                                                     if "sigma_XYZ_mm" in p), default=0.0)})

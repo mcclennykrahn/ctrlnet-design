@@ -19,8 +19,11 @@ alpha 0.001, |w| > 3.29) or Pope tau -> final re-adjustment; optional robust IRL
 weight factors, down-weighted / rejected observations and a comparison with the Baarda removal, see
 [Robust estimation](hybrid_adjustment.md#robust-estimation-igg-iii--huber)). Output: adjusted coordinates, shift from the input
 coordinates, a priori and a posteriori standard deviations, residuals (mm / arcsec),
-test statistics, redundancy numbers r_i, removed/flagged observations. Results are cached
-in the project database by input hash, like design results.
+test statistics, redundancy numbers r_i, internal reliability (MDB) and external reliability
+(the largest point displacement caused by an undetected MDB, and the corresponding λ0),
+removed/flagged observations. Results are cached in the project database by input hash, like
+design results. The cache key includes `reliability_v=1` so older cached JSON without these
+fields is recomputed; least-squares / Baarda numbers themselves are unchanged.
 
 ```bash
 ctrlnet adjust --project proj.sqlite --scenario base --measured            # JSON
@@ -108,6 +111,49 @@ test passes, coordinates recover within 10 mm.
 The bundled demo project stores observation values computed from its coordinates, so it
 adjusts with residuals ≈ 0; the UI and report say so.
 
+
+## Reliability (r_i, MDB, external)
+
+After the final least-squares solution (the re-adjustment that follows data snooping; removed
+observations are left out of the system), every kept observation gets:
+
+- the redundancy number `r_i = (Qv P)_ii` (also written `R_ii`);
+- the internal reliability, or Minimal Detectable Bias,
+
+      MDB_i = δ0 / √(P Qv P)_ii    =    σ_i · δ0 / √r_i
+
+  for uncorrelated observations. `δ0` is the non-centrality of the two-sided normal test
+  at a given type-I probability α and power 1−β: `δ0 = z_{1−α/2} + z_{power}`, `λ0 = δ0²`.
+- the external reliability: the coordinate displacement `dx = Qx Aᵀ P e_i · MDB_i` if that
+  MDB were present and undetected, reported as the largest Euclidean displacement of any one
+  point (mm) and the name of that point.
+
+**Convention used on the measured path** (planar, levelling, 3-D GNSS, and the combined model):
+Baarda (1968) data-snooping values α0 = 0.001 (two-sided) and power = 0.80 (type-II = 0.20).
+The exact normal-deviate formula gives `δ0 ≈ 4.132147965`, `λ0 ≈ 17.074647`. The conventionally
+rounded table values are `δ0 = 4.13`, `λ0 = 17.075`. ctrlnet stores the exact `δ0`/`λ0` and
+cites the rounded pair in the report. These α / power values are the built-in measured default;
+they are not a product-path option in this step.
+
+**Design-stage default is deliberately different.** Pre-analysis (including report §7 and the
+combined design) keeps `α = 0.05`, `power = 0.80`, `λ0 = 7.849` (`δ0 = √7.849 ≈ 2.8016`), which
+is the existing product convention and must not be changed (section-13 and e2e MDB figures
+depend on it). The same geometry at the two conventions therefore differs only by the scale
+`√(λ0_Baarda / 7.849) ≈ 1.475`.
+
+For a 3-D GNSS baseline (three rows) the published `r_i` is the weakest component and the
+published MDB is the largest of the three components; the per-axis values are kept as
+`r_components` / `mdb_components`.
+
+On Ghilani & Wolf ex. 16.2 (US survey feet) the display unit labelled “mm” is milli-feet, as
+elsewhere in that example. After QTR is removed, the uncorrelated formula holds on the remaining
+observations (e.g. distance QR). The scaling between the Baarda and the design-default
+`λ0` is exact. Observations rejected by snooping have no final-system `r_i` / MDB.
+
+The Markdown / HTML / DOCX / PDF report, the measured panel (columns r_i, MDB, 外部/mm) and
+`/api/adjust/measured` all show the block. A levelling or GNSS-only project does too
+(`tests/test_reliability_product.py`).
+
 ## In the design report
 
 `python -m ctrlnet.report` / `ctrlnet report` (Markdown, HTML, DOCX via python-docx, optional PDF) and the dashboard
@@ -135,3 +181,13 @@ version, time), contents, A4 pages with repeated table headers, footer with proj
 page N / M. Renderer: Playwright (`pip install -e ".[pdf]"`) driving Chrome/Chromium (`CTRLNET_CHROME` or
 the usual install paths) or Playwright's own browser; without Playwright the Chrome command line is
 used (no page numbers). Without any browser the CLI prints how to enable it and the API returns 503.
+
+### DOCX contents
+
+The Word report (`ctrlnet report … --docx`, `/api/report?format=docx`) writes a Word TOC field
+`TOC \o "2-2" \h \z \u` and sets `w:updateFields` so Word refreshes page numbers when the
+file is opened. The field's cached result is the bookmark list with `PAGEREF` fields (a visible
+fallback if the TOC is not updated). The heading “目录” is outline level 9 so it is not itself
+a TOC entry. LibreOffice headless conversion to PDF resolves the `PAGEREF` page numbers
+(`tests/test_docx_report.py`); Word may still prompt once to update fields. Page numbers were
+previously only in the footer, not in the contents list.

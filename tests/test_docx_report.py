@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from ctrlnet.docxreport import document_text, docx_to_pdf, find_soffice, heading_texts, image_count
+from ctrlnet.docxreport import document_text, docx_to_pdf, find_soffice, heading_texts, image_count, toc_field_instruction
 from ctrlnet.reportgen import main as report_main, write_report
 from ctrlnet.store import snapshot
 
@@ -42,6 +42,16 @@ def test_gnss_docx_has_closures_ellipses_and_reproduce_command(tmp_path):
     assert "误差椭圆" in text
     assert image_count(path) >= 1
     assert "pandoc" not in text
+    instr = toc_field_instruction(path)
+    assert "TOC" in instr and '2-2' in instr and "PAGEREF sec-1" in instr
+    # Word is asked to refresh fields on open; the bookmark list is the cached / fallback TOC
+    import zipfile
+    with zipfile.ZipFile(path) as zf:
+        settings = zf.read("word/settings.xml").decode("utf-8")
+        document = zf.read("word/document.xml").decode("utf-8")
+    assert 'w:updateFields' in settings and 'w:val="true"' in settings
+    assert "TOC" in document and "PAGEREF" in document
+    assert "在 Word 中打开时会更新页码" in text
 
 
 def test_hybrid_docx_matches_markdown_key_values(tmp_path):
@@ -97,3 +107,15 @@ def test_libreoffice_opens_the_docx_as_pdf(tmp_path):
             assert s in text, s
         assert "pandoc" not in text
         assert text.count("\f") + 1 >= 3
+        # per-page text: TOC lists a page number that LibreOffice filled in via PAGEREF / TOC.
+        pages = text.split("\f")
+        toc_pages = [i for i, pgt in enumerate(pages) if "目录" in pgt and "1. 工程概况" in pgt]
+        assert toc_pages, "PDF 里没有目录页"
+        toc = pages[toc_pages[0]]
+        import re
+        m = re.search(r"1\. 工程概况.*?(\d{1,3})", toc, re.S)
+        assert m, toc[:800]
+        dest = int(m.group(1))
+        assert 1 <= dest <= len(pages)
+        target = pages[dest - 1]
+        assert "1. 工程概况" in target

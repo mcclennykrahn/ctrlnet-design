@@ -680,6 +680,20 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
     s0 = sqrt(vtpv / dof) if dof > 0 else 1.0
     red = np.clip(np.diag(Qv @ P), 0.0, 1.0)
     result = _assemble(model, rows, x, v, Qx, w, red, owner, comp, removed, removal_stat, first_stats, s0, crit)
+    from .reliability import BAARDA_ALPHA0, BAARDA_POWER, merge_reliability, reliability_of_system
+    kinds = []
+    labels = []
+    for i in range(len(owner)):
+        if owner[i] < 0:
+            labels.append(f"datum-{i}")
+            kinds.append("constraint")
+        else:
+            r = rows[int(owner[i])]
+            labels.append(str(r.get("id")))
+            kinds.append(str(r["kind"]))
+    rel = reliability_of_system(A, Q, Qx, labels=labels, kinds=kinds, owner=owner,
+                                param_names=list(model.names), alpha=BAARDA_ALPHA0, power=BAARDA_POWER)
+    merge_reliability(result["observations"], rel)
     result["ellipses"] = _hybrid_ellipses(model, rows, active, x, Qx * s0 ** 2, int(dof), dof > 0, result["points"])
     result.update({
         "engine": "ctrlnet.hybrid gauss-newton LS", "mode": "measured", "network_type": "hybrid",
@@ -693,6 +707,7 @@ def _adjust_hybrid_core(points: Sequence[Mapping[str, Any]], observations: Seque
                      "history": history,
                      "stopped_by_limit": len(removed) >= limit and worst[0] > crit},
         "datum": datum_label, "leveling_datum": datum_label,
+        "reliability": rel,
     })
     if robust not in (None, "none"):
         from .robust_irls import RobustError
@@ -1020,6 +1035,10 @@ def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差
             st = f(o.get("statistic", o.get("statistic_at_removal")))
             rr = f(o.get("redundancy"), 3)
         lines.append(f"| {o['id']} {o['label']} | {o['kind']} | {res} | {st} | {rr} | {o['status']} |")
+    if result.get("reliability"):
+        from .reliability import reliability_markdown
+        lines.append("")
+        lines += reliability_markdown(result["reliability"], "##")
     if result.get("vce"):
         from .varcomp import vce_markdown
         lines.append("")
@@ -1154,6 +1173,17 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
             item.update(sigma=sig[0], r_i=float(red[idx[0]]), mdb=mdb[0])
         obs_out.append(item)
     n, u = A.shape
+    from .reliability import merge_reliability, reliability_of_system
+    kinds_d, labels_d = [], []
+    for i in range(len(owner)):
+        if owner[i] < 0:
+            labels_d.append(f"datum-{i}"); kinds_d.append("constraint")
+        else:
+            r = rows[int(owner[i])]
+            labels_d.append(str(r.get("id"))); kinds_d.append(str(r["kind"]))
+    rel = reliability_of_system(A, Q, Qx, labels=labels_d, kinds=kinds_d, owner=owner,
+                                param_names=list(model.names), alpha=0.05, power=0.80)
+    merge_reliability(obs_out, rel)
     free_en = [p for p in pts_out if "sigma_E_mm" in p]
     free_h = [p for p in pts_out if "sigma_H_mm" in p and not p["fixed_h"]]
     real = [i for i in range(n) if owner[i] >= 0]
@@ -1170,12 +1200,17 @@ def design_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
         if o["mdb"] is not None:
             by_kind[o["kind"]] = max(by_kind.get(o["kind"]) or 0.0, o["mdb"])
     summary["max_mdb_by_kind"] = by_kind
+    summary["delta0"] = rel["delta0"]
+    summary["alpha"] = rel["alpha"]
+    summary["power"] = rel["power"]
+    summary["max_external_mm"] = rel["max_external_mm"]
     ellipses = _hybrid_ellipses(model, rows, list(range(len(rows))), model.x0, Qx, int(n - rank), False, [])
     ellipses["a_priori"] = True
     return {"engine": "ctrlnet.hybrid design", "mode": "design", "network_type": "hybrid", "ellipses": ellipses,
             "network_types": sorted({r["kind"] for r in rows}, key=lambda k: (k not in PLANAR, k)),
             "zeta_grid": geoid.describe() if zeta in GRID_MODELS else None,
             "zeta_model": zeta, "crs": (model.tm or {}).get("crs", crs), "lambda0": LAMBDA0_DEFAULT,
+            "delta0": rel["delta0"], "reliability": rel,
             "confidence": confidence, "summary": summary, "points": pts_out, "zeta": zeta_out,
             "observations": obs_out}
 
@@ -1201,7 +1236,11 @@ def hybrid_design_markdown(result: Mapping[str, Any], heading: str = "##") -> Li
         lines.append(f"| {p['name']}{'（固定）' if p['fixed'] or p['fixed_3d'] else ''} | {f(p.get('sigma_E_mm'))} | "
                      f"{f(p.get('sigma_N_mm'))} | {f(p.get('mp_mm'))} | "
                      f"{(f(el['a_mm']) + ' / ' + f(el['b_mm'])) if el else '—'} | {'固定' if p.get('fixed_h') else f(p.get('sigma_H_mm'))} |")
-    lines += ["", f"{heading} 联合设计：观测可靠性", "", "| 观测 | 类型 | σ | r_i | MDB |", "|---|---|---:|---:|---:|"]
+    lines += ["", f"{heading} 联合设计：观测可靠性", "",
+              f"- α0={f(result.get('reliability', {}).get('alpha', 0.05), 3)}，功效 {f(result.get('reliability', {}).get('power', 0.80), 2)}；"
+              f"δ0={f(result.get('delta0') or result.get('reliability', {}).get('delta0'), 3)}，λ0={f(result.get('lambda0'), 3)}（设计默认 α=0.05）",
+              "",
+              "| 观测 | 类型 | σ | r_i | MDB | 外部最大影响/mm | 影响点 |", "|---|---|---:|---:|---:|---:|---|"]
     for o in result["observations"]:
         u = "″" if o["unit"] == "arcsec" else " mm"
         if o["kind"] == "gnss3d":
@@ -1210,5 +1249,6 @@ def hybrid_design_markdown(result: Mapping[str, Any], heading: str = "##") -> Li
             mdb = "/".join(f(v, 1) for v in o["mdb_xyz"]) + u
         else:
             sig, rr, mdb = f(o["sigma"]) + u, f(o["r_i"], 3), (f(o["mdb"], 1) + u) if o["mdb"] is not None else "—"
-        lines.append(f"| {o['id']} {o['label']} | {o['kind']} | {sig} | {rr} | {mdb} |")
+        ext = f(o.get("external_max_norm_mm") if o.get("external_max_norm_mm") is not None else o.get("external_max_mm"))
+        lines.append(f"| {o['id']} {o['label']} | {o['kind']} | {sig} | {rr} | {mdb} | {ext} | {o.get('external_point') or '—'} |")
     return lines + [""]

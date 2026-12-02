@@ -1,8 +1,10 @@
 """DOCX design report from the same Markdown as the HTML/PDF reports, via python-docx (no pandoc).
 
 The body is the Markdown produced by :func:`ctrlnet.reportgen.render_markdown` (tables, figures,
-closure checks, ellipses, the reproduction command). A cover and a contents page with internal
-hyperlinks to the ``##`` section headings are added in front, matching the PDF layout.
+closure checks, ellipses, the reproduction command). A cover and a contents page are added in front. The contents page is a Word TOC field
+(``TOC \\o "2-2" \\h \\z \\u``) whose cached result is the bookmark list with ``PAGEREF``
+page numbers; Word updates the page numbers on open (``w:updateFields``). The bookmark list
+remains as a fallback when the field is not refreshed. Matching the PDF layout.
 """
 from __future__ import annotations
 
@@ -125,6 +127,7 @@ def _setup_document(doc: Document) -> None:
     normal.paragraph_format.space_after = Pt(6)
     normal.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
     _add_footer(section)
+    _enable_update_fields(doc)
 
 
 def _set_rpr_fonts(rPr) -> None:
@@ -235,18 +238,101 @@ def _section_heads(body: str) -> List[Tuple[str, str]]:
     return heads
 
 
+def _enable_update_fields(doc: Document) -> None:
+    """Ask Word to refresh fields (TOC / PAGEREF / PAGE) when the file is opened."""
+    settings = doc.settings.element
+    upd = settings.find(qn("w:updateFields"))
+    if upd is None:
+        upd = OxmlElement("w:updateFields")
+        settings.append(upd)
+    upd.set(qn("w:val"), "true")
+
+
+def _set_outline_level(paragraph: Paragraph, level: int) -> None:
+    pPr = paragraph._p.get_or_add_pPr()
+    el = pPr.find(qn("w:outlineLvl"))
+    if el is None:
+        el = OxmlElement("w:outlineLvl")
+        pPr.append(el)
+    el.set(qn("w:val"), str(int(level)))
+
+
+def _append_fld_char(run, kind: str) -> None:
+    el = OxmlElement("w:fldChar")
+    el.set(qn("w:fldCharType"), kind)
+    run._r.append(el)
+
+
+def _append_instr(run, text: str) -> None:
+    el = OxmlElement("w:instrText")
+    el.set(qn("xml:space"), "preserve")
+    el.text = text
+    run._r.append(el)
+
+
+def _add_pageref(paragraph: Paragraph, anchor: str) -> None:
+    run = paragraph.add_run()
+    _apply_run_font(run, size=Pt(11))
+    _append_fld_char(run, "begin")
+    _append_instr(run, rf" PAGEREF {anchor} \h ")
+    _append_fld_char(run, "separate")
+    # cached result; Word / LibreOffice replace this when fields are updated
+    t = OxmlElement("w:t")
+    t.text = "?"
+    run._r.append(t)
+    _append_fld_char(run, "end")
+
+
 def _add_contents(doc: Document, heads: Sequence[Tuple[str, str]]) -> None:
-    p = doc.add_paragraph("目录", style="Heading 1")
-    _bookmark(p, "toc")
+    """Word TOC field, with the existing bookmark list (plus PAGEREF) as the cached / fallback result."""
+    title = doc.add_paragraph("目录", style="Heading 1")
+    _set_outline_level(title, 9)  # do not include this heading in the TOC field
+    _bookmark(title, "toc")
+    note = doc.add_paragraph()
+    note.paragraph_format.space_after = Pt(8)
+    run = note.add_run("在 Word 中打开时会更新页码。若页码未出现，请右键目录并选择「更新域」。书签列表作为后备保留。")
+    _apply_run_font(run, size=Pt(9), italic=True)
+
+    begin = doc.add_paragraph()
+    br = begin.add_run()
+    _apply_run_font(br, size=Pt(11))
+    _append_fld_char(br, "begin")
+    _append_instr(br, r' TOC \o "2-2" \h \z \u ')
+    _append_fld_char(br, "separate")
+
     if not heads:
-        doc.add_paragraph("（本节根据报告正文的二级标题自动生成）")
-        doc.add_page_break()
-        return
-    for anchor, title in heads:
+        empty = doc.add_paragraph("（本节根据报告正文的二级标题自动生成）")
+        _apply_run_font(empty.add_run("") if False else empty.runs[0] if empty.runs else empty.add_run(), size=Pt(11))
+    for anchor, heading in heads:
         item = doc.add_paragraph()
         item.paragraph_format.space_after = Pt(2)
-        _add_hyperlink(item, anchor, title)
+        tabs = OxmlElement("w:tabs")
+        tab = OxmlElement("w:tab")
+        tab.set(qn("w:val"), "right")
+        tab.set(qn("w:leader"), "dot")
+        tab.set(qn("w:pos"), "9072")  # ~16 cm from the left margin (A4 with 2 cm margins)
+        tabs.append(tab)
+        item._p.get_or_add_pPr().append(tabs)
+        _add_hyperlink(item, anchor, heading)
+        pad = item.add_run("	")
+        _apply_run_font(pad, size=Pt(11))
+        _add_pageref(item, anchor)
+
+    end = doc.add_paragraph()
+    er = end.add_run()
+    _append_fld_char(er, "end")
     doc.add_page_break()
+
+
+def toc_field_instruction(path: Path | str) -> str:
+    """Concatenated w:instrText values of the document (for tests)."""
+    from docx import Document as _D
+    doc = _D(str(path))
+    texts: List[str] = []
+    for el in doc.element.iter(qn("w:instrText")):
+        if el.text:
+            texts.append(el.text)
+    return " ".join(texts)
 
 
 _bookmark_seq = 0
