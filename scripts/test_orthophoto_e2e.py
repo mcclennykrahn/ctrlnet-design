@@ -20,16 +20,21 @@ env = isolated_environment()
 env['PYTHONPATH'] = str(ROOT / 'src')
 cache = Path(env['CTRLNET_DB']).parent / 'orthophoto_test.mbtiles'
 source = cache.with_suffix('.tif')
-with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=3,
+gray = os.environ.get('CTRLNET_E2E_GRAYSCALE') == '1'
+label = 'Synthetic grayscale orthophoto fixture' if gray else 'Synthetic orthophoto fixture'
+with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=1 if gray else 3,
                    dtype='uint8', crs='EPSG:4326',
                    transform=from_bounds(70, 15, 140, 55, 512, 512)) as dst:
-    pixels = np.zeros((3, 512, 512), dtype='uint8')
-    pixels[0] = 30
-    pixels[1] = 120
-    pixels[2] = np.indices((512, 512))[1] % 256
+    pixels = np.zeros((1 if gray else 3, 512, 512), dtype='uint8')
+    if gray:
+        pixels[0] = np.indices((512, 512))[1] % 256
+    else:
+        pixels[0] = 30
+        pixels[1] = 120
+        pixels[2] = np.indices((512, 512))[1] % 256
     dst.write(pixels)
 assert main(['tiles', 'import-orthophoto', str(source), str(cache), '--min-zoom', '4',
-             '--max-zoom', '6', '--attribution', 'Synthetic orthophoto fixture; test use only']) == 0
+             '--max-zoom', '6', '--attribution', label + '; test use only']) == 0
 port = _free_port()
 base = f'http://127.0.0.1:{port}'
 server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:app',
@@ -52,9 +57,9 @@ try:
                 .filter(img => img.src.includes('/tiles/orthophoto_test/') && img.complete && img.naturalWidth === 256).length""")
             assert rendered > 0
             assert responses and all(r.status == 200 and r.headers['content-type'] == 'image/png' for r in responses)
-            assert any('Synthetic orthophoto fixture' in text for text in
+            assert any(label in text for text in
                        page.locator('.leaflet-control-attribution').all_inner_texts())
-            assert 'Synthetic orthophoto fixture' in page.locator('#dashboard-basemap-licence' if path == '/' else '#basemap-licence').inner_text()
+            assert label in page.locator('#dashboard-basemap-licence' if path == '/' else '#basemap-licence').inner_text()
             if path == '/thesis':
                 assert not page.is_checked('#basemap-dem-overlay')
                 assert page.locator('#map img.leaflet-image-layer').count() == 0

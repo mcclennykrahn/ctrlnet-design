@@ -108,3 +108,47 @@ def test_mask_and_atomic_failure(tmp_path, monkeypatch):
         orthophoto_to_mbtiles(src, out, [1], attribution='test')
     assert not out.exists()
     assert not list(tmp_path.glob('.orthophoto-*'))
+
+
+@pytest.mark.parametrize('mode', ['plain', 'alpha', 'nodata', 'mask'])
+def test_grayscale_intensity_and_transparency(tmp_path, mode):
+    """Exact tile alignment separates intensity from coverage, including valid black."""
+    from rasterio.enums import ColorInterp
+    src, out = tmp_path/'gray.tif', tmp_path/'gray.mbtiles'
+    count = 2 if mode == 'alpha' else 1
+    with rasterio.open(src, 'w', driver='GTiff', width=256, height=256,
+                       count=count, dtype='uint8', crs='EPSG:3857',
+                       nodata=0 if mode == 'nodata' else None,
+                       transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT,
+                                             WEB_MERCATOR_LIMIT, 256, 256)) as dst:
+        data = np.full((count, 256, 256), 137, dtype='uint8')
+        data[0, :, :128] = 0
+        if mode == 'alpha':
+            data[1, :, :128] = 0
+            data[1, :, 128:] = 96
+            dst.colorinterp = (ColorInterp.gray, ColorInterp.alpha)
+        dst.write(data)
+        if mode == 'mask':
+            mask = np.full((256, 256), 255, dtype='uint8')
+            mask[:, :128] = 0
+            dst.write_mask(mask)
+    assert main(['tiles', 'import-orthophoto', str(src), str(out), '--min-zoom', '1',
+                 '--max-zoom', '1', '--attribution', 'Synthetic grayscale test']) == 0
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        np.testing.assert_array_equal(tile[128, 192], [137, 137, 137, 96 if mode == 'alpha' else 255])
+        assert tile[128, 64, 3] == (255 if mode == 'plain' else 0)
+        if mode == 'plain':
+            np.testing.assert_array_equal(tile[128, 64, :3], [0, 0, 0])
+
+
+def test_palette_is_rejected_without_output(tmp_path):
+    src, out = tmp_path/'palette.tif', tmp_path/'palette.mbtiles'
+    with rasterio.open(src, 'w', driver='GTiff', width=16, height=16,
+                       count=1, dtype='uint8', crs='EPSG:4326',
+                       transform=from_bounds(10, 10, 20, 20, 16, 16)) as dst:
+        dst.write(np.ones((1, 16, 16), dtype='uint8'))
+        dst.write_colormap(1, {0: (0, 0, 0, 255), 1: (255, 0, 0, 255)})
+    with pytest.raises(ValueError, match='uint8'):
+        orthophoto_to_mbtiles(src, out, [4], attribution='test')
+    assert not out.exists()

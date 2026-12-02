@@ -93,14 +93,14 @@ Put the output beside the project database (or in `tiles_dir`) and reload the ma
 Select **离线 MBTiles · survey** on dashboard or editor. Source/licence text appears
 in the map attribution and below the selector, escaped as plain text.
 
-The importer accepts georeferenced uint8 RGB/RGBA GeoTIFFs in a GDAL-supported CRS,
+The importer accepts georeferenced uint8 RGB/RGBA or grayscale (with optional alpha) GeoTIFFs in a GDAL-supported CRS,
 warps each 256px tile to Web Mercator with bilinear resampling, and retains alpha /
 nodata transparency in PNG. It reads local files only. Zooms are explicit (0–30);
 the default 4096-tile ceiling rejects oversized requests before writing. Crop the
 source or narrow zooms for larger surveys. The output must not already exist;
 failed imports leave no partial cache. No source imagery is changed.
 
-This first importer does not scale 16-bit data, interpret palette/gray rasters, or
+This first importer does not scale 16-bit data, interpret palette rasters, or
 support polar / dateline-crossing coverage. It does not infer rights from the file;
 provide the source and applicable licence yourself. Empty/transparent tiles are
 omitted, so the existing coverage/failure status can report missing tiles honestly.
