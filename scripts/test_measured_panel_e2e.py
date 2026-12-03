@@ -44,6 +44,22 @@ try:
         assert data['global_test']['alpha'] == 0.05
         for alpha in ('0.1', '0.01', '0.05'):
             page.select_option('#measured-global-alpha', alpha)
+            # Full reports follow the selected policy even before rerunning the panel.
+            for fmt in ('html', 'md', 'docx', 'pdf'):
+                report_href = page.get_attribute('#report-' + fmt, 'href')
+                assert 'global_alpha=' + alpha in report_href, report_href
+                assert 'format=' + fmt in report_href
+            report_href = page.get_attribute('#report-html', 'href')
+            report = page.request.get(base + report_href)
+            assert report.ok
+            marker = '--measured-global-alpha ' + alpha
+            assert (marker in report.text()) if alpha != '0.05' else '--measured-global-alpha' not in report.text()
+            if alpha == '0.1':
+                report_page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+                report_page.set_content(report.text(), wait_until="load")
+                report_page.get_by_text('α = 0.1', exact=False).first.scroll_into_view_if_needed()
+                report_page.screenshot(path=str(out / 'full-report-global-alpha.png'))
+                report_page.close()
             # The current result must retain its actual significance until rerun.
             assert page.evaluate('window.ctrlnetMeasured.global_test.alpha') == data['global_test']['alpha']
             with page.expect_response(lambda r: '/api/adjust/measured?' in r.url and 'format=' not in r.url) as response:

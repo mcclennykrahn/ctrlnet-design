@@ -598,6 +598,7 @@ class ProjectStore:
         repeats: Optional[dict] = None,
         max_remove: Optional[int] = None,
         basemap: Optional[str] = None,
+        global_alpha: float = 0.05,
     ) -> tuple[bytes, str, str]:
         sid = self.resolve_scenario_id(scenario_id)
         basemap = (basemap or "").strip() or None
@@ -644,7 +645,10 @@ class ProjectStore:
             raise ValueError("整条基线联合探测只用于分网平差：请选择 measured_model=separate")
         if max_remove is not None and (isinstance(max_remove, bool) or not isinstance(max_remove, int) or max_remove < 0):
             raise ValueError("max_remove 必须是非负整数或 None")
-        key = (max_remove, sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key, rel_key)
+        import math
+        if not math.isfinite(global_alpha) or not (2**-53 < global_alpha < 0.5):
+            raise ValueError("global_alpha 必须大于 1.11e-16 且小于 0.5")
+        key = (global_alpha, max_remove, sid, fmt, measured_model, measured_zeta, tolerance, conf, tuple(sorted(copts.items())), ld, qs, vce_key, rel_key)
         if js is not None:  # default keys do not move
             key += (("joint_snooping", js),)
         from ..repeats import normalize_settings, settings_key
@@ -674,7 +678,7 @@ class ProjectStore:
                                       leveling_datum=ld, quasi_stable=qs.split(",") if qs else None,
                                       vce=vce, vce_params=vce_params,
                                       reliability_alpha=reliability_alpha, max_remove=max_remove, reliability_power=reliability_power,
-                                      joint_snooping=js, repeats=rep, basemap=basemap)
+                                      joint_snooping=js, repeats=rep, basemap=basemap, global_alpha=global_alpha)
             content = text.encode("utf-8")
             media = "text/html; charset=utf-8"
             filename = f"design_report_{sid}.html"
@@ -701,6 +705,7 @@ class ProjectStore:
                     joint_snooping=js,
                     repeats=rep,
                     basemap=basemap,
+                    global_alpha=global_alpha,
                 )
                 if fmt == "pdf":
                     if not data.get("pdf_path"):

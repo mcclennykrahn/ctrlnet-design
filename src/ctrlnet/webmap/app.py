@@ -498,6 +498,7 @@ def create_app(
     def report(
         scenario: Optional[str] = Query(None, description="方案 id 或名称"),
         max_remove: Optional[int] = Query(None, ge=0, description="实测节数据探测剔除上限；0 只标记"),
+        global_alpha: float = Query(0.05, gt=2**-53, lt=0.5, description="实测节整体 χ² 检验显著性（独立于粗差探测）"),
         format: str = Query("html", description="html、md、docx 或 pdf（pdf 需要 Chrome/Chromium）"),
         measured_model: str = Query("separate", pattern="^(separate|hybrid)$", description="实测平差节的模型"),
         measured_zeta: str = Query("none", pattern="^(none|given|constant|plane|grid|grid_offset)$", description="联合平差高程异常模型"),
@@ -554,7 +555,7 @@ def create_app(
                                                             _vce_params(vce_reference, vce_min_redundancy),
                                                             reliability_alpha, reliability_power,
                                                             None if joint_snooping == "none" else joint_snooping,
-                                                            _repeats_query(repeats), max_remove=max_remove, basemap=basemap)
+                                                            _repeats_query(repeats), max_remove=max_remove, basemap=basemap, global_alpha=global_alpha)
         except UnsolvedScenarioError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
