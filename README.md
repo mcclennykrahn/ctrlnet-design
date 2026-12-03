@@ -59,6 +59,8 @@ ctrlnet package --help                                     # 工程包导出 / �
 也可以用 `python -m ctrlnet …` 代替 `ctrlnet …`。网页 API 有 `/api/adjust/measured?model=hybrid&zeta=plane&format=json|md|csv|geojson|dxf`
 和 `/api/report?format=html|md|docx|pdf`，完整列表见 `http://127.0.0.1:8765/api/docs`。
 
+实测 API 支持 `global_alpha=0.1` 配置整体 χ² 检验显著性（默认 0.05，1.11e-16 < 值 < 0.5），独立于数据探测 `alpha`；JSON 和 `format=md` 返回实际采用的水平。此参数暂未接入仪表盘控件及 `/api/report` 完整报告。
+
 ## 验证
 
 以下结果都由测试套件自动复现（`tests/`）：
