@@ -1,5 +1,8 @@
 # ctrlnet — 控制网平差与设计
 
+> **进度快照（2026-12-02，UTC-8）**：已作为专业控制网产品开发（`pyproject.toml` 版本 0.8.0），论文模式 `/thesis` 保持可用。当前做到哪一步、方法与已知不足见 [docs/STATUS.md](docs/STATUS.md)。
+
+
 `ctrlnet` 是一套纯 Python 的测量控制网软件：对**实测观测值**做最小二乘平差与粗差探测，也能在施测前
 做**先验精度设计**与观测方案优化；提供命令行、本地离线网页（FastAPI + Leaflet）、SQLite 工程库，以及
 Markdown / HTML / DOCX / PDF 报告。
