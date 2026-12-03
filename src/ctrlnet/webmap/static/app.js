@@ -1539,6 +1539,7 @@
     function query(extra) {
       return "/api/adjust/measured?scenario=" + encodeURIComponent(state.selectedScenario) +
         "&test=" + encodeURIComponent(document.getElementById("measured-test").value) +
+        "&global_alpha=" + encodeURIComponent(document.getElementById("measured-global-alpha").value) +
         (document.getElementById("measured-max-remove").value.trim() !== ""
           ? "&max_remove=" + encodeURIComponent(document.getElementById("measured-max-remove").value.trim()) : "") +
         "&robust=" + encodeURIComponent(document.getElementById("measured-robust").value) + robustParams() + vceQuery() +
@@ -1928,6 +1929,7 @@
       const g0 = data.global_test_initial, g = data.global_test, sn = data.snooping;
       row(dl, "观测 / 参与", data.n_observations + " / " + data.n_active + "（" + data.n_rows + " 行），多余观测 " + data.dof);
       row(dl, "验后 σ̂0", fmt(data.sigma0_hat, 3) + "（先验 1）" + (data.converged ? "" : "，未收敛"));
+      row(dl, "整体检验 α", String(g.alpha));
       row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
       row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
       row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
@@ -2005,6 +2007,7 @@
           const g0 = d.global_test_initial, g = d.global_test, sn = d.snooping || {removed: []};
           row(dl, "观测 / 参与", d.n_observations + " / " + d.n_active + "，多余观测 " + d.dof);
           row(dl, "验后 σ̂0", fmt(d.sigma0_hat, 3) + "（先验 1）" + (d.converged === false ? "，未收敛" : ""));
+          if (g) row(dl, "整体检验 α", String(g.alpha));
           if (g0) row(dl, "χ² 剔除前", fmt(g0.statistic, 2) + " / 临界 " + fmt(g0.critical_value, 2) + " · " + (g0.passed ? "通过" : "拒绝"), g0.passed ? "pass" : "fail");
           if (g) row(dl, "χ² 最终", fmt(g.statistic, 2) + " / 临界 " + fmt(g.critical_value, 2) + " · " + (g.passed ? "通过" : "拒绝"), g.passed ? "pass" : "fail");
           row(dl, "剔除粗差", sn.removed.length ? sn.removed.join(", ") : "无", sn.removed.length ? "fail" : "pass");
