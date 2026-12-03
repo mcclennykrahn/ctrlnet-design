@@ -473,6 +473,7 @@ def run_measured_adjustment(
     *,
     test: str = "w",
     alpha: float = DEFAULT_ALPHA,
+    global_alpha: float = 0.05,
     robust: Optional[str] = None,
     force: bool = False,
     max_remove: Optional[int] = None,
@@ -498,6 +499,8 @@ def run_measured_adjustment(
     component-wise snooping of the 3-D GNSS baselines by an iterative whole-baseline test (T_q ~ χ²(q), σ0 known /
     Studentized F, σ0 unknown).  Separate model only.
 
+    ``global_alpha`` sets the upper-tail χ² significance independently of snooping ``alpha``.
+
     ``max_remove`` caps automatic snooping removals per network; 0 retains all observations.
     Optional robust reweighting is independent of this cap.
 
@@ -511,6 +514,9 @@ def run_measured_adjustment(
     """
     from .store import get_or_compute_result
 
+    if not (np.finfo(float).eps / 2 < global_alpha < 0.5):
+        raise MeasuredDataError("global_alpha 必须大于 1.11e-16 且小于 0.5")
+    global_alpha = float(global_alpha)
     if max_remove is not None and (isinstance(max_remove, bool) or not isinstance(max_remove, int) or max_remove < 0):
         raise MeasuredDataError("max_remove 必须是非负整数或 None")
     if model not in ("separate", "hybrid"):
@@ -535,6 +541,8 @@ def run_measured_adjustment(
         raise MeasuredDataError(str(exc)) from exc
     options = {"mode": MODE, "test": test, "alpha": float(alpha), "robust": robust or "none", "reliability_v": 1}
     options.update(rel_opts)
+    if global_alpha != 0.05:
+        options["global_alpha"] = global_alpha
     rs = _repeats_settings(repeats)
     rctx = None
     if rs is not None:  # runs without it keep their keys
@@ -576,7 +584,8 @@ def run_measured_adjustment(
             options.update(vce={k: v for k, v in vk.items()}, vce_v=1)
         return get_or_compute_result(path, scenario_id, options=options, force=force,
                                      compute=_wrap_repeats(lambda payload: adjust_hybrid_payload(payload, zeta=zeta, test=test,
-                                                                                   alpha=alpha, robust=robust, max_remove=max_remove,
+                                                                                   alpha=alpha, global_alpha=global_alpha,
+                                                                                   robust=robust, max_remove=max_remove,
                                                                                    robust_params=rp or None,
                                                                                    vce=vce, vce_params=vce_params,
                                                                                    leveling_datum=leveling_datum,
@@ -596,7 +605,8 @@ def run_measured_adjustment(
         options["quasi_stable"] = [str(n) for n in quasi_stable]
     return get_or_compute_result(
         path, scenario_id, options=options, force=force,
-        compute=_wrap_repeats(lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha, robust=robust, max_remove=max_remove,
+        compute=_wrap_repeats(lambda payload: adjust_measured_payload(payload, test=test, alpha=alpha,
+                                                        global_alpha=global_alpha, robust=robust, max_remove=max_remove,
                                                         robust_params=rp or None,
                                                         leveling_datum=leveling_datum, quasi_stable=quasi_stable,
                                                         reliability_alpha=reliability_alpha,
@@ -662,7 +672,8 @@ def run_hybrid_design(path, scenario_id: Optional[str] = None, *, zeta: str = "n
 
 
 def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", test: str = "w",
-                          alpha: float = DEFAULT_ALPHA, robust: Optional[str] = None,
+                          alpha: float = DEFAULT_ALPHA, global_alpha: float = 0.05,
+                          robust: Optional[str] = None,
                           robust_params: Optional[Mapping[str, Any]] = None, vce: Optional[str] = None,
                           vce_params: Optional[Mapping[str, Any]] = None, max_remove: Optional[int] = None,
                           leveling_datum: Any = None,
@@ -679,7 +690,8 @@ def adjust_hybrid_payload(payload: Mapping[str, Any], *, zeta: str = "none", tes
         rk = {"robust": robust, "robust_k0": rp["k0"], "robust_k1": rp["k1"], "robust_c": rp["c"],
               "robust_scale": rp["scale"]}
     try:
-        result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha, max_remove=max_remove,
+        result = adjust_hybrid(points, rows, crs=crs, zeta=zeta, test=test, alpha=alpha,
+                               global_alpha=global_alpha, max_remove=max_remove,
                                geoid=_payload_geoid(payload, zeta), vce=vce, vce_params=vce_params,
                                leveling_datum=leveling_datum, quasi_stable=quasi_stable,
                                reliability_alpha=reliability_alpha, reliability_power=reliability_power, **rk)
@@ -770,7 +782,7 @@ def _planar_report_markdown(result: Mapping[str, Any], title: str) -> str:
              f"- 引擎：{result['engine']}；基准：{result['datum']}；收敛：{'是' if result['converged'] else '否'}（{result['iterations']} 次迭代）",
              f"- 观测 {result['n_observations']}（参与 {result['n_active']}），未知数 {result['n_unknowns']}，多余观测 {result['dof']}",
              f"- 先验 σ0 = 1，验后 σ̂0 = {_fmt(result['sigma0_hat'], 3)}", "",
-             "## 整体检验（χ²）", "",
+             "## 整体检验（χ²）", "", f"- α = {g['alpha']}", "",
              "| 阶段 | 统计量 | 自由度 | 临界值 | p | 结论 |", "|---|---|---|---|---|---|",
              f"| 剔除前 | {_fmt(g0['statistic'])} | {g0['dof']} | {_fmt(g0['critical_value'])} | {_fmt(g0['p_value'], 4)} | {'通过' if g0['passed'] else '拒绝'} |",
              f"| 最终 | {_fmt(g['statistic'])} | {g['dof']} | {_fmt(g['critical_value'])} | {_fmt(g['p_value'], 4)} | {'通过' if g['passed'] else '拒绝'} |",

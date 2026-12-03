@@ -39,6 +39,16 @@ ctrlnet adjust --project proj.sqlite --measured --leveling-datum quasi --quasi-s
 Web: dashboard panel **实测平差 · 粗差探测**, API `GET /api/adjust/measured?scenario=&test=w|tau&robust=none|huber|igg3&robust_engine=irls|legacy&robust_k0=&robust_k1=&robust_c=&robust_scale=prior|mad&alpha=&leveling_datum=&quasi_stable=&format=json|md`.
 The product path (CLI / API / panel) uses the shared IRLS engine for planar robust estimation (`engine=irls`, exact residual covariance, scale `prior` or `mad`). `robust_engine=legacy` keeps the older planar implementation (z from the a priori Qv, scale always MAD) so existing projects can be reproduced. The library function `robust_estimate` still defaults to `engine=legacy`. Cache keys of legacy runs are unchanged (`robust_v=2`); IRLS runs use `robust_v=3`.
 
+### Set the global test significance
+
+`ctrlnet adjust --project proj.sqlite --measured --global-alpha 0.01` uses a 1% significance
+level for the initial and final upper-tail χ² tests. The default is 5%. This option
+works in separate and hybrid mode. The local blunder-test significance is set
+independently with `--alpha`. In hybrid mode with VCE enabled, the new level also
+applies to the VCE tests and factor intervals. The selected level appears in JSON
+and Markdown output. Nondefault levels are cached separately. Supply a value greater
+than half of double-precision machine epsilon (about 1.11 × 10⁻¹⁶) and below 0.5, the same upper bound as the local blunder test.
+
 ### Inspect observations before automatic removal
 
 `ctrlnet adjust --project proj.sqlite --measured --max-remove 0` keeps every observation

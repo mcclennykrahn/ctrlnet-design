@@ -319,3 +319,36 @@ def test_api_removal_limit_and_exports(tmp_path):
         assert md.status_code == 200 and 'd3' in md.text
         for invalid in ('-1', '0.5', 'true', 'NaN'):
             assert client.get('/api/adjust/measured', params={'max_remove': invalid}).status_code == 422
+
+
+def test_cli_global_alpha_is_independent_and_cached(tmp_path, capsys):
+    path = _simulated_project(tmp_path / 'global.sqlite', blunder_m=0)
+    args = ['adjust', '--project', str(path), '--measured']
+    baseline = run_measured_adjustment(path)
+    assert cli_main(args + ['--global-alpha', '0.1']) == 0
+    custom = json.loads(capsys.readouterr().out)
+    for key in ('global_test_initial', 'global_test'):
+        assert baseline[key]['alpha'] == 0.05
+        assert custom[key]['alpha'] == 0.1
+        assert custom[key]['critical_value'] < baseline[key]['critical_value']
+        assert custom[key]['statistic'] == baseline[key]['statistic']
+    assert custom['snooping'] == baseline['snooping']
+    assert run_measured_adjustment(path) == baseline
+    assert run_measured_adjustment(path, global_alpha=0.1) == custom
+    assert cli_main(args + ['--global-alpha', '0.1', '--format', 'md']) == 0
+    assert 'α = 0.1' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('alpha', ['0', '0.5', '0.9999999999999999', 'nan', 'inf', '1e-20'])
+def test_cli_rejects_invalid_global_alpha(tmp_path, capsys, alpha):
+    path = _simulated_project(tmp_path / 'global.sqlite')
+    assert cli_main(['adjust', '--project', str(path), '--measured', '--global-alpha', alpha]) == 2
+    assert 'global_alpha' in capsys.readouterr().err
+
+
+def test_global_alpha_requires_measured(tmp_path, capsys):
+    path = _simulated_project(tmp_path / 'global.sqlite')
+    with pytest.raises(SystemExit) as exc:
+        cli_main(['adjust', '--project', str(path), '--global-alpha', '0.1'])
+    assert exc.value.code == 2
+    assert '--global-alpha 需要 --measured' in capsys.readouterr().err

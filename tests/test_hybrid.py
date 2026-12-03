@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from ctrlnet.gnss import ecef_to_geodetic
 from ctrlnet.hybrid import hybrid_report_markdown, HybridError, adjust_hybrid, hybrid_inputs_from_payload
-from ctrlnet.measured import MeasuredDataError, run_measured_adjustment
+from ctrlnet.measured import MeasuredDataError, measured_report_markdown, run_measured_adjustment
 from ctrlnet.measured_networks import adjust_network_measured
 from ctrlnet.store import get_or_compute_result, snapshot
 from ctrlnet.tmcrs import tm_forward, tm_params
@@ -192,3 +192,28 @@ def test_cli_hybrid_removal_limit_markdown(tmp_path, capsys):
     assert main(['adjust', '--project', str(db), '--scenario', 'base', '--measured',
                  '--model', 'hybrid', '--max-remove', '0', '--format', 'md']) == 0
     assert '达到剔除上限' in capsys.readouterr().out
+
+
+def test_project_global_alpha_reaches_hybrid_and_separate_networks(tmp_path):
+    db = tmp_path / 'mixed.sqlite'
+    build('mixed', db)
+    for model in ('hybrid', 'separate'):
+        default = run_measured_adjustment(db, model=model)
+        custom = run_measured_adjustment(db, model=model, global_alpha=0.1)
+        assert run_measured_adjustment(db, model=model) == default
+        networks = [custom, *custom.get('components', [])]
+        for network in networks:
+            assert network['global_test_initial']['alpha'] == 0.1
+            assert network['global_test']['alpha'] == 0.1
+        assert 'α = 0.1' in measured_report_markdown(custom)
+
+
+def test_hybrid_global_test_uses_upper_tail_without_subtraction():
+    from scipy.stats import chi2
+
+    from ctrlnet.hybrid import _global
+
+    result = _global(73.2, 2, 1.6e-16, chi2)
+    assert result['p_value'] < result['alpha']
+    assert result['statistic'] > result['critical_value']
+    assert result['passed'] is False

@@ -893,7 +893,7 @@ def adjust_hybrid(points: Sequence[Mapping[str, Any]], observations: Sequence[Ma
 def _global(vtpv: float, dof: int, alpha: float, chi2) -> Dict[str, Any]:
     if dof <= 0:
         return {"statistic": None, "dof": 0, "critical_value": None, "p_value": 1.0, "alpha": alpha, "passed": True}
-    crit = float(chi2.ppf(1.0 - alpha, dof))
+    crit = float(chi2.isf(alpha, dof))
     return {"statistic": vtpv, "dof": int(dof), "critical_value": crit, "p_value": float(chi2.sf(vtpv, dof)),
             "alpha": alpha, "passed": bool(vtpv <= crit)}
 
@@ -1085,7 +1085,7 @@ def hybrid_report_markdown(result: Mapping[str, Any], title: str = "联合平差
              f"收敛：{'是' if result['converged'] else '否'}（{result['iterations']} 次迭代）",
              f"- 观测 {result['n_observations']}（参与 {result['n_active']}，{result['n_rows']} 行），未知数 {result['n_unknowns']}，"
              f"多余观测 {result['dof']}；验后 σ̂0 = {f(result['sigma0_hat'], 3)}（先验 1）",
-             f"- χ² 剔除前 {f(g0['statistic'])} / 临界 {f(g0['critical_value'])}（{'通过' if g0['passed'] else '拒绝'}）；"
+             f"- χ²（α = {g['alpha']}）剔除前 {f(g0['statistic'])} / 临界 {f(g0['critical_value'])}（{'通过' if g0['passed'] else '拒绝'}）；"
              f"最终 {f(g['statistic'])} / 临界 {f(g['critical_value'])}（{'通过' if g['passed'] else '拒绝'}）",
              f"- Baarda w 数据探测（临界 {f(sn['critical_value'])}）剔除：{', '.join(sn['removed']) or '无'}"]
     if sn.get("stopped_by_limit"):

@@ -252,14 +252,14 @@ def estimate_variance_components(solve: Callable[[Mapping[str, float]], Mapping[
         }
         # group chi-square of the a priori model (factor 1): T0 = v^T P V_g P v at the start vs chi2(r0)
         if r0 > 0.5:
-            lo, hi = float(chi2.ppf(alpha / 2.0, r0)), float(chi2.ppf(1.0 - alpha / 2.0, r0))
+            lo, hi = float(chi2.ppf(alpha / 2.0, r0)), float(chi2.isf(alpha / 2.0, r0))
             item["group_test_initial"] = {"statistic": float(T0), "dof": float(r0), "lower": lo, "upper": hi,
                                           "alpha": alpha, "passed": bool(lo <= T0 <= hi),
                                           "note": "近似检验：组内 v^T P v ≈ χ²(r_g)，r_g 为分数自由度"}
         else:
             item["group_test_initial"] = None
         if r > 0.5 and status in ("estimated", "reference", "floor", "negative", "cap"):
-            ci = (float(f[g] * r / chi2.ppf(1.0 - alpha / 2.0, r)), float(f[g] * r / chi2.ppf(alpha / 2.0, r)))
+            ci = (float(f[g] * r / chi2.isf(alpha / 2.0, r)), float(f[g] * r / chi2.ppf(alpha / 2.0, r)))
             item["factor_interval"] = {"lower": ci[0], "upper": ci[1], "alpha": alpha}
             item["prior_consistent"] = True if status == "reference" else bool(ci[0] <= 1.0 <= ci[1])
         out_groups.append(item)

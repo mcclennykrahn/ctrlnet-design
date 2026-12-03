@@ -1001,7 +1001,7 @@ def component_markdown(result: Mapping[str, Any], heading: str = "##") -> List[s
     out = [f"- 观测 {result.get('n_observations')}（有效 {result.get('n_active')}），未知数 {result.get('n_unknowns')}，"
            f"多余观测 {result.get('dof')}",
            f"- 验后单位权中误差 σ̂0 = {_n(result.get('sigma0_hat'), 4)}（先验 1），vᵀPv = {_n(result.get('vtpv'), 5)}",
-           f"- 整体检验（初始）χ² = {_n(g0.get('statistic'), 3)}，临界 {_n(g0.get('critical_value'), 3)}，"
+           f"- 整体检验（α = {g.get('alpha')}，初始）χ² = {_n(g0.get('statistic'), 3)}，临界 {_n(g0.get('critical_value'), 3)}，"
            f"{'通过' if g0.get('passed') else '未通过'}；最终 χ² = {_n(g.get('statistic'), 3)}，{'通过' if g.get('passed') else '未通过'}",
            f"- 数据探测：{_snooping_label(sn)} 检验，临界值 {_n(sn.get('critical_value'), 2)}，剔除 "
            f"{', '.join(sn.get('removed') or []) or '无'}" + ("（达到剔除上限）" if sn.get("stopped_by_limit") else ""), ""]

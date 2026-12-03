@@ -18,6 +18,8 @@ def adjust_main(argv=None):
     parser.add_argument("--max-remove", type=int, default=None, metavar="N",
                         help="每个分网的自动粗差剔除上限；0 仅检验、不自动剔除（联合模式对全网；不限制可选稳健重加权）")
     parser.add_argument("--alpha", type=float, default=0.001, help="粗差探测显著性（默认 0.001，|w|>3.29）")
+    parser.add_argument("--global-alpha", type=float, default=None, metavar="A",
+                        help="整体 χ² 检验显著性（默认 0.05）；与 --alpha（粗差探测）分开")
     parser.add_argument("--reliability-alpha", type=float, default=None, metavar="A0",
                         help="实测可靠性 α0（双侧，默认 0.001，Baarda 1968）；与 --alpha（粗差探测）分开")
     parser.add_argument("--reliability-power", type=float, default=None, metavar="P",
@@ -81,6 +83,8 @@ def adjust_main(argv=None):
             parser.error(str(exc))
     if args.vce != "none" and not (args.measured and args.model == "hybrid"):
         parser.error("--vce 只用于 --measured --model hybrid（联合平差）")
+    if args.global_alpha is not None and not args.measured:
+        parser.error("--global-alpha 需要 --measured")
     if args.max_remove is not None:
         if not args.measured:
             parser.error("--max-remove 需要 --measured")
@@ -108,6 +112,7 @@ def adjust_main(argv=None):
                                     ("scale", args.robust_scale), ("engine", args.robust_engine)) if v is not None}
             qs = [x.strip() for x in (args.quasi_stable or "").split(",") if x.strip()] or None
             result = run_measured_adjustment(args.project, args.scenario, test=args.test, alpha=args.alpha,
+                                             global_alpha=0.05 if args.global_alpha is None else args.global_alpha,
                                              robust=args.robust, force=args.force, max_remove=args.max_remove, model=args.model, zeta=args.zeta,
                                              robust_params=rp or None,
                                              leveling_datum=args.leveling_datum, quasi_stable=qs,
