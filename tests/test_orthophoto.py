@@ -445,3 +445,86 @@ def test_int16_alpha_rejected(tmp_path):
     with pytest.raises(ValueError, match='int16 alpha'):
         orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=(-1000, 1000))
     assert not out.exists()
+
+
+@pytest.mark.parametrize('dtype', ['float32', 'float64'])
+@pytest.mark.parametrize('count', [1, 3])
+@pytest.mark.parametrize('coverage', ['none', 'nodata', 'mask'])
+def test_float_display_range(tmp_path, count, coverage, dtype):
+    src, out = tmp_path/'signed.tif', tmp_path/'signed.mbtiles'
+    data = np.full((count, 256, 256), -1000, dtype=dtype)
+    data[:, :, 64:128] = 0
+    data[:, :, 128:192] = 1000
+    data[:, :, 192:] = 2000
+    with rasterio.open(src, 'w', driver='GTiff', width=256, height=256,
+                       count=count, dtype=dtype, crs='EPSG:3857',
+                       nodata=-32768 if coverage == 'nodata' else None,
+                       transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT, WEB_MERCATOR_LIMIT, 256, 256)) as dst:
+        if count == 3:
+            dst.colorinterp = (rasterio.enums.ColorInterp.red, rasterio.enums.ColorInterp.green,
+                               rasterio.enums.ColorInterp.blue)
+        if coverage == 'nodata':
+            data[:, :32] = -32768
+        dst.write(data)
+        if coverage == 'mask':
+            mask = np.full((256, 256), 255, dtype='uint8')
+            mask[:32] = 0
+            dst.write_mask(mask)
+    assert main(['tiles', 'import-orthophoto', str(src), str(out), '--min-zoom', '0',
+                 '--max-zoom', '1', '--display-range', '-1000', '1000',
+                 '--attribution', 'Synthetic signed fixture']) == 0
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        for x, expected in [(32, 0), (96, 128), (160, 255), (224, 255)]:
+            np.testing.assert_array_equal(tile[128, x], [expected]*3 + [255])
+        assert tile[16, 96, 3] == (255 if coverage == 'none' else 0)
+        world = np.array(Image.open(io.BytesIO(db.get_tile(0, 0, 0))))
+        assert world[192, 64, 3] == 0
+        assert world[64, 224, 3] == 255
+        assert f'{dtype} display range -1000.0 1000.0' in db.metadata['description']
+
+
+
+
+@pytest.mark.parametrize('dtype', ['float32', 'float64'])
+@pytest.mark.parametrize('invalid', [float('nan'), float('inf'), float('-inf')])
+def test_float_nonfinite_is_transparent(tmp_path, dtype, invalid):
+    src, out = tmp_path/'float.tif', tmp_path/'float.mbtiles'
+    raster(src, dtype=dtype)
+    with rasterio.open(src, 'r+') as dst:
+        dst.colorinterp = (rasterio.enums.ColorInterp.red, rasterio.enums.ColorInterp.green,
+                           rasterio.enums.ColorInterp.blue)
+        data = np.full((3, 256, 256), 0.5, dtype=dtype)
+        data[1, :, :64] = invalid
+        data[:, :, 192:] = np.finfo(dtype).max
+        dst.write(data)
+    orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=(0, 1))
+    with MBTiles(out, readonly=True) as db:
+        tile = np.array(Image.open(io.BytesIO(db.get_tile(1, 1, 0))))
+        assert tile[128, 32, 3] == 0
+        np.testing.assert_array_equal(tile[128, 128], [128, 128, 128, 255])
+        np.testing.assert_array_equal(tile[128, 224], [255, 255, 255, 255])
+
+
+@pytest.mark.parametrize('dtype', ['float32', 'float64'])
+@pytest.mark.parametrize('limits', [None, (1, 1), (0, float('inf')), (float('nan'), 1),
+                                   (-1e309, 1), (-1e308, 1e308)])
+def test_float_invalid_range_atomic(tmp_path, dtype, limits):
+    src, out = tmp_path/'float.tif', tmp_path/'float.mbtiles'
+    raster(src, dtype=dtype)
+    with pytest.raises(ValueError):
+        orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=limits)
+    assert not out.exists()
+    assert not list(tmp_path.glob('.orthophoto-*'))
+
+
+@pytest.mark.parametrize('dtype', ['float32', 'float64'])
+def test_float_alpha_rejected(tmp_path, dtype):
+    src, out = tmp_path/'float.tif', tmp_path/'float.mbtiles'
+    raster(src, count=4, dtype=dtype)
+    with rasterio.open(src, 'r+') as dst:
+        dst.colorinterp = (rasterio.enums.ColorInterp.red, rasterio.enums.ColorInterp.green,
+                           rasterio.enums.ColorInterp.blue, rasterio.enums.ColorInterp.alpha)
+    with pytest.raises(ValueError, match=f'{dtype} alpha'):
+        orthophoto_to_mbtiles(src, out, [1], attribution='synthetic', display_range=(0, 1))
+    assert not out.exists()

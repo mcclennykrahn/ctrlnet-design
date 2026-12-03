@@ -310,7 +310,7 @@ def new_main(argv=None):
 def tiles_main(argv=None):
     if argv and argv[0] == "import-orthophoto":
         parser = argparse.ArgumentParser(prog="ctrlnet tiles import-orthophoto")
-        parser.add_argument("source", type=Path, help="本地 uint8 GeoTIFF 或显式缩放的 uint16 / int16 灰度/RGB GeoTIFF（int16 使用 nodata/mask）")
+        parser.add_argument("source", type=Path, help="本地 uint8 GeoTIFF 或显式缩放的 uint16 / int16 / float32 / float64 灰度/RGB GeoTIFF（int16 使用 nodata/mask）")
         parser.add_argument("output", type=Path, help="新 MBTiles 文件（不覆盖）")
         parser.add_argument("--min-zoom", type=int)
         parser.add_argument("--max-zoom", type=int)
@@ -318,7 +318,7 @@ def tiles_main(argv=None):
         parser.add_argument("--fit-tile-budget", action="store_true", help="配合 auto-zoom，允许降低最高 zoom 以适应瓦片上限")
         parser.add_argument("--max-tiles", type=int, default=4096)
         parser.add_argument("--display-range", nargs=2, type=float, metavar=("LOW", "HIGH"),
-                            help="uint16 / int16 显示范围，线性缩放至 0–255；范围外截断，原文件不变")
+                            help="uint16 / int16 / float32 / float64 显示范围，线性缩放至 0–255；范围外截断，原文件不变")
         parser.add_argument("--attribution", required=True, help="来源与许可说明；仅导入获准缓存的影像")
         args = parser.parse_args(argv[1:])
         from .tiles import orthophoto_to_mbtiles

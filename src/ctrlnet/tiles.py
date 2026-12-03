@@ -189,21 +189,24 @@ def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=40
             palette = src.colorinterp == (ColorInterp.palette,)
             uint16 = all(dtype == 'uint16' for dtype in src.dtypes)
             int16 = all(dtype == 'int16' for dtype in src.dtypes)
-            scaled = uint16 or int16
+            floating = len(set(src.dtypes)) == 1 and src.dtypes[0] in ('float32', 'float64')
+            scaled = uint16 or int16 or floating
             if scaled:
                 if not (gray or rgb):
-                    raise ValueError('uint16 / int16 仅支持灰度 / RGB 正射影像')
+                    raise ValueError('uint16 / int16 / float32 / float64 仅支持灰度 / RGB 正射影像')
                 if display_range is None:
-                    raise ValueError('uint16 / int16 需要显式 display_range / --display-range LOW HIGH')
-                limits = np.iinfo(src.dtypes[0])
-                if not limits.min <= display_range[0] < display_range[1] <= limits.max:
+                    raise ValueError('uint16 / int16 / float32 / float64 需要显式 display_range / --display-range LOW HIGH')
+                limits = np.finfo(src.dtypes[0]) if floating else np.iinfo(src.dtypes[0])
+                if not float(limits.min) <= display_range[0] < display_range[1] <= float(limits.max):
                     raise ValueError('display_range 超出影像数据类型范围')
-                if int16 and src.colorinterp[-1] == ColorInterp.alpha:
-                    raise ValueError('int16 alpha 不支持；请使用 nodata / mask 表示覆盖')
+                if not math.isfinite(display_range[1] - display_range[0]):
+                    raise ValueError('display_range 跨度必须有限')
+                if (int16 or floating) and src.colorinterp[-1] == ColorInterp.alpha:
+                    raise ValueError(f'{src.dtypes[0]} alpha 不支持；请使用 nodata / mask 表示覆盖')
             elif not (gray or rgb or palette) or any(dtype != 'uint8' for dtype in src.dtypes):
-                raise ValueError('仅支持 uint8 或显式缩放的 uint16 / int16 正射影像')
+                raise ValueError('仅支持 uint8 或显式缩放的 uint16 / int16 / float32 / float64 正射影像')
             elif display_range is not None:
-                raise ValueError('display_range 仅用于 uint16 / int16 影像')
+                raise ValueError('display_range 仅用于 uint16 / int16 / float32 / float64 影像')
             colors = None
             if palette:
                 # GeoTIFF colour tables provide RGB; nodata/masks supply coverage.
@@ -273,10 +276,17 @@ def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=40
                         pixels = tile_vrt.read()
                     if scaled:
                         low, high = display_range
-                        # Scale radiometry only; generated coverage uses the dtype maximum.
-                        color = np.rint(np.clip((pixels[:-1].astype('float64')-low)
-                                                * (255.0/(high-low)), 0, 255)).astype('uint8')
-                        alpha = np.rint(pixels[-1:].astype('float64') * (255.0/np.iinfo(src.dtypes[0]).max)).astype('uint8')
+                        # Clip before subtraction to avoid overflow for extreme float samples.
+                        radiometry = pixels[:-1].astype('float64')
+                        finite = np.isfinite(radiometry).all(axis=0, keepdims=True)
+                        radiometry = np.where(np.isfinite(radiometry), radiometry, low)
+                        color = np.rint((np.clip(radiometry, low, high)-low)
+                                        / (high-low) * 255.0).astype('uint8')
+                        # GDAL-generated floating alpha uses 0..255, not finfo.max.
+                        alpha_max = 255.0 if floating else np.iinfo(src.dtypes[0]).max
+                        alpha = np.rint(np.clip(pixels[-1:].astype('float64')
+                                               * (255.0/alpha_max), 0, 255)).astype('uint8')
+                        alpha = np.where(finite, alpha, 0).astype('uint8')
                         pixels = np.concatenate((color, alpha), axis=0)
                     if palette:
                         # Do not interpolate category indices into unrelated colours.

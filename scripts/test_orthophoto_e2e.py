@@ -21,6 +21,7 @@ env = isolated_environment()
 env['PYTHONPATH'] = str(ROOT / 'src')
 cache = Path(env['CTRLNET_DB']).parent / 'orthophoto_test.mbtiles'
 source = cache.with_suffix('.tif')
+floating = os.environ.get('CTRLNET_E2E_FLOAT') == '1'
 int16 = os.environ.get('CTRLNET_E2E_INT16') == '1'
 uint16 = os.environ.get('CTRLNET_E2E_UINT16') == '1'
 alpha16 = uint16 and os.environ.get('CTRLNET_E2E_ALPHA') == '1'
@@ -33,11 +34,13 @@ if uint16:
         label = 'Synthetic uint16 alpha orthophoto fixture'
 if int16:
     label = 'Synthetic int16 scaled orthophoto fixture'
+if floating:
+    label = 'Synthetic float32 scaled orthophoto fixture'
 if palette:
     label = 'Synthetic palette orthophoto fixture'
 color_count = 1 if gray or palette else 3
 with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=color_count + int(alpha16),
-                   dtype='int16' if int16 else 'uint16' if uint16 else 'uint8', crs='EPSG:4326',
+                   dtype='float32' if floating else 'int16' if int16 else 'uint16' if uint16 else 'uint8', crs='EPSG:4326',
                    transform=from_bounds(70, 15, 140, 55, 512, 512)) as dst:
     pixels = np.zeros((1 if gray or palette else 3, 512, 512), dtype='uint8')
     if gray or palette:
@@ -59,6 +62,10 @@ with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=col
         pixels = pixels.astype('int16') * 4 - 512
         dst.colorinterp = ((rasterio.enums.ColorInterp.gray,) if gray else
                            (rasterio.enums.ColorInterp.red, rasterio.enums.ColorInterp.green, rasterio.enums.ColorInterp.blue))
+    if floating:
+        pixels = pixels.astype('float32') / 128.0 - 1
+        dst.colorinterp = ((rasterio.enums.ColorInterp.gray,) if gray else
+                           (rasterio.enums.ColorInterp.red, rasterio.enums.ColorInterp.green, rasterio.enums.ColorInterp.blue))
     dst.write(pixels)
     if palette:
         dst.write_colormap(1, {i: (i, 255-i, 100, 255) for i in range(256)})
@@ -69,7 +76,8 @@ if os.environ.get('CTRLNET_E2E_ZOOM_BUDGET'):
     zoom_flags += ['--fit-tile-budget', '--max-tiles', os.environ['CTRLNET_E2E_ZOOM_BUDGET']]
 assert main(['tiles', 'import-orthophoto', str(source), str(cache)] + zoom_flags +
             ['--attribution', label + '; test use only'] +
-            (['--display-range', '-512', '508'] if int16 else
+            (['--display-range', '-1', '1'] if floating else
+             ['--display-range', '-512', '508'] if int16 else
              ['--display-range', '0', '65535'] if uint16 else [])) == 0
 site = cache.with_name('orthophoto_survey.tif')
 with rasterio.open(site, 'w', driver='GTiff', width=256, height=256, count=3,
