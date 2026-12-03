@@ -470,6 +470,9 @@ def _reliability_arg(measured: Optional[Mapping[str, Any]]) -> str:
         out += f" --measured-reliability-alpha {float(a):g}"
     if p is not None and abs(float(p) - BAARDA_POWER) > 1e-15:
         out += f" --measured-reliability-power {float(p):g}"
+    ga = ((measured or {}).get("global_test") or {}).get("alpha")
+    if ga is not None and float(ga) != 0.05:
+        out += f" --measured-global-alpha {float(ga)!r}"
     rep = (measured or {}).get("repeats")
     if rep and rep.get("mode") in ("individual", "mean"):
         import json as _json
@@ -503,7 +506,8 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                          reliability_alpha: Optional[float] = None,
                          reliability_power: Optional[float] = None,
                          joint_snooping: Optional[str] = None,
-                         repeats: Optional[Mapping[str, Any]] = None, max_remove: Optional[int] = None
+                         repeats: Optional[Mapping[str, Any]] = None, max_remove: Optional[int] = None,
+                         global_alpha: float = 0.05
                          ) -> Tuple[Optional[Dict[str, Any]], str]:
     """Measured adjustment for the report: ``(result, note)``; result None when skipped."""
     if mode == "off":
@@ -520,7 +524,7 @@ def _measured_for_report(project_path: Path | str, scenario_id: str, mode: str, 
                                        vce=vce, vce_params=vce_params,
                                        reliability_alpha=reliability_alpha,
                                        reliability_power=reliability_power, max_remove=max_remove,
-                                       joint_snooping=joint_snooping, repeats=repeats), ""
+                                       joint_snooping=joint_snooping, repeats=repeats, global_alpha=global_alpha), ""
     except MeasuredDataError as exc:
         if mode == "on" or joint_snooping or repeats or (model == "hybrid" and test != "w"):  # an explicitly requested option must not vanish into the "no values" note
             raise
@@ -719,7 +723,12 @@ def _collect(
     repeats: Optional[Mapping[str, Any]] = None,
     max_remove: Optional[int] = None,
     basemap: Optional[str] = None,
+    global_alpha: float = 0.05,
 ) -> Dict[str, Any]:
+    from .measured import MeasuredDataError
+    import math
+    if not math.isfinite(global_alpha) or not (2**-53 < global_alpha < 0.5):
+        raise MeasuredDataError("global_alpha 必须大于 1.11e-16 且小于 0.5")
     if max_remove is not None and (isinstance(max_remove, bool) or not isinstance(max_remove, int) or max_remove < 0):
         raise ValueError("max_remove 必须是非负整数或 None")
     project = load_project(project_path)
@@ -834,7 +843,7 @@ def _collect(
     measured_result, measured_note = _measured_for_report(project_path, selected_id, measured, measured_test,
                                                           measured_model, measured_zeta,
                                                           leveling_datum, quasi_stable, vce, vce_params,
-                                                          reliability_alpha, reliability_power, joint_snooping, repeats, max_remove)
+                                                          reliability_alpha, reliability_power, joint_snooping, repeats, max_remove, global_alpha)
     if measured_result is not None:  # ellipses at the report's confidence level, tolerance checked at that level
         from .ellipses import apply_result_ellipse_options
         measured_result = apply_result_ellipse_options(measured_result, confidence, measured_tolerance)
@@ -2082,6 +2091,7 @@ def build_report(
     repeats: Optional[Mapping[str, Any]] = None,
     max_remove: Optional[int] = None,
     basemap: Optional[str] = None,
+    global_alpha: float = 0.05,
 ) -> Dict[str, Any]:
     """收集数据、生成图件与 Markdown/HTML，返回报告数据字典。
 
@@ -2112,6 +2122,7 @@ def build_report(
         joint_snooping=joint_snooping,
         repeats=repeats,
         basemap=basemap,
+        global_alpha=global_alpha,
     )
     data["out_dir"] = str(out)
     markdown = render_markdown(data)
@@ -2147,6 +2158,7 @@ def write_report(
     repeats: Optional[Mapping[str, Any]] = None,
     max_remove: Optional[int] = None,
     basemap: Optional[str] = None,
+    global_alpha: float = 0.05,
 ) -> Dict[str, Any]:
     """写出 ``design_report.md``/``.html``，并用 python-docx 生成 ``.docx``（不依赖 pandoc）；``pdf=True`` 时用 Chromium 生成 ``.pdf``。"""
     data = build_report(
@@ -2170,6 +2182,7 @@ def write_report(
         joint_snooping=joint_snooping,
         repeats=repeats,
         basemap=basemap,
+        global_alpha=global_alpha,
     )
     out = Path(data["out_dir"])
     md_path = out / f"{basename}.md"
@@ -2219,6 +2232,7 @@ def render_html_report(
     repeats: Optional[Mapping[str, Any]] = None,
     max_remove: Optional[int] = None,
     basemap: Optional[str] = None,
+    global_alpha: float = 0.05,
 ) -> str:
     """生成自包含 HTML（图片 base64），用于网页“下载报告”。"""
     with tempfile.TemporaryDirectory(prefix="ctrlnet-report-") as tmp:
@@ -2241,6 +2255,7 @@ def render_html_report(
             joint_snooping=joint_snooping,
             repeats=repeats,
             basemap=basemap,
+            global_alpha=global_alpha,
         )
         return str(data["html"])
 
@@ -2273,6 +2288,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--basename", default="design_report", help="输出文件基名")
     parser.add_argument("--measured", choices=("auto", "on", "off"), default="auto",
                         help="实测平差节：auto（观测值齐全时加入，默认）/ on（失败即报错）/ off")
+    parser.add_argument("--measured-global-alpha", type=float, default=0.05,
+                        help="实测整体 χ² 检验显著性（默认 0.05，独立于探测检验）")
     parser.add_argument("--measured-max-remove", type=int, default=None, help="实测探测剔除上限；0 只标记")
     parser.add_argument("--measured-test", choices=("w", "tau"), default="w", help="实测平差数据探测统计量")
     parser.add_argument("--measured-model", choices=("separate", "hybrid"), default="separate",
@@ -2375,6 +2392,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             joint_snooping=args.measured_joint_snooping,
             repeats=_repeats_from_args(args.measured_repeats, args.measured_repeats_config),
             basemap=args.basemap,
+            global_alpha=args.measured_global_alpha,
         )
     except Exception as exc:
         print(f"[error] 报告生成失败：{exc}")

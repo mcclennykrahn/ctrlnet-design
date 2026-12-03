@@ -49,6 +49,13 @@ applies to the VCE tests and factor intervals. The selected level appears in JSO
 and Markdown output. Nondefault levels are cached separately. Supply a value greater
 than half of double-precision machine epsilon (about 1.11 × 10⁻¹⁶) and below 0.5, the same upper bound as the local blunder test.
 
+Full reports accept the same setting through `ctrlnet report --project proj.sqlite
+--measured on --measured-global-alpha 0.01`, or `global_alpha=0.01` in
+`build_report`, `write_report` and `render_html_report`. Initial/final tests and hybrid
+VCE use that level; nondefault levels are preserved in the report's reproduction
+command. The default remains 0.05. Full-report HTTP downloads still use 0.05;
+the dashboard's measured-panel JSON/Markdown downloads preserve its selected level.
+
 ### Inspect observations before automatic removal
 
 `ctrlnet adjust --project proj.sqlite --measured --max-remove 0` keeps every observation
