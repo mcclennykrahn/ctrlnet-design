@@ -240,3 +240,12 @@ signed/float samples and automatic contrast are unsupported.
 The importer does not support polar / dateline-crossing coverage. It does not infer rights from the file;
 provide the source and applicable licence yourself. Empty/transparent tiles are
 omitted, so the existing coverage/failure status can report missing tiles honestly.
+
+For an explicitly reduced-resolution preview cache, add `--fit-tile-budget` to
+`--auto-zoom`. This selects the highest complete pyramid that fits `--max-tiles`
+(including coverage checks), without exceeding the native target. The default
+still rejects oversized pyramids. JSON output reports `native_zoom`,
+`selected_zoom`, `resolution_reduced` and the actual saved `minzoom`/`maxzoom`;
+cache metadata retains the target, selected level and budget. Very small footprints
+can still fail if the reduced pyramid contains no visible pixels. Manual zoom
+requests cannot use this option. Source files are unchanged.

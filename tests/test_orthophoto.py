@@ -348,3 +348,40 @@ def test_auto_zoom_metadata_excludes_empty_overviews(tmp_path):
         assert db.metadata['minzoom'] == str(levels[0])
         assert db.metadata['maxzoom'] == str(levels[-1])
         assert db.get_tile(0, 0, 0) is None
+
+
+@pytest.mark.parametrize('budget,expected', [(1, 0), (2, 1), (4, 1), (6, 2), (100, 2)])
+def test_budget_fit_pyramid_is_opt_in_and_disclosed(tmp_path, capsys, budget, expected):
+    import json
+    src, out = tmp_path/'budget.tif', tmp_path/'budget.mbtiles'
+    with rasterio.open(src, 'w', driver='GTiff', width=512, height=512, count=3,
+                       dtype='uint8', crs='EPSG:3857',
+                       transform=from_bounds(0, 0, WEB_MERCATOR_LIMIT, WEB_MERCATOR_LIMIT, 512, 512)) as dst:
+        dst.write(np.full((3, 512, 512), 100, dtype='uint8'))
+    assert main(['tiles', 'import-orthophoto', str(src), str(out), '--auto-zoom',
+                 '--fit-tile-budget', '--max-tiles', str(budget), '--attribution', 'Synthetic']) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result['native_zoom'] == 2
+    assert result['selected_zoom'] == expected
+    assert result['resolution_reduced'] == (expected < 2)
+    assert result['minzoom'] == 0 and result['maxzoom'] == expected
+    with MBTiles(out, readonly=True) as db:
+        assert db.metadata['ctrlnet:zoom_selection'] == 'auto-budget'
+        assert db.metadata['ctrlnet:max_tiles'] == str(budget)
+        levels = db.connection.execute('SELECT zoom_level, count(*) FROM tiles GROUP BY zoom_level').fetchall()
+        assert levels == [(z, 1 if z == 0 else 4**(z-1)) for z in range(expected+1)]
+        assert sum(n for _, n in levels) <= budget
+        pixel = Image.open(io.BytesIO(db.get_tile(expected, 2**expected-1, 0))).convert('RGBA')
+        assert pixel.getpixel((192, 64) if expected == 0 else (128, 128)) == (100, 100, 100, 255)
+    assert not list(tmp_path.glob('.orthophoto-*'))
+
+
+def test_budget_fit_rejects_explicit_zoom(tmp_path):
+    with pytest.raises(ValueError, match='自动 zoom'):
+        # Use a real source to exercise selection validation before raster decoding.
+        src = tmp_path/'source.tif'
+        src.touch()
+        orthophoto_to_mbtiles(src, tmp_path/'out.mbtiles', [0], attribution='test', fit_tile_budget=True)
+    assert main(['tiles', 'import-orthophoto', str(src), str(tmp_path/'cli.mbtiles'),
+                 '--min-zoom', '0', '--max-zoom', '1', '--fit-tile-budget', '--attribution', 'test']) == 2
+    assert not list(tmp_path.glob('*.mbtiles'))

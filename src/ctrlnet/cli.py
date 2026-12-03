@@ -310,6 +310,7 @@ def tiles_main(argv=None):
         parser.add_argument("--min-zoom", type=int)
         parser.add_argument("--max-zoom", type=int)
         parser.add_argument("--auto-zoom", action="store_true", help="按投影像素大小选择最高 zoom 并生成概览；仍受 max-tiles 限制")
+        parser.add_argument("--fit-tile-budget", action="store_true", help="配合 auto-zoom，允许降低最高 zoom 以适应瓦片上限")
         parser.add_argument("--max-tiles", type=int, default=4096)
         parser.add_argument("--display-range", nargs=2, type=float, metavar=("LOW", "HIGH"),
                             help="uint16 显示范围，线性缩放至 0–255；范围外截断，原文件不变")
@@ -317,6 +318,8 @@ def tiles_main(argv=None):
         args = parser.parse_args(argv[1:])
         from .tiles import orthophoto_to_mbtiles
         try:
+            if args.fit_tile_budget and not args.auto_zoom:
+                raise ValueError("fit-tile-budget 需要 auto-zoom")
             if args.auto_zoom and (args.min_zoom is not None or args.max_zoom is not None):
                 raise ValueError("auto-zoom 不能与 min-zoom / max-zoom 同时使用")
             if not args.auto_zoom and (args.min_zoom is None or args.max_zoom is None or
@@ -324,11 +327,21 @@ def tiles_main(argv=None):
                 raise ValueError("需要 0 <= min-zoom <= max-zoom <= 30")
             count = orthophoto_to_mbtiles(args.source, args.output,
                 None if args.auto_zoom else range(args.min_zoom, args.max_zoom+1), attribution=args.attribution,
-                max_tiles=args.max_tiles, display_range=args.display_range)
+                max_tiles=args.max_tiles, display_range=args.display_range,
+                fit_tile_budget=args.fit_tile_budget)
         except (ValueError, OSError) as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        print(json.dumps({"path": str(args.output), "count": count}, ensure_ascii=False))
+        result = {"path": str(args.output), "count": count}
+        if args.fit_tile_budget:
+            from .tiles import MBTiles
+            with MBTiles(args.output, readonly=True) as db:
+                meta = db.metadata
+            result.update(native_zoom=int(meta['ctrlnet:native_zoom']),
+                          selected_zoom=int(meta['ctrlnet:selected_zoom']),
+                          minzoom=int(meta['minzoom']), maxzoom=int(meta['maxzoom']))
+            result['resolution_reduced'] = result['selected_zoom'] < result['native_zoom']
+        print(json.dumps(result, ensure_ascii=False))
         return 0
     parser = argparse.ArgumentParser(prog="ctrlnet tiles", description="检查离线 MBTiles、导出 XYZ；import-orthophoto 导入 GeoTIFF（需要 tiles extra）")
     parser.add_argument("path", type=Path, help="MBTiles 文件")

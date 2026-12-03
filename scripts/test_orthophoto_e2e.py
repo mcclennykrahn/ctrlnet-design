@@ -56,6 +56,9 @@ with rasterio.open(source, 'w', driver='GTiff', width=512, height=512, count=col
         dst.write_colormap(1, {i: (i, 255-i, 100, 255) for i in range(256)})
 auto_zoom = os.environ.get('CTRLNET_E2E_AUTO_ZOOM') == '1'
 zoom_flags = ['--auto-zoom'] if auto_zoom else ['--min-zoom', '4', '--max-zoom', '6']
+if os.environ.get('CTRLNET_E2E_ZOOM_BUDGET'):
+    assert auto_zoom
+    zoom_flags += ['--fit-tile-budget', '--max-tiles', os.environ['CTRLNET_E2E_ZOOM_BUDGET']]
 assert main(['tiles', 'import-orthophoto', str(source), str(cache)] + zoom_flags +
             ['--attribution', label + '; test use only'] +
             (['--display-range', '0', '65535'] if uint16 else [])) == 0

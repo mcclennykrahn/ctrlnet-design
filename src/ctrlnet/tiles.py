@@ -144,7 +144,7 @@ def render_native_overlay(path, bounds, crs, size=512):
     return buf.getvalue()
 
 
-def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=4096, display_range=None):
+def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=4096, display_range=None, fit_tile_budget=False):
     """Warp a local RGB/RGBA, grayscale or palette GeoTIFF into bounded, transparent PNG tiles.
 
     No remote sources or overwrite. Publish only a complete cache; retain nodata and
@@ -167,6 +167,8 @@ def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=40
     if max_tiles < 1:
         raise ValueError('max_tiles 必须为正数')
     zooms = None if zooms is None else sorted(set(zooms))
+    if fit_tile_budget and zooms is not None:
+        raise ValueError('fit_tile_budget 需要自动 zoom')
     if zooms == []:
         raise ValueError('至少指定一个 zoom')
     for z in zooms or []:
@@ -230,8 +232,11 @@ def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=40
                 x0, x1 = max(0, math.floor((left+limit)/span)), min(n-1, math.ceil((right+limit)/span)-1)
                 y0, y1 = max(0, math.floor((limit-top)/span)), min(n-1, math.ceil((limit-bottom)/span)-1)
                 if len(jobs)+(x1-x0+1)*(y1-y0+1) > max_tiles:
+                    if automatic and fit_tile_budget and jobs:
+                        break
                     raise ValueError('瓦片数量超过上限；请减小 zoom 或裁剪影像')
                 jobs.extend((z, x, y) for x in range(x0, x1+1) for y in range(y0, y1+1))
+            selected_zoom = jobs[-1][0]
             fd, temporary = tempfile.mkstemp(prefix='.orthophoto-', suffix='.mbtiles', dir=path.parent)
             os.close(fd)
             with MBTiles(temporary) as db:
@@ -244,6 +249,11 @@ def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=40
                 if automatic:
                     db.set_metadata({'ctrlnet:zoom_selection': 'auto-native',
                                      'ctrlnet:source_resolution_m': resolution})
+                    if fit_tile_budget:
+                        db.set_metadata({'ctrlnet:zoom_selection': 'auto-budget',
+                                         'ctrlnet:native_zoom': native,
+                                         'ctrlnet:selected_zoom': selected_zoom,
+                                         'ctrlnet:max_tiles': max_tiles})
                 for z, x, y in jobs:
                     span = 2*limit/2**z
                     tile_left, tile_top = -limit+x*span, limit-y*span
