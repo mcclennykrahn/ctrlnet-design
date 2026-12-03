@@ -332,14 +332,15 @@ def test_auto_zoom_cap_does_not_silently_reduce_resolution(tmp_path):
     assert not list(tmp_path.glob('.orthophoto-*'))
 
 
-def test_auto_zoom_metadata_excludes_empty_overviews(tmp_path):
+@pytest.mark.parametrize('zooms', [None, range(2, 19)])
+def test_zoom_metadata_excludes_empty_overviews(tmp_path, zooms):
     src, out = tmp_path/'survey.tif', tmp_path/'survey.mbtiles'
     bounds = (1_000_000, 1_000_000, 1_000_256, 1_000_256)
     with rasterio.open(src, 'w', driver='GTiff', width=256, height=256, count=3,
                        dtype='uint8', crs='EPSG:3857',
                        transform=from_bounds(*bounds, 256, 256)) as dst:
         dst.write(np.full((3, 256, 256), 100, dtype='uint8'))
-    orthophoto_to_mbtiles(src, out, attribution='Synthetic test only')
+    orthophoto_to_mbtiles(src, out, zooms, attribution='Synthetic test only')
     with MBTiles(out, readonly=True) as db:
         levels = [row[0] for row in db.connection.execute(
             'SELECT DISTINCT zoom_level FROM tiles ORDER BY zoom_level'
@@ -347,7 +348,8 @@ def test_auto_zoom_metadata_excludes_empty_overviews(tmp_path):
         assert 0 < levels[0] < levels[-1] == 18
         assert db.metadata['minzoom'] == str(levels[0])
         assert db.metadata['maxzoom'] == str(levels[-1])
-        assert db.get_tile(0, 0, 0) is None
+        assert db.get_tile(2, 2, 1) is None
+        assert db.metadata.get('ctrlnet:requested_minzoom') == (None if zooms is None else '2')
 
 
 @pytest.mark.parametrize('budget,expected', [(1, 0), (2, 1), (4, 1), (6, 2), (100, 2)])

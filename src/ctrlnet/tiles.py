@@ -244,8 +244,7 @@ def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=40
                                  'description': ('Local orthophoto GeoTIFF import' +
                                      (f'; uint16 display range {display_range[0]} {display_range[1]}'
                                       if uint16 else '')),
-                                 'bounds': ','.join(map(str, (west, south, east, north))),
-                                 'minzoom': min(zooms), 'maxzoom': max(zooms)})
+                                 'bounds': ','.join(map(str, (west, south, east, north)))})
                 if automatic:
                     db.set_metadata({'ctrlnet:zoom_selection': 'auto-native',
                                      'ctrlnet:source_resolution_m': resolution})
@@ -288,8 +287,9 @@ def orthophoto_to_mbtiles(source, path, zooms=None, *, attribution, max_tiles=40
                 ).fetchone()
                 if not count:
                     raise ValueError('指定 zoom 未产生可见像素；请提高 zoom')
-                if automatic:
-                    db.set_metadata({'minzoom': first_zoom, 'maxzoom': last_zoom})
+                db.set_metadata({'minzoom': first_zoom, 'maxzoom': last_zoom})
+                if not automatic and first_zoom > zooms[0]:
+                    db.set_metadata({'ctrlnet:requested_minzoom': zooms[0]})
             # Atomic no-clobber publication on the same filesystem.
             os.link(temporary, path)
             return count

@@ -9,6 +9,7 @@ import sys
 
 from playwright.sync_api import sync_playwright
 from ctrlnet.cli import main
+from ctrlnet.tiles import MBTiles
 from e2e_database import isolated_environment
 from e2e_browser import chrome_executable
 from test_thesis_e2e import _free_port, _wait_server
@@ -62,14 +63,19 @@ if os.environ.get('CTRLNET_E2E_ZOOM_BUDGET'):
 assert main(['tiles', 'import-orthophoto', str(source), str(cache)] + zoom_flags +
             ['--attribution', label + '; test use only'] +
             (['--display-range', '0', '65535'] if uint16 else [])) == 0
-if auto_zoom:
-    site = cache.with_name('orthophoto_survey.tif')
-    with rasterio.open(site, 'w', driver='GTiff', width=256, height=256, count=3,
-                       dtype='uint8', crs='EPSG:32650',
-                       transform=from_bounds(414000, 4417000, 421000, 4424000, 256, 256)) as dst:
-        dst.write(np.full((3, 256, 256), 120, dtype='uint8'))
-    assert main(['tiles', 'import-orthophoto', str(site), str(site.with_suffix('.mbtiles')),
-                 '--auto-zoom', '--attribution', 'Synthetic survey fixture']) == 0
+site = cache.with_name('orthophoto_survey.tif')
+with rasterio.open(site, 'w', driver='GTiff', width=256, height=256, count=3,
+                   dtype='uint8', crs='EPSG:32650',
+                   transform=from_bounds(414000, 4417000, 421000, 4424000, 256, 256)) as dst:
+    dst.write(np.full((3, 256, 256), 120, dtype='uint8'))
+site_cache = site.with_suffix('.mbtiles')
+assert main(['tiles', 'import-orthophoto', str(site), str(site_cache),
+             '--min-zoom', '2', '--max-zoom', '12', '--attribution', 'Synthetic survey fixture']) == 0
+with MBTiles(site_cache, readonly=True) as db:
+    site_min_zoom = int(db.metadata['minzoom'])
+    site_max_zoom = int(db.metadata['maxzoom'])
+    assert site_min_zoom > 2
+site_zoom_label = f'z{site_min_zoom}–{site_max_zoom}'
 port = _free_port()
 base = f'http://127.0.0.1:{port}'
 server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'ctrlnet.webmap.app:app',
@@ -95,6 +101,8 @@ try:
             assert any(label in text for text in
                        page.locator('.leaflet-control-attribution').all_inner_texts())
             assert label in page.locator('#dashboard-basemap-licence' if path == '/' else '#basemap-licence').inner_text()
+            site_option = page.locator(f'{selector} option[value="mbtiles:orthophoto_survey"]')
+            assert site_zoom_label in site_option.inner_text()
             if path == '/thesis':
                 assert not page.is_checked('#basemap-dem-overlay')
                 assert page.locator('#map img.leaflet-image-layer').count() == 0
@@ -112,9 +120,11 @@ try:
                     ['ready', 'partial'].includes(window.ctrlnetBasemap.state)""")
                 page.screenshot(path=str(out / 'dashboard-orthophoto-overview.png'))
                 print('dashboard: synthetic zoom-2 overview rendered')
+            if path == '/':
                 page.select_option(selector, 'mbtiles:orthophoto_survey')
                 page.wait_for_function("""window.ctrlnetBasemap.id === 'mbtiles:orthophoto_survey' &&
                     ['ready', 'partial'].includes(window.ctrlnetBasemap.state)""")
+                page.screenshot(path=str(out / 'dashboard-orthophoto-survey.png'))
                 with page.expect_response(lambda response: '/tiles/orthophoto_survey/2/' in response.url) as missing:
                     page.evaluate('window.ctrlnetXYZ.map.setZoom(2, {animate: false})')
                 assert missing.value.status == 404
